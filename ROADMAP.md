@@ -28,8 +28,9 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Single-Instance IPC (Safe Pure-Rust)**: double-clicking files in Explorer routes paths into the running window in milliseconds and focuses it instead of spawning duplicate processes
 - [x] **Performance Regression Suite (`xtask bench`)**: reproducible benchmarks for 32 MiB+ load, random line access, streaming search, and minified-line safety
 
-## P1 (v0.4 — Stage B) — World-Class Search, Diff & Ergonomics
+## P1 (v0.4 — Stage B) — World-Class Search, Diff, Split View & Ergonomics
 > *Power-user magnet with zero-friction everyday UX.*
+- [ ] **Flexible Multi-Directional Split View**: freely split up, down, left, or right with draggable dividers; view either the same file (synchronized live editing at different positions) or different files side-by-side, with optional toggleable Sync Scroll
 - [ ] **Built-in Side-by-Side & Unified Diff View**: 1-click compare against another tab, file on disk (unsaved changes), or clipboard; synchronized scrolling, inline character-level highlights, next/prev hunk jump (`F7`/`Shift+F7`)
 - [ ] **Multi-Threaded Background Find-in-Files**: non-blocking parallel directory search with glob include/exclude filters (`*.rs, !target/**`) and live streaming results
 - [ ] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
@@ -48,6 +49,9 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 
 ---
 
-## Ecosystem Next Steps (Shared Core Reuse)
-- **MarkdownCraft**: Dedicated Markdown editor reusing TextCraft's `buffer`, `encoding`, `search`, and `EditorView` alongside `craft-markdown`, `craft-text`, `craft-flow`, and `craft-pdf`.
-- **ReaderCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) with responsive phone/tablet/desktop reading layouts and bookshelf management, reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`, `craft-docx`, `craft-epub`, and `craft-markdown`.
+## Crafts Text & Knowledge Ecosystem (Shared Core Reuse)
+Deepening across **text reading, authoring, and knowledge/project management** on a shared pure-Rust foundation:
+- **TextCraft** *(current)*: High-speed plain text & code editor with large-file protection, multi-directional split panes, diff, and parallel search.
+- **MarkCraft**: Dedicated Markdown authoring & live-preview workbench reusing TextCraft's `buffer`, `encoding`, `search`, `split`, and `EditorView` alongside `craft-markdown`, `craft-text`, `craft-flow`, and `craft-pdf`.
+- **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) with responsive phone/tablet/desktop reading layouts and bookshelf management, reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`, `craft-docx`, `craft-epub`, and `craft-markdown`.
+- **NoteCraft**: Local-first note-taking, knowledge graph, and project management workspace built atop the shared Crafts text/Markdown/search engine.
