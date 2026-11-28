@@ -20,13 +20,13 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 
 ---
 
-## P0 (v0.3 — Stage A) — Extreme Performance, Huge Files & Instant Open
+## P0 (v0.3 — Stage A) — Extreme Performance, Huge Files & Instant Open (Complete)
 > *Core daily-driver promise: instant launch, multi-hundred-MB files without freezing, and effortless multi-file opening.*
-- [ ] **Large File Protection Mode** (auto-activated above 16 MiB): skips full-file syntax/fold scans, caps single-line viewport slicing (protects against multi-MB minified JSON/CSV lines), displays `Large File` status badge
-- [ ] **Zero-Copy Streaming Search**: search directly over Rope slices/lines without cloning the entire buffer into a `String`, capped UI highlight budget with live truncation indicator
-- [ ] **Lazy Tab Hydration**: opening many files or restoring large sessions loads only the active tab immediately and hydrates background tabs on demand
-- [ ] **Single-Instance IPC (Safe Pure-Rust)**: double-clicking files in Explorer routes paths into the running window in milliseconds and focuses it instead of spawning duplicate processes
-- [ ] **Performance Regression Suite (`xtask bench`)**: reproducible benchmarks for 32 MiB+ load, random line access, streaming search, and minified-line safety
+- [x] **Large File Protection Mode** (auto-activated above 16 MiB): skips full-file syntax/fold scans, caps single-line viewport slicing (protects against multi-MB minified JSON/CSV lines), displays `Large File` status badge
+- [x] **Zero-Copy Streaming Search**: search directly over Rope slices/lines without cloning the entire buffer into a `String`, capped UI highlight budget with live truncation indicator
+- [x] **Lazy Tab Hydration**: opening many files or restoring large sessions loads only the active tab immediately and hydrates background tabs on demand
+- [x] **Single-Instance IPC (Safe Pure-Rust)**: double-clicking files in Explorer routes paths into the running window in milliseconds and focuses it instead of spawning duplicate processes
+- [x] **Performance Regression Suite (`xtask bench`)**: reproducible benchmarks for 32 MiB+ load, random line access, streaming search, and minified-line safety
 
 ## P1 (v0.4 — Stage B) — World-Class Search, Diff & Ergonomics
 > *Power-user magnet with zero-friction everyday UX.*
