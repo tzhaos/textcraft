@@ -1,0 +1,30 @@
+[package]
+name = "textcraft-ui-egui"
+description = "ArtCraft-aligned native egui UI workbench for TextCraft built on craft-ui and craft-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-atomic = { workspace = true }
+craft-behavior = { workspace = true }
+craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
+craft-ui = { workspace = true, features = ["app"] }
+dirs = { workspace = true }
+egui = { workspace = true }
+notify = { workspace = true }
+rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+textcraft-buffer = { workspace = true }
+textcraft-encoding = { workspace = true }
+textcraft-engine = { workspace = true }
+textcraft-search = { workspace = true }
+textcraft-syntax = { workspace = true }
+web-time = { workspace = true }

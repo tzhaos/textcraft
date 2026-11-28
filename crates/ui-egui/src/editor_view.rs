@@ -1,0 +1,666 @@
+//! High-FPS virtual-scrolled text editor canvas (`EditorView`) built on `egui` and `craft-theme` tokens.
+//!
+//! Only visible rows are laid out into `egui::Galley` instances each frame, enabling smooth editing
+//! of very large files while supporting CJK IME composition, syntax highlighting, line-number gutters,
+//! search-match overlays and command-first mutations.
+
+use std::sync::Arc;
+
+use egui::text::LayoutJob;
+use egui::{Align2, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
+use textcraft_buffer::{Position, Selection, TextBuffer};
+use textcraft_engine::DocumentId;
+use textcraft_search::MatchSpan;
+use textcraft_syntax::{HighlightRole, HighlightSpan, LineHighlighter};
+
+use crate::palette::EditorPalette;
+
+/// Actions emitted by [`EditorView`] so all mutations execute through `textcraft_engine::Command`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorAction {
+    /// Replace character range `start..end` with `text`.
+    ReplaceRange { start: usize, end: usize, text: String },
+    /// Move or update the primary selection.
+    SetSelection(Selection),
+    /// Request undo on the active document.
+    Undo,
+    /// Request redo on the active document.
+    Redo,
+}
+
+/// Visual options for [`EditorView`].
+#[derive(Clone, Copy, Debug)]
+pub struct EditorConfig {
+    /// Monospace font size in logical points.
+    pub font_size: f32,
+    /// Render space (`·`) and tab (`→`) indicators.
+    pub show_whitespace: bool,
+    /// Show the line-number gutter.
+    pub show_gutter: bool,
+    /// Soft-tab width in spaces when pressing `Tab`.
+    pub tab_width: usize,
+    /// Insert spaces instead of `\t` on `Tab`.
+    pub expand_tabs: bool,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self { font_size: 14.0, show_whitespace: false, show_gutter: true, tab_width: 4, expand_tabs: true }
+    }
+}
+
+/// Per-document incremental syntax highlight cache.
+#[derive(Default)]
+pub struct SyntaxCache {
+    doc_id: Option<DocumentId>,
+    revision: u64,
+    language: String,
+    highlighter: Option<LineHighlighter>,
+    lines: Vec<Vec<HighlightSpan>>,
+}
+
+impl SyntaxCache {
+    /// Ensures cached highlight spans are computed through `target_line` (inclusive).
+    pub fn ensure_through(&mut self, doc_id: DocumentId, buffer: &TextBuffer, language: &str, target_line: usize) {
+        let rev = buffer.revision();
+        if self.doc_id != Some(doc_id) || self.revision != rev || self.language != language {
+            self.doc_id = Some(doc_id);
+            self.revision = rev;
+            self.language = language.to_owned();
+            self.highlighter = Some(LineHighlighter::new(language));
+            self.lines.clear();
+        }
+
+        let max_line = target_line.min(buffer.len_lines().saturating_sub(1));
+        if self.lines.len() > max_line {
+            return;
+        }
+
+        let Some(hl) = self.highlighter.as_mut() else {
+            return;
+        };
+
+        // Bound incremental work per frame so jumping deep into huge files stays responsive.
+        let budget_end = (self.lines.len().saturating_add(4_000)).min(max_line + 1);
+        for line_idx in self.lines.len()..budget_end {
+            let line = buffer.line(line_idx).unwrap_or_default();
+            self.lines.push(hl.highlight_line(&line));
+        }
+    }
+
+    /// Returns cached highlight spans for `line_idx`, if already computed.
+    #[must_use]
+    pub fn line_spans(&self, line_idx: usize) -> Option<&[HighlightSpan]> {
+        self.lines.get(line_idx).map(Vec::as_slice)
+    }
+}
+
+/// Persistent interactive state owned by the editor widget across frames.
+#[derive(Default)]
+pub struct EditorViewState {
+    /// Active IME composition preedit text, if any.
+    pub ime_preedit: String,
+    /// Optional line index to scroll into view on the next frame.
+    pub pending_scroll_line: Option<usize>,
+    /// Cached syntax highlighting spans for the active document.
+    pub syntax_cache: SyntaxCache,
+}
+
+/// Inputs bundled for one [`show_editor_view`] frame.
+pub struct EditorFrame<'a> {
+    /// Active document identifier.
+    pub doc_id: DocumentId,
+    /// Read-only buffer reference for rendering and coordinate calculations.
+    pub buffer: &'a TextBuffer,
+    /// Active syntax language name.
+    pub syntax_name: &'a str,
+    /// Whether the document blocks text mutations.
+    pub read_only: bool,
+    /// Resolved ArtCraft semantic color palette.
+    pub palette: &'a EditorPalette,
+    /// Editor display configuration.
+    pub config: EditorConfig,
+    /// Search match byte spans in the active document.
+    pub search_matches: &'a [MatchSpan],
+    /// Index of the currently focused search match inside `search_matches`.
+    pub active_match: Option<usize>,
+}
+
+struct LineMetrics {
+    line_start_char: usize,
+    line_char_len: usize,
+    text_origin_x: f32,
+    line_y: f32,
+    row_height: f32,
+}
+
+struct VisibleRow {
+    line_idx: usize,
+    galley: Arc<Galley>,
+    line_start_char: usize,
+    line_char_len: usize,
+}
+
+struct CanvasGeometry {
+    canvas_rect: Rect,
+    text_origin_x: f32,
+    row_height: f32,
+    total_lines: usize,
+}
+
+/// Renders the virtual-scrolled editor canvas and returns any user-initiated [`EditorAction`]s.
+pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut EditorViewState) -> Vec<EditorAction> {
+    let mut actions = Vec::new();
+    let font_id = FontId::monospace(frame.config.font_size);
+    let row_height = (frame.config.font_size * 1.48).round().max(16.0);
+    let total_lines = frame.buffer.len_lines().max(1);
+
+    let digit_width = ui.fonts_mut(|f| f.glyph_width(&font_id, '0')).max(7.0);
+    let gutter_digits = total_lines.to_string().len().max(3);
+    let gutter_width = if frame.config.show_gutter { (gutter_digits as f32 * digit_width + 22.0).round() } else { 0.0 };
+    let text_pad_x = 10.0;
+
+    let available = ui.available_size();
+    let scroll_id = ui.make_persistent_id(("textcraft_editor_scroll", frame.doc_id));
+    let mut scroll = ScrollArea::both().id_salt(scroll_id).auto_shrink([false, false]);
+    if let Some(target_line) = state.pending_scroll_line.take() {
+        let target_y = (target_line.saturating_sub(3) as f32) * row_height;
+        scroll = scroll.vertical_scroll_offset(target_y);
+    }
+
+    scroll.show_viewport(ui, |ui, viewport| {
+        let content_height = (total_lines as f32 * row_height).max(available.y);
+        let content_width = available.x.max(viewport.width()).max(960.0);
+        let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
+
+        if response.clicked() || response.drag_started() {
+            response.request_focus();
+        }
+
+        let visible_first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(total_lines.saturating_sub(1));
+        let visible_last = (((viewport.max.y / row_height).ceil().max(0.0) as usize) + 1).min(total_lines.saturating_sub(1));
+        let visible_rows = (viewport.height() / row_height).floor().max(1.0) as usize;
+
+        state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, visible_last);
+
+        let painter = ui.painter_at(canvas_rect.intersect(ui.clip_rect()));
+        painter.rect_filled(canvas_rect, 0.0, frame.palette.editor_bg);
+
+        let gutter_rect = Rect::from_min_max(
+            Pos2::new(canvas_rect.min.x + viewport.min.x, canvas_rect.min.y),
+            Pos2::new(canvas_rect.min.x + viewport.min.x + gutter_width, canvas_rect.max.y),
+        );
+        if frame.config.show_gutter {
+            painter.rect_filled(gutter_rect, 0.0, frame.palette.gutter_bg);
+        }
+
+        let primary_sel = frame.buffer.selections().primary();
+        let caret_pos = frame.buffer.char_to_position(primary_sel.head).unwrap_or_default();
+        let text_origin_x = canvas_rect.min.x + gutter_width + text_pad_x;
+
+        let mut rows: Vec<VisibleRow> = Vec::with_capacity(visible_last - visible_first + 1);
+        for line_idx in visible_first..=visible_last {
+            let line_y = canvas_rect.min.y + (line_idx as f32 * row_height);
+            let line_rect =
+                Rect::from_min_max(Pos2::new(canvas_rect.min.x + gutter_width, line_y), Pos2::new(canvas_rect.max.x, line_y + row_height));
+            if line_idx == caret_pos.line {
+                painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
+            }
+
+            let line_text = frame.buffer.line_without_eol(line_idx).unwrap_or_default();
+            let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
+            let line_char_len = line_text.chars().count();
+            let spans = state.syntax_cache.line_spans(line_idx);
+            let job = build_line_layout_job(&line_text, spans, &font_id, frame.palette, frame.config.show_whitespace);
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let metrics = LineMetrics { line_start_char, line_char_len, text_origin_x, line_y, row_height };
+
+            paint_line_matches(&painter, frame, &metrics, &galley);
+            if !primary_sel.is_empty() {
+                paint_line_selection(&painter, primary_sel, &metrics, &galley, frame.palette.selection_bg);
+            }
+
+            let text_y = line_y + ((row_height - galley.size().y) * 0.5).max(0.0);
+            painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
+
+            if line_idx == caret_pos.line && response.has_focus() {
+                let draw =
+                    CaretDraw { palette: frame.palette, font_id: &font_id, galley: &galley, col: caret_pos.col, ime_preedit: &state.ime_preedit };
+                paint_caret_and_ime(ui, &painter, &draw, &metrics);
+            }
+
+            if frame.config.show_gutter {
+                let num_color = if line_idx == caret_pos.line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
+                painter.text(
+                    Pos2::new(gutter_rect.max.x - 10.0, line_y + row_height * 0.5),
+                    Align2::RIGHT_CENTER,
+                    (line_idx + 1).to_string(),
+                    font_id.clone(),
+                    num_color,
+                );
+            }
+
+            rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len });
+        }
+
+        if frame.config.show_gutter {
+            painter.line_segment(
+                [Pos2::new(gutter_rect.max.x, canvas_rect.min.y), Pos2::new(gutter_rect.max.x, canvas_rect.max.y)],
+                Stroke::new(1.0, frame.palette.gutter_divider),
+            );
+        }
+
+        let geometry = CanvasGeometry { canvas_rect, text_origin_x, row_height, total_lines };
+        handle_pointer_input(ui, &response, &geometry, frame.buffer, primary_sel, &rows, &mut actions);
+
+        if response.has_focus() {
+            handle_keyboard_and_ime(ui, frame, primary_sel, visible_rows, state, &mut actions);
+        }
+    });
+
+    actions
+}
+
+struct CaretDraw<'a> {
+    palette: &'a EditorPalette,
+    font_id: &'a FontId,
+    galley: &'a Galley,
+    col: usize,
+    ime_preedit: &'a str,
+}
+
+fn paint_caret_and_ime(ui: &Ui, painter: &egui::Painter, draw: &CaretDraw<'_>, metrics: &LineMetrics) {
+    let caret_x = metrics.text_origin_x + x_for_char_col(draw.galley, draw.col);
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + 2.0), Vec2::new(2.0, (metrics.row_height - 4.0).max(10.0))),
+        0.0,
+        draw.palette.caret,
+    );
+    if !draw.ime_preedit.is_empty() {
+        let preedit_galley = ui.fonts_mut(|f| f.layout_no_wrap(draw.ime_preedit.to_owned(), draw.font_id.clone(), draw.palette.accent_text));
+        let box_rect = Rect::from_min_size(Pos2::new(caret_x, metrics.line_y), preedit_galley.size() + Vec2::new(4.0, 2.0));
+        let text_y = metrics.line_y + ((metrics.row_height - draw.galley.size().y) * 0.5).max(0.0);
+        painter.rect_filled(box_rect, 2.0, draw.palette.accent_soft);
+        painter.galley(Pos2::new(caret_x + 2.0, text_y), preedit_galley, draw.palette.accent_text);
+    }
+}
+
+fn build_line_layout_job(
+    line_text: &str,
+    spans: Option<&[HighlightSpan]>,
+    font_id: &FontId,
+    palette: &EditorPalette,
+    show_whitespace: bool,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    if line_text.is_empty() {
+        return job;
+    }
+
+    if let Some(spans) = spans
+        && !spans.is_empty()
+    {
+        for span in spans {
+            let start = span.start.min(line_text.len());
+            let end = span.end.min(line_text.len());
+            if start >= end || !line_text.is_char_boundary(start) || !line_text.is_char_boundary(end) {
+                continue;
+            }
+            let slice = &line_text[start..end];
+            append_styled_segment(&mut job, slice, font_id, palette.syntax_color(span.role), palette.whitespace_ink, show_whitespace);
+        }
+        return job;
+    }
+
+    append_styled_segment(&mut job, line_text, font_id, palette.syntax_color(HighlightRole::Plain), palette.whitespace_ink, show_whitespace);
+    job
+}
+
+fn append_styled_segment(job: &mut LayoutJob, text: &str, font_id: &FontId, color: egui::Color32, ws_color: egui::Color32, show_ws: bool) {
+    if !show_ws {
+        job.append(text, 0.0, TextFormat::simple(font_id.clone(), color));
+        return;
+    }
+    let mut run = String::new();
+    for ch in text.chars() {
+        if ch == ' ' || ch == '\t' {
+            if !run.is_empty() {
+                job.append(&run, 0.0, TextFormat::simple(font_id.clone(), color));
+                run.clear();
+            }
+            let glyph = if ch == ' ' { "·" } else { "→   " };
+            job.append(glyph, 0.0, TextFormat::simple(font_id.clone(), ws_color));
+        } else {
+            run.push(ch);
+        }
+    }
+    if !run.is_empty() {
+        job.append(&run, 0.0, TextFormat::simple(font_id.clone(), color));
+    }
+}
+
+fn x_for_char_col(galley: &Galley, char_col: usize) -> f32 {
+    let cursor = egui::text::CCursor::new(char_col);
+    galley.pos_from_cursor(cursor).min.x
+}
+
+fn paint_line_selection(painter: &egui::Painter, sel: Selection, metrics: &LineMetrics, galley: &Galley, fill: egui::Color32) {
+    let line_end_char = metrics.line_start_char.saturating_add(metrics.line_char_len);
+    if sel.end() <= metrics.line_start_char || sel.start() > line_end_char {
+        return;
+    }
+    let local_start = sel.start().saturating_sub(metrics.line_start_char).min(metrics.line_char_len);
+    let local_end = sel.end().saturating_sub(metrics.line_start_char).min(metrics.line_char_len);
+    let x0 = metrics.text_origin_x + x_for_char_col(galley, local_start);
+    let mut x1 = metrics.text_origin_x + x_for_char_col(galley, local_end);
+    if sel.end() > line_end_char {
+        x1 += 8.0;
+    }
+    if x1 > x0 {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(x0, metrics.line_y), Pos2::new(x1, metrics.line_y + metrics.row_height)), 0.0, fill);
+    }
+}
+
+fn paint_line_matches(painter: &egui::Painter, frame: &EditorFrame<'_>, metrics: &LineMetrics, galley: &Galley) {
+    if frame.search_matches.is_empty() {
+        return;
+    }
+    let Ok(line_start_byte) = frame.buffer.char_to_byte(metrics.line_start_char) else {
+        return;
+    };
+    let Ok(line_end_byte) = frame.buffer.char_to_byte(metrics.line_start_char.saturating_add(metrics.line_char_len)) else {
+        return;
+    };
+
+    for (idx, span) in frame.search_matches.iter().enumerate() {
+        if span.end <= line_start_byte {
+            continue;
+        }
+        if span.start >= line_end_byte {
+            break;
+        }
+        let s_char = frame.buffer.byte_to_char(span.start.max(line_start_byte)).unwrap_or(metrics.line_start_char);
+        let e_char = frame.buffer.byte_to_char(span.end.min(line_end_byte)).unwrap_or(metrics.line_start_char);
+        let x0 = metrics.text_origin_x + x_for_char_col(galley, s_char.saturating_sub(metrics.line_start_char));
+        let x1 = metrics.text_origin_x + x_for_char_col(galley, e_char.saturating_sub(metrics.line_start_char));
+        let color = if frame.active_match == Some(idx) { frame.palette.match_current_bg } else { frame.palette.match_bg };
+        if x1 > x0 {
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(x0, metrics.line_y + 1.0), Pos2::new(x1, metrics.line_y + metrics.row_height - 1.0)),
+                2.0,
+                color,
+            );
+        }
+    }
+}
+
+fn handle_pointer_input(
+    ui: &Ui,
+    response: &egui::Response,
+    geom: &CanvasGeometry,
+    buffer: &TextBuffer,
+    primary_sel: Selection,
+    rows: &[VisibleRow],
+    actions: &mut Vec<EditorAction>,
+) {
+    let Some(pointer) = response.interact_pointer_pos() else {
+        return;
+    };
+    let rel_y = (pointer.y - geom.canvas_rect.min.y).max(0.0);
+    let line_idx = ((rel_y / geom.row_height).floor() as usize).min(geom.total_lines.saturating_sub(1));
+    let local_x = (pointer.x - geom.text_origin_x).max(0.0);
+
+    let char_offset = if let Some(row) = rows.iter().find(|r| r.line_idx == line_idx) {
+        let ccursor = row.galley.cursor_from_pos(Vec2::new(local_x, 0.0));
+        let col: usize = ccursor.index.into();
+        row.line_start_char.saturating_add(col.min(row.line_char_len))
+    } else {
+        buffer.line_to_char(line_idx).unwrap_or(0)
+    };
+
+    if response.triple_clicked() {
+        let line_start = buffer.line_to_char(line_idx).unwrap_or(0);
+        let line_end = line_start.saturating_add(buffer.line_len_chars_without_eol(line_idx).unwrap_or(0));
+        actions.push(EditorAction::SetSelection(Selection::new(line_start, line_end)));
+    } else if response.double_clicked() {
+        let (ws, we) = word_bounds_at(buffer, char_offset);
+        actions.push(EditorAction::SetSelection(Selection::new(ws, we)));
+    } else if response.clicked() {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let next = if shift { Selection::new(primary_sel.anchor, char_offset) } else { Selection::caret(char_offset) };
+        actions.push(EditorAction::SetSelection(next));
+    } else if response.dragged() {
+        actions.push(EditorAction::SetSelection(Selection::new(primary_sel.anchor, char_offset)));
+    }
+}
+
+fn handle_keyboard_and_ime(
+    ui: &Ui,
+    frame: &EditorFrame<'_>,
+    primary_sel: Selection,
+    visible_rows: usize,
+    state: &mut EditorViewState,
+    actions: &mut Vec<EditorAction>,
+) {
+    let events = ui.input(|i| i.events.clone());
+    let mut sel = primary_sel;
+
+    for event in events {
+        if dispatch_single_event(ui, event, frame, &mut sel, visible_rows, state, actions) {
+            return;
+        }
+    }
+}
+
+fn dispatch_single_event(
+    ui: &Ui,
+    event: Event,
+    frame: &EditorFrame<'_>,
+    sel: &mut Selection,
+    visible_rows: usize,
+    state: &mut EditorViewState,
+    actions: &mut Vec<EditorAction>,
+) -> bool {
+    match event {
+        Event::Text(text) if !frame.read_only && !text.is_empty() => {
+            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text });
+            true
+        }
+        Event::Ime(ImeEvent::Preedit { text: preedit, .. }) => {
+            state.ime_preedit = preedit;
+            false
+        }
+        Event::Ime(ImeEvent::Commit(committed)) if !frame.read_only => {
+            state.ime_preedit.clear();
+            if committed.is_empty() {
+                return false;
+            }
+            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: committed });
+            true
+        }
+        Event::Copy => {
+            copy_selection(ui, frame.buffer, *sel);
+            false
+        }
+        Event::Cut => {
+            copy_selection(ui, frame.buffer, *sel);
+            if !frame.read_only && !sel.is_empty() {
+                actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: String::new() });
+                return true;
+            }
+            false
+        }
+        Event::Paste(pasted) if !frame.read_only && !pasted.is_empty() => {
+            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pasted });
+            true
+        }
+        Event::Key { key, pressed: true, modifiers, .. } => handle_key_press(key, modifiers, frame, sel, visible_rows, state, actions),
+        _ => false,
+    }
+}
+
+fn copy_selection(ui: &Ui, buffer: &TextBuffer, sel: Selection) {
+    if !sel.is_empty()
+        && let Ok(copied) = buffer.slice(sel.start(), sel.end())
+    {
+        ui.ctx().copy_text(copied);
+    }
+}
+
+fn handle_key_press(
+    key: Key,
+    modifiers: Modifiers,
+    frame: &EditorFrame<'_>,
+    sel: &mut Selection,
+    visible_rows: usize,
+    state: &mut EditorViewState,
+    actions: &mut Vec<EditorAction>,
+) -> bool {
+    let cmd = modifiers.command || modifiers.ctrl;
+    if let Some(action) = editing_key_action(key, cmd, modifiers.shift, frame, *sel) {
+        actions.push(action);
+        return true;
+    }
+    if matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown) {
+        let next_head = compute_navigation_head(key, cmd, frame.buffer, sel.head, visible_rows);
+        let next_sel = if modifiers.shift { Selection::new(sel.anchor, next_head) } else { Selection::caret(next_head) };
+        *sel = next_sel;
+        if let Ok(pos) = frame.buffer.char_to_position(next_head) {
+            state.pending_scroll_line = Some(pos.line);
+        }
+        actions.push(EditorAction::SetSelection(next_sel));
+        return true;
+    }
+    false
+}
+
+fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>, sel: Selection) -> Option<EditorAction> {
+    match key {
+        Key::A if cmd => Some(EditorAction::SetSelection(Selection::new(0, frame.buffer.len_chars()))),
+        Key::Z if cmd && shift => Some(EditorAction::Redo),
+        Key::Z if cmd => Some(EditorAction::Undo),
+        Key::Y if cmd => Some(EditorAction::Redo),
+        Key::Enter if !frame.read_only => {
+            let pos = frame.buffer.char_to_position(sel.start()).unwrap_or_default();
+            let current_line = frame.buffer.line_without_eol(pos.line).unwrap_or_default();
+            let indent: String = current_line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            let text = format!("{}{indent}", frame.buffer.line_ending().as_str());
+            Some(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text })
+        }
+        Key::Tab if !frame.read_only => {
+            let text = if frame.config.expand_tabs { " ".repeat(frame.config.tab_width) } else { "\t".to_owned() };
+            Some(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text })
+        }
+        Key::Backspace if !frame.read_only => delete_action(sel, true, frame.buffer.len_chars()),
+        Key::Delete if !frame.read_only => delete_action(sel, false, frame.buffer.len_chars()),
+        _ => None,
+    }
+}
+
+fn delete_action(sel: Selection, backward: bool, len_chars: usize) -> Option<EditorAction> {
+    let (start, end) = if !sel.is_empty() {
+        (sel.start(), sel.end())
+    } else if backward && sel.head > 0 {
+        (sel.head - 1, sel.head)
+    } else if !backward && sel.head < len_chars {
+        (sel.head, sel.head + 1)
+    } else {
+        return None;
+    };
+    Some(EditorAction::ReplaceRange { start, end, text: String::new() })
+}
+
+fn compute_navigation_head(key: Key, cmd: bool, buffer: &TextBuffer, head: usize, visible_rows: usize) -> usize {
+    let len = buffer.len_chars();
+    let pos = buffer.char_to_position(head).unwrap_or_default();
+    match key {
+        Key::ArrowLeft if cmd => prev_word_boundary(buffer, head),
+        Key::ArrowRight if cmd => next_word_boundary(buffer, head),
+        Key::ArrowLeft => head.saturating_sub(1),
+        Key::ArrowRight => (head + 1).min(len),
+        Key::ArrowUp => buffer.position_to_char(Position::new(pos.line.saturating_sub(1), pos.col)).unwrap_or(0),
+        Key::ArrowDown => {
+            let target = (pos.line + 1).min(buffer.len_lines().saturating_sub(1));
+            buffer.position_to_char(Position::new(target, pos.col)).unwrap_or(len)
+        }
+        Key::Home if cmd => 0,
+        Key::End if cmd => len,
+        Key::Home => buffer.line_to_char(pos.line).unwrap_or(0),
+        Key::End => {
+            let line_start = buffer.line_to_char(pos.line).unwrap_or(0);
+            line_start.saturating_add(buffer.line_len_chars_without_eol(pos.line).unwrap_or(0))
+        }
+        Key::PageUp => buffer.position_to_char(Position::new(pos.line.saturating_sub(visible_rows), pos.col)).unwrap_or(0),
+        Key::PageDown => {
+            let target = pos.line.saturating_add(visible_rows).min(buffer.len_lines().saturating_sub(1));
+            buffer.position_to_char(Position::new(target, pos.col)).unwrap_or(len)
+        }
+        _ => head,
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn word_bounds_at(buffer: &TextBuffer, offset: usize) -> (usize, usize) {
+    let Ok(pos) = buffer.char_to_position(offset) else {
+        return (offset, offset);
+    };
+    let line_start = buffer.line_to_char(pos.line).unwrap_or(0);
+    let line = buffer.line_without_eol(pos.line).unwrap_or_default();
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return (line_start, line_start);
+    }
+    let col = pos.col.min(chars.len().saturating_sub(1));
+    let target_word = is_word_char(chars[col]);
+    let mut start = col;
+    while start > 0 && is_word_char(chars[start - 1]) == target_word {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while end < chars.len() && is_word_char(chars[end]) == target_word {
+        end += 1;
+    }
+    (line_start + start, line_start + end)
+}
+
+fn prev_word_boundary(buffer: &TextBuffer, offset: usize) -> usize {
+    if offset == 0 {
+        return 0;
+    }
+    let start_window = offset.saturating_sub(128);
+    let Ok(slice) = buffer.slice(start_window, offset) else {
+        return offset.saturating_sub(1);
+    };
+    let chars: Vec<char> = slice.chars().collect();
+    let mut i = chars.len();
+    while i > 0 && !is_word_char(chars[i - 1]) {
+        i -= 1;
+    }
+    while i > 0 && is_word_char(chars[i - 1]) {
+        i -= 1;
+    }
+    start_window + i
+}
+
+fn next_word_boundary(buffer: &TextBuffer, offset: usize) -> usize {
+    let len = buffer.len_chars();
+    if offset >= len {
+        return len;
+    }
+    let end_window = (offset + 128).min(len);
+    let Ok(slice) = buffer.slice(offset, end_window) else {
+        return (offset + 1).min(len);
+    };
+    let chars: Vec<char> = slice.chars().collect();
+    let mut i = 0;
+    while i < chars.len() && is_word_char(chars[i]) {
+        i += 1;
+    }
+    while i < chars.len() && !is_word_char(chars[i]) {
+        i += 1;
+    }
+    offset + i
+}

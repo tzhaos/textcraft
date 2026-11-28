@@ -1,0 +1,226 @@
+//! Pure-Rust incremental syntax highlighting powered by `syntect` (`default-fancy`),
+//! producing theme-independent [`HighlightRole`] spans mapped onto `craft-theme` tokens.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
+
+/// Theme-independent semantic highlight role mapped by `ui-egui` onto `craft-theme` tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HighlightRole {
+    /// Ordinary source text.
+    #[default]
+    Plain,
+    /// Comments and documentation comments.
+    Comment,
+    /// Language keywords and control flow.
+    Keyword,
+    /// String and character literals.
+    String,
+    /// Numeric and boolean/constant literals.
+    Number,
+    /// Types, structs, traits and classes.
+    Type,
+    /// Function and method identifiers.
+    Function,
+    /// Operators, tags and punctuation.
+    Operator,
+    /// Markup headings and section titles.
+    Heading,
+}
+
+/// A highlighted byte span inside one single line of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HighlightSpan {
+    /// Inclusive UTF-8 byte start within the line.
+    pub start: usize,
+    /// Exclusive UTF-8 byte end within the line.
+    pub end: usize,
+    /// Semantic highlight role for this span.
+    pub role: HighlightRole,
+}
+
+static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
+
+/// Returns the shared lazily loaded `syntect` syntax set.
+#[must_use]
+pub fn syntax_set() -> &'static SyntaxSet {
+    SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
+}
+
+/// Resolves a `syntect` syntax definition for a file extension, falling back to plain text.
+#[must_use]
+pub fn syntax_for_extension(ext: &str) -> &'static SyntaxReference {
+    let set = syntax_set();
+    set.find_syntax_by_extension(ext).unwrap_or_else(|| set.find_syntax_plain_text())
+}
+
+/// Resolves a `syntect` syntax definition by display name, falling back to plain text.
+#[must_use]
+pub fn syntax_by_name(name: &str) -> &'static SyntaxReference {
+    let set = syntax_set();
+    set.find_syntax_by_name(name).unwrap_or_else(|| set.find_syntax_plain_text())
+}
+
+/// Returns sorted display names of all built-in syntax definitions.
+#[must_use]
+pub fn available_languages() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = syntax_set().syntaxes().iter().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Stateful per-line syntax highlighter suitable for incremental viewport rendering.
+pub struct LineHighlighter {
+    syntax: &'static SyntaxReference,
+    parse_state: ParseState,
+    scope_stack: ScopeStack,
+    is_plain: bool,
+}
+
+impl LineHighlighter {
+    /// Creates a new highlighter positioned at the beginning of a document in `language_name`.
+    #[must_use]
+    pub fn new(language_name: &str) -> Self {
+        let syntax = syntax_by_name(language_name);
+        let is_plain = syntax.name == "Plain Text";
+        Self { syntax, parse_state: ParseState::new(syntax), scope_stack: ScopeStack::new(), is_plain }
+    }
+
+    /// Returns the resolved syntax display name.
+    #[must_use]
+    pub fn language_name(&self) -> &'static str {
+        self.syntax.name.as_str()
+    }
+
+    /// Highlights one line (with or without trailing `\n`) and advances internal parser state.
+    pub fn highlight_line(&mut self, line: &str) -> Vec<HighlightSpan> {
+        if line.is_empty() {
+            return Vec::new();
+        }
+        if self.is_plain {
+            return vec![HighlightSpan { start: 0, end: line.len(), role: HighlightRole::Plain }];
+        }
+
+        // `syntect` newline grammars expect a trailing `\n` to reset single-line comments properly.
+        let mut owned = String::new();
+        let input = if line.ends_with('\n') {
+            line
+        } else {
+            owned.reserve(line.len() + 1);
+            owned.push_str(line);
+            owned.push('\n');
+            owned.as_str()
+        };
+
+        let Ok(ops) = self.parse_state.parse_line(input, syntax_set()) else {
+            return vec![HighlightSpan { start: 0, end: line.len(), role: HighlightRole::Plain }];
+        };
+
+        let mut spans: Vec<HighlightSpan> = Vec::new();
+        let mut cursor = 0usize;
+        let max_len = line.len();
+
+        for (offset, op) in ops {
+            let clamped = offset.min(max_len);
+            if clamped > cursor {
+                let role = role_for_stack(&self.scope_stack);
+                push_span(&mut spans, cursor, clamped, role);
+                cursor = clamped;
+            }
+            apply_op(&mut self.scope_stack, &op);
+        }
+
+        if cursor < max_len {
+            let role = role_for_stack(&self.scope_stack);
+            push_span(&mut spans, cursor, max_len, role);
+        }
+
+        spans
+    }
+}
+
+fn apply_op(stack: &mut ScopeStack, op: &ScopeStackOp) {
+    let _ = stack.apply(op);
+}
+
+fn push_span(spans: &mut Vec<HighlightSpan>, start: usize, end: usize, role: HighlightRole) {
+    if start >= end {
+        return;
+    }
+    if let Some(last) = spans.last_mut()
+        && last.role == role
+        && last.end == start
+    {
+        last.end = end;
+        return;
+    }
+    spans.push(HighlightSpan { start, end, role });
+}
+
+fn role_for_stack(stack: &ScopeStack) -> HighlightRole {
+    for scope in stack.as_slice().iter().rev() {
+        if let Some(role) = role_for_scope(*scope) {
+            return role;
+        }
+    }
+    HighlightRole::Plain
+}
+
+fn role_for_scope(scope: Scope) -> Option<HighlightRole> {
+    let name = scope.build_string();
+    if name.starts_with("comment") {
+        Some(HighlightRole::Comment)
+    } else if name.starts_with("string") {
+        Some(HighlightRole::String)
+    } else if name.starts_with("markup.heading") {
+        Some(HighlightRole::Heading)
+    } else if name.starts_with("constant.numeric") || name.starts_with("constant.language") {
+        Some(HighlightRole::Number)
+    } else if name.starts_with("keyword.operator") {
+        Some(HighlightRole::Operator)
+    } else if name.starts_with("keyword") || name.starts_with("storage") {
+        Some(HighlightRole::Keyword)
+    } else if name.starts_with("entity.name.function") || name.starts_with("support.function") {
+        Some(HighlightRole::Function)
+    } else if name.starts_with("entity.name.type")
+        || name.starts_with("entity.name.struct")
+        || name.starts_with("entity.name.enum")
+        || name.starts_with("entity.name.trait")
+        || name.starts_with("support.type")
+    {
+        Some(HighlightRole::Type)
+    } else if name.starts_with("entity.name.tag") {
+        Some(HighlightRole::Keyword)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HighlightRole, LineHighlighter, available_languages, syntax_for_extension};
+
+    #[test]
+    fn resolves_rust_and_fallback() {
+        assert_eq!(syntax_for_extension("rs").name, "Rust");
+        assert_eq!(syntax_for_extension("unknown_ext_xyz").name, "Plain Text");
+        assert!(available_languages().contains(&"Rust"));
+        assert!(available_languages().contains(&"Markdown"));
+    }
+
+    #[test]
+    fn highlights_rust_line_into_semantic_roles() {
+        let mut hl = LineHighlighter::new("Rust");
+        let spans = hl.highlight_line("fn main() { let x = 42; // hi\n");
+        assert!(spans.iter().any(|s| s.role == HighlightRole::Keyword));
+        assert!(spans.iter().any(|s| s.role == HighlightRole::Function));
+        assert!(spans.iter().any(|s| s.role == HighlightRole::Number));
+        assert!(spans.iter().any(|s| s.role == HighlightRole::Comment));
+    }
+}

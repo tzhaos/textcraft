@@ -1,0 +1,110 @@
+//! Workspace quality & ArtCraft compliance gate runner (`cargo run -p xtask -- check`).
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+const REQUIRED_GOVERNANCE_FILES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "ATTRIBUTION.md",
+    "deny.toml",
+    "rustfmt.toml",
+    "clippy.toml",
+    "README.md",
+    "ROADMAP.md",
+];
+
+const FORBIDDEN_PATTERNS: &[(&str, &str)] = &[
+    ("egui::ComboBox", "use craft_ui controls/menus instead of egui::ComboBox (clippy.toml)"),
+    ("allow(unsafe_code)", "unsafe_code is forbidden across TextCraft"),
+];
+
+fn run(program: &str, args: &[&str]) -> bool {
+    eprintln!(">>> {program} {}", args.join(" "));
+    match Command::new(program).args(args).status() {
+        Ok(status) => status.success(),
+        Err(error) => {
+            eprintln!("failed to run {program}: {error}");
+            false
+        }
+    }
+}
+
+fn check_governance_files() -> bool {
+    let mut ok = true;
+    for path in REQUIRED_GOVERNANCE_FILES {
+        if !Path::new(path).is_file() {
+            eprintln!("compliance error: missing required file `{path}`");
+            ok = false;
+        }
+    }
+    ok
+}
+
+fn scan_rust_dir(dir: &Path, ok: &mut bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_rust_dir(&path, ok);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            for (needle, reason) in FORBIDDEN_PATTERNS {
+                if text.contains(needle) {
+                    eprintln!("compliance error in {}: forbidden pattern `{needle}` ({reason})", path.display());
+                    *ok = false;
+                }
+            }
+        }
+    }
+}
+
+fn run_audit() -> bool {
+    eprintln!(">>> xtask audit (governance files & clean-room/safety patterns)");
+    let mut ok = check_governance_files();
+    scan_rust_dir(Path::new("crates"), &mut ok);
+    scan_rust_dir(Path::new("apps"), &mut ok);
+    ok
+}
+
+fn main() -> ExitCode {
+    let task = std::env::args().nth(1).unwrap_or_else(|| "check".to_owned());
+    match task.as_str() {
+        "audit" => {
+            if run_audit() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        "check" => {
+            if !run_audit() {
+                return ExitCode::FAILURE;
+            }
+            let steps: &[(&str, &[&str])] = &[
+                ("cargo", &["fmt", "--all", "--", "--check"]),
+                ("cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
+                ("cargo", &["test", "--workspace"]),
+            ];
+            for (prog, args) in steps {
+                if !run(prog, args) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("unknown xtask command `{other}` (supported: check, audit)");
+            ExitCode::FAILURE
+        }
+    }
+}

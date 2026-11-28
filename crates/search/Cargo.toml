@@ -1,0 +1,27 @@
+[package]
+name = "textcraft-search"
+description = "Linear-time literal/regex search, ripgrep-powered directory search and diff engine for TextCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aho-corasick = { workspace = true }
+grep-searcher = { workspace = true }
+ignore = { workspace = true }
+memchr = { workspace = true }
+regex = { workspace = true }
+regex-syntax = { workspace = true }
+serde = { workspace = true }
+similar = { workspace = true }
+thiserror = { workspace = true }
+textcraft-encoding = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

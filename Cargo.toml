@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+default-members = ["crates/*", "apps/textcraft", "apps/textcraft-cli", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+authors = ["TextCraft contributors"]
+repository = "https://github.com/textcraft/textcraft"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[workspace.dependencies]
+# Internal workspace crates
+textcraft-buffer = { path = "crates/buffer" }
+textcraft-encoding = { path = "crates/encoding" }
+textcraft-search = { path = "crates/search" }
+textcraft-syntax = { path = "crates/syntax" }
+textcraft-engine = { path = "crates/engine" }
+textcraft-mcp = { path = "crates/mcp" }
+textcraft-ui-egui = { path = "crates/ui-egui" }
+
+# ArtCraft shared libraries — single pinned main rev (storytold/craft-libs)
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-codepage = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-theme-store = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+
+# UI framework (patched to storytold/egui 0.37 below)
+egui = { version = "0.37", default-features = false }
+eframe = { version = "0.37", default-features = false }
+
+# Battle-tested open-source foundation crates (all within ArtCraft licence allowlist)
+aho-corasick = "1.1"
+chardetng = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+dirs = "7"
+encoding_rs = "0.8"
+grep-searcher = "0.1"
+ignore = "0.4"
+log = "0.4"
+memchr = "2.8"
+notify = "9.0"
+proptest = "1"
+regex = "1.13"
+regex-syntax = "0.8"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "3.2"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+tempfile = "3"
+thiserror = "2"
+unicode-segmentation = "1.13"
+web-time = "1.1"
+
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }

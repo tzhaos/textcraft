@@ -1,0 +1,231 @@
+//! Headless CLI and path-confined MCP server entrypoint for TextCraft.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::io::{self, BufReader};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use textcraft_buffer::{LineEnding, TextBuffer, normalize_line_endings};
+use textcraft_encoding::{TextEncoding, read_file_auto, write_file_atomic};
+use textcraft_mcp::{ConfinedRoots, serve_stdio};
+use textcraft_search::{DirectorySearchOptions, SearchOptions, find_all, search_directory, unified_diff};
+
+fn print_usage() {
+    eprintln!(
+        "Usage:\n  \
+         textcraft-cli stats <file>\n  \
+         textcraft-cli find <query> <file>\n  \
+         textcraft-cli grep <query> <directory>\n  \
+         textcraft-cli diff <old_file> <new_file>\n  \
+         textcraft-cli convert <file> <encoding> [lf|crlf|cr] [output_file]\n  \
+         textcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>"
+    );
+}
+
+fn parse_mcp_roots(args: &[String]) -> Result<ConfinedRoots, String> {
+    let mut read_root: Option<PathBuf> = None;
+    let mut write_root: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args.get(i).map(String::as_str) {
+            Some("--automation-read-root") => {
+                let value = args.get(i + 1).ok_or_else(|| "missing value for --automation-read-root".to_owned())?;
+                read_root = Some(PathBuf::from(value));
+                i += 2;
+            }
+            Some("--automation-write-root") => {
+                let value = args.get(i + 1).ok_or_else(|| "missing value for --automation-write-root".to_owned())?;
+                write_root = Some(PathBuf::from(value));
+                i += 2;
+            }
+            Some(other) => return Err(format!("unknown mcp flag `{other}`")),
+            None => break,
+        }
+    }
+    let read = read_root.ok_or_else(|| "refusing to start mcp: --automation-read-root is required".to_owned())?;
+    let write = write_root.ok_or_else(|| "refusing to start mcp: --automation-write-root is required".to_owned())?;
+    ConfinedRoots::new(&read, &write).map_err(|err| err.to_string())
+}
+
+fn cmd_stats(path: &str) -> ExitCode {
+    match read_file_auto(&PathBuf::from(path)) {
+        Ok(decoded) => {
+            let buf = TextBuffer::from_text(&decoded.text);
+            let eol_stats = LineEnding::analyze(&decoded.text);
+            println!(
+                "{}",
+                serde_json::json!({
+                    "path": path,
+                    "encoding": decoded.encoding.label(),
+                    "had_decode_errors": decoded.had_errors,
+                    "is_binary": decoded.is_binary,
+                    "line_ending": buf.line_ending().label(),
+                    "mixed_line_endings": eol_stats.is_mixed(),
+                    "lines": buf.len_lines(),
+                    "chars": buf.len_chars(),
+                    "bytes": buf.len_bytes(),
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_find(query: &str, path: &str) -> ExitCode {
+    match read_file_auto(&PathBuf::from(path)) {
+        Ok(decoded) => match find_all(&decoded.text, query, &SearchOptions::default()) {
+            Ok(hits) => {
+                println!("{}", serde_json::json!({ "count": hits.len(), "matches": hits }));
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_grep(query: &str, directory: &str) -> ExitCode {
+    match search_directory(&PathBuf::from(directory), query, &DirectorySearchOptions::default()) {
+        Ok(report) => match serde_json::to_string_pretty(&report) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_diff(old_path: &str, new_path: &str) -> ExitCode {
+    let old_doc = match read_file_auto(&PathBuf::from(old_path)) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error reading `{old_path}`: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let new_doc = match read_file_auto(&PathBuf::from(new_path)) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error reading `{new_path}`: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{}", unified_diff(old_path, new_path, &old_doc.text, &new_doc.text, 3));
+    ExitCode::SUCCESS
+}
+
+fn cmd_convert(args: &[String]) -> ExitCode {
+    let (Some(path), Some(enc_name)) = (args.first(), args.get(1)) else {
+        print_usage();
+        return ExitCode::FAILURE;
+    };
+    let Some(target_enc) = TextEncoding::from_name(enc_name) else {
+        eprintln!("unknown encoding `{enc_name}`");
+        return ExitCode::FAILURE;
+    };
+    let decoded = match read_file_auto(&PathBuf::from(path)) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match args.get(2).map(|s| s.to_ascii_lowercase()) {
+        Some(ref e) if e == "lf" => normalize_line_endings(&decoded.text, LineEnding::Lf),
+        Some(ref e) if e == "crlf" => normalize_line_endings(&decoded.text, LineEnding::CrLf),
+        Some(ref e) if e == "cr" => normalize_line_endings(&decoded.text, LineEnding::Cr),
+        _ => decoded.text,
+    };
+    let dest = args.get(3).map_or_else(|| PathBuf::from(path), PathBuf::from);
+    match write_file_atomic(&dest, &text, target_enc) {
+        Ok(had_unmappable) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "destination": dest,
+                    "encoding": target_enc.label(),
+                    "had_unmappable": had_unmappable,
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("stats") => args.get(1).map_or_else(
+            || {
+                print_usage();
+                ExitCode::FAILURE
+            },
+            |p| cmd_stats(p),
+        ),
+        Some("find") => match (args.get(1), args.get(2)) {
+            (Some(q), Some(p)) => cmd_find(q, p),
+            _ => {
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        Some("grep") => match (args.get(1), args.get(2)) {
+            (Some(q), Some(d)) => cmd_grep(q, d),
+            _ => {
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        Some("diff") => match (args.get(1), args.get(2)) {
+            (Some(a), Some(b)) => cmd_diff(a, b),
+            _ => {
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        Some("convert") => cmd_convert(args.get(1..).unwrap_or_default()),
+        Some("mcp") => match parse_mcp_roots(args.get(1..).unwrap_or_default()) {
+            Ok(roots) => {
+                let stdin = io::stdin();
+                let stdout = io::stdout();
+                if let Err(err) = serve_stdio(roots, BufReader::new(stdin.lock()), stdout.lock()) {
+                    eprintln!("mcp server error: {err}");
+                    return ExitCode::FAILURE;
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            print_usage();
+            ExitCode::FAILURE
+        }
+    }
+}

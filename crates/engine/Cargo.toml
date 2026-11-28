@@ -1,0 +1,25 @@
+[package]
+name = "textcraft-engine"
+description = "Headless multi-tab document engine, command registry, session recovery and settings for TextCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-atomic = { workspace = true }
+craft-settings = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+textcraft-buffer = { workspace = true }
+textcraft-encoding = { workspace = true }
+textcraft-search = { workspace = true }
+textcraft-syntax = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

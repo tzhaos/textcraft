@@ -1,0 +1,184 @@
+//! Suite theme synchronization (`craft-theme-store`), settings and session paths.
+
+use std::path::{Path, PathBuf};
+
+use craft_theme::{AppDefaults, ComponentSet, ContrastChoice, ModeChoice, Size, ThemeDef, ThemeId, ThemePair};
+use craft_theme_store::{SelectionChange, Store, StoreOptions, SuiteDir};
+use craft_ui::runtime::env::RootEnv;
+use serde::{Deserialize, Serialize};
+
+use crate::editor_view::EditorConfig;
+
+const SETTINGS_FILE: &str = "settings.json";
+const SESSION_FILE: &str = "session.json";
+const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+
+/// Serializable subset of [`EditorConfig`] persisted across restarts.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedSettings {
+    /// Monospace font size in points.
+    pub font_size: f32,
+    /// Show space and tab markers.
+    pub show_whitespace: bool,
+    /// Show line-number gutter.
+    pub show_gutter: bool,
+    /// Soft-tab width.
+    pub tab_width: usize,
+    /// Insert spaces on Tab.
+    pub expand_tabs: bool,
+}
+
+impl Default for PersistedSettings {
+    fn default() -> Self {
+        Self::from(EditorConfig::default())
+    }
+}
+
+impl From<EditorConfig> for PersistedSettings {
+    fn from(c: EditorConfig) -> Self {
+        Self {
+            font_size: c.font_size,
+            show_whitespace: c.show_whitespace,
+            show_gutter: c.show_gutter,
+            tab_width: c.tab_width,
+            expand_tabs: c.expand_tabs,
+        }
+    }
+}
+
+impl From<PersistedSettings> for EditorConfig {
+    fn from(p: PersistedSettings) -> Self {
+        Self {
+            font_size: p.font_size.clamp(9.0, 32.0),
+            show_whitespace: p.show_whitespace,
+            show_gutter: p.show_gutter,
+            tab_width: p.tab_width.clamp(1, 16),
+            expand_tabs: p.expand_tabs,
+        }
+    }
+}
+
+/// Resolves TextCraft's per-user configuration directory (`<config_dir>/TextCraft`).
+#[must_use]
+pub fn app_config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|base| base.join("TextCraft"))
+}
+
+/// Returns the default path for TextCraft's crash-recovery session snapshot.
+#[must_use]
+pub fn default_session_path() -> Option<PathBuf> {
+    app_config_dir().map(|dir| dir.join(SESSION_FILE))
+}
+
+/// Returns the default path for TextCraft's editor settings file.
+#[must_use]
+pub fn default_settings_path() -> Option<PathBuf> {
+    app_config_dir().map(|dir| dir.join(SETTINGS_FILE))
+}
+
+/// Loads persisted editor settings if present and valid, falling back to defaults.
+#[must_use]
+pub fn load_editor_config(path: &Path) -> EditorConfig {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return EditorConfig::default();
+    };
+    if meta.len() > MAX_SETTINGS_BYTES {
+        return EditorConfig::default();
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return EditorConfig::default();
+    };
+    serde_json::from_slice::<PersistedSettings>(&bytes).map_or_else(|_| EditorConfig::default(), EditorConfig::from)
+}
+
+/// Atomically persists editor settings to `path`.
+pub fn save_editor_config(path: &Path, config: EditorConfig) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let persisted = PersistedSettings::from(config);
+    let bytes = serde_json::to_vec_pretty(&persisted).map_err(std::io::Error::other)?;
+    craft_atomic::atomic_write(path, &bytes)
+}
+
+/// Bridges TextCraft's [`RootEnv`] with ArtCraft's shared `ArtCraft/themes/selection.json`.
+pub struct SuiteThemeBridge {
+    store: Store,
+    defaults: AppDefaults,
+    last_revision: u64,
+}
+
+impl SuiteThemeBridge {
+    /// Opens the shared ArtCraft suite theme store (or an in-memory fallback when isolated).
+    #[must_use]
+    pub fn open(isolated: bool) -> Self {
+        let dir = if isolated { SuiteDir::memory() } else { SuiteDir::resolve(false) };
+        let mut store = Store::open(&dir, StoreOptions::new(format!("textcraft {}", env!("CARGO_PKG_VERSION"))));
+        let _ = store.load_selection();
+        let defaults = AppDefaults {
+            theme: ThemePair::same(ThemeId::suite_default()),
+            mode: ModeChoice::System,
+            size: Size::Compact,
+            sizes: Default::default(),
+            set: ComponentSet::Productivity,
+        };
+        let last_revision = store.accepted().revision;
+        Self { store, defaults, last_revision }
+    }
+
+    /// Applies the currently accepted suite selection onto `env`.
+    pub fn apply_to_env(&self, env: &mut RootEnv) {
+        let shown = self.store.accepted().suite.with_defaults(&self.defaults);
+        env.mode = shown.mode;
+        env.contrast = shown.contrast;
+        env.density = shown.size;
+        let theme_id = match shown.mode {
+            ModeChoice::Light => shown.theme.light,
+            ModeChoice::Dark | ModeChoice::System => shown.theme.dark,
+        };
+        env.set_theme(theme_id);
+    }
+
+    /// Checks `selection.json` for changes made by other Craft apps; applies them if revision advanced.
+    pub fn sync_from_suite(&mut self, env: &mut RootEnv) -> bool {
+        let _ = self.store.load_selection();
+        let rev = self.store.accepted().revision;
+        if rev != self.last_revision {
+            self.last_revision = rev;
+            self.apply_to_env(env);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Publishes a user theme choice to the shared suite store.
+    pub fn pick_theme(&mut self, theme: &ThemeDef, env: &mut RootEnv) {
+        env.set_theme(theme.id.clone());
+        let base = self.store.accepted().clone();
+        if let Ok(accepted) = self.store.update(&base, SelectionChange::pick_theme(theme)) {
+            self.last_revision = accepted.revision;
+        }
+    }
+
+    /// Publishes a light/dark/system mode choice to the shared suite store.
+    pub fn set_mode(&mut self, mode: ModeChoice, env: &mut RootEnv) {
+        env.mode = mode;
+        let base = self.store.accepted().clone();
+        if let Ok(accepted) = self.store.update(&base, SelectionChange::mode(mode)) {
+            self.last_revision = accepted.revision;
+        }
+    }
+
+    /// Publishes a standard/high contrast choice to the shared suite store.
+    pub fn set_contrast(&mut self, contrast: ContrastChoice, env: &mut RootEnv) {
+        env.contrast = contrast;
+        let base = self.store.accepted().clone();
+        if let Ok(accepted) = self.store.update(&base, SelectionChange::contrast(contrast)) {
+            self.last_revision = accepted.revision;
+        }
+    }
+}

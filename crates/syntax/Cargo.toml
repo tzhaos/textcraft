@@ -1,0 +1,15 @@
+[package]
+name = "textcraft-syntax"
+description = "Pure-Rust syntax highlighting mapped to craft-theme semantic roles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+syntect = { workspace = true }
