@@ -15,6 +15,9 @@ pub use crate::editing::{MultiEdit, find_matching_bracket, fold_range_at};
 use crate::history::{EditOp, History};
 pub use crate::selection::{Position, Selection, SelectionSet};
 
+/// Byte-size threshold (16 MiB) above which Large File Protection Mode activates automatically.
+pub const LARGE_FILE_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+
 /// Line-ending convention detected or requested for a text document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LineEnding {
@@ -188,6 +191,12 @@ impl TextBuffer {
         self.rope.len_bytes() == 0
     }
 
+    /// Returns `true` when the buffer exceeds [`LARGE_FILE_THRESHOLD_BYTES`] (16 MiB).
+    #[must_use]
+    pub fn is_large_file(&self) -> bool {
+        self.rope.len_bytes() >= LARGE_FILE_THRESHOLD_BYTES
+    }
+
     /// Returns the active line-ending convention.
     #[must_use]
     pub const fn line_ending(&self) -> LineEnding {
@@ -253,6 +262,15 @@ impl TextBuffer {
             return Err(BufferError::LineIndexOutOfBounds { line: line_idx, lines });
         }
         Ok(self.rope.line_to_char(line_idx))
+    }
+
+    /// Converts a zero-based line index to its starting UTF-8 byte offset.
+    pub fn line_to_byte(&self, line_idx: usize) -> Result<usize, BufferError> {
+        let lines = self.rope.len_lines();
+        if line_idx >= lines {
+            return Err(BufferError::LineIndexOutOfBounds { line: line_idx, lines });
+        }
+        Ok(self.rope.line_to_byte(line_idx))
     }
 
     /// Converts a character offset to its zero-based line index.
@@ -441,6 +459,44 @@ impl TextBuffer {
         }
         Some(s)
     }
+
+    /// Returns up to `max_chars` characters of `line_idx` (excluding trailing `\r`/`\n`) without
+    /// allocating the full line when a minified file has megabytes on a single line.
+    ///
+    /// The boolean flag is `true` if the line was truncated at `max_chars`.
+    #[must_use]
+    pub fn line_prefix_without_eol(&self, line_idx: usize, max_chars: usize) -> Option<(String, bool)> {
+        let slice = self.rope.get_line(line_idx)?;
+        let mut len = slice.len_chars();
+        while len > 0 {
+            match slice.get_char(len - 1) {
+                Some('\n' | '\r') => len -= 1,
+                _ => break,
+            }
+        }
+        let truncated = len > max_chars;
+        let take = len.min(max_chars);
+        Some((slice.slice(..take).to_string(), truncated))
+    }
+
+    /// Streams every line `(line_start_byte, line_str)` directly from the Rope without cloning
+    /// the entire document into a contiguous `String`. Stops early if `visitor` returns `false`.
+    pub fn visit_lines(&self, mut visitor: impl FnMut(usize, &str) -> bool) {
+        let mut byte_offset = 0usize;
+        for line_slice in self.rope.lines() {
+            let line_bytes = line_slice.len_bytes();
+            let keep_going = if let Some(contiguous) = line_slice.as_str() {
+                visitor(byte_offset, contiguous)
+            } else {
+                let owned = line_slice.to_string();
+                visitor(byte_offset, &owned)
+            };
+            if !keep_going {
+                break;
+            }
+            byte_offset = byte_offset.saturating_add(line_bytes);
+        }
+    }
 }
 
 /// Normalizes all `\r\n`, `\n`, and `\r` sequences in `text` to `target`.
@@ -524,6 +580,27 @@ mod tests {
         buf.add_selection(Selection::new(4, 7));
         assert_eq!(buf.selections().as_slice(), &[Selection::new(2, 7)]);
         assert_eq!(buf.insert(99, "x"), Err(BufferError::CharIndexOutOfBounds { index: 99, len: 10 }));
+    }
+
+    #[test]
+    fn line_prefix_and_visit_lines_handle_long_lines() {
+        let long_line = "a".repeat(20_000);
+        let text = format!("{long_line}\nshort\n");
+        let buf = TextBuffer::from_text(&text);
+        let (prefix, truncated) = buf.line_prefix_without_eol(0, 128).unwrap();
+        assert_eq!(prefix.len(), 128);
+        assert!(truncated);
+        let (short_prefix, short_trunc) = buf.line_prefix_without_eol(1, 128).unwrap();
+        assert_eq!(short_prefix, "short");
+        assert!(!short_trunc);
+
+        let mut offsets = Vec::new();
+        buf.visit_lines(|byte_off, line| {
+            offsets.push((byte_off, line.len()));
+            true
+        });
+        assert_eq!(offsets[0], (0, 20_001));
+        assert_eq!(offsets[1], (20_001, 6));
     }
 
     proptest! {

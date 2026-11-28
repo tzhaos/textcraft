@@ -20,6 +20,8 @@ use crate::palette::EditorPalette;
 
 const BOOKMARK_ZONE_WIDTH: f32 = 14.0;
 const FOLD_ZONE_WIDTH: f32 = 14.0;
+/// Cap rendered characters per visual line so multi-MB single-line minified files never stall layout.
+const MAX_RENDER_LINE_CHARS: usize = 8_192;
 
 /// Actions emitted by [`EditorView`] so all mutations execute through `textcraft_engine::Command`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,8 +216,9 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let font_id = FontId::monospace(frame.config.font_size);
     let row_height = (frame.config.font_size * 1.48).round().max(16.0);
     let total_buffer_lines = frame.buffer.len_lines().max(1);
+    let large_file = frame.buffer.is_large_file();
 
-    let projected = if frame.folded_lines.is_empty() { None } else { Some(build_projected_lines(frame.buffer, frame.folded_lines)) };
+    let projected = if large_file || frame.folded_lines.is_empty() { None } else { Some(build_projected_lines(frame.buffer, frame.folded_lines)) };
     let display_row_count = projected.as_ref().map_or(total_buffer_lines, Vec::len).max(1);
 
     let digit_width = ui.fonts_mut(|f| f.glyph_width(&font_id, '0')).max(7.0);
@@ -254,7 +257,9 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let visible_rows = (viewport.height() / row_height).floor().max(1.0) as usize;
 
         let max_buf_line = projected.as_ref().and_then(|p| p.get(visible_last)).map_or(visible_last, |p| p.line_idx);
-        state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
+        if !large_file {
+            state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
+        }
 
         let painter = ui.painter_at(canvas_rect.intersect(ui.clip_rect()));
         painter.rect_filled(canvas_rect, 0.0, frame.palette.editor_bg);
@@ -282,10 +287,10 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let line_idx = proj.line_idx;
             let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (display_idx as f32 * row_height) };
 
-            let line_text = frame.buffer.line_without_eol(line_idx).unwrap_or_default();
+            let (line_text, line_truncated) = frame.buffer.line_prefix_without_eol(line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
             let line_char_len = line_text.chars().count();
-            let spans = state.syntax_cache.line_spans(line_idx);
+            let spans = if large_file || line_truncated { None } else { state.syntax_cache.line_spans(line_idx) };
             let job = build_line_layout_job(&line_text, spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let line_height = if frame.config.word_wrap { galley.size().y.max(row_height) } else { row_height };
@@ -319,6 +324,16 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
             if let Some(hidden) = proj.folded_hidden {
                 paint_fold_pill(&painter, text_origin_x + galley.size().x + 8.0, line_y, row_height, hidden, &font_id, frame.palette);
+            } else if line_truncated {
+                paint_inline_badge(
+                    &painter,
+                    text_origin_x + galley.size().x + 8.0,
+                    line_y,
+                    row_height,
+                    "… line truncated for display",
+                    &font_id,
+                    frame.palette,
+                );
             }
 
             if response.has_focus() {
@@ -333,7 +348,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
                 }
             }
 
-            let foldable = fold_range_at(frame.buffer, line_idx).is_some();
+            let foldable = !large_file && fold_range_at(frame.buffer, line_idx).is_some();
             if frame.config.show_gutter {
                 let row_mid_y = line_y + row_height * 0.5;
                 if frame.bookmarks.contains(&line_idx) {
@@ -449,6 +464,10 @@ fn paint_fold_pill(
     palette: &EditorPalette,
 ) {
     let label = format!("… +{hidden_lines} lines");
+    paint_inline_badge(painter, origin_x, line_y, row_height, &label, font_id, palette);
+}
+
+fn paint_inline_badge(painter: &egui::Painter, origin_x: f32, line_y: f32, row_height: f32, label: &str, font_id: &FontId, palette: &EditorPalette) {
     let badge_font = FontId::proportional((font_id.size * 0.82).max(10.0));
     let approx_w = (label.chars().count() as f32 * badge_font.size * 0.56) + 12.0;
     let rect = Rect::from_min_size(Pos2::new(origin_x, line_y + 2.0), Vec2::new(approx_w, (row_height - 4.0).max(12.0)));

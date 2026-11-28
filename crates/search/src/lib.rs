@@ -100,6 +100,57 @@ pub fn compile_pattern(query: &str, options: &SearchOptions) -> Result<Regex, Se
     Ok(compiled)
 }
 
+/// Outcome of a bounded line-streaming search across a rope or large document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamingSearchReport {
+    /// Matched UTF-8 byte spans in document order.
+    pub matches: Vec<MatchSpan>,
+    /// `true` if matching stopped early because `max_matches` was reached.
+    pub truncated: bool,
+}
+
+/// Returns `true` when `query` under `options` cannot match across line breaks, making
+/// zero-copy line-by-line streaming search exact and allocation-free.
+#[must_use]
+pub fn is_single_line_query(query: &str, options: &SearchOptions) -> bool {
+    match options.mode {
+        SearchMode::Literal => !query.contains('\n') && !query.contains('\r'),
+        SearchMode::Extended => {
+            let unescaped = unescape_extended(query);
+            !unescaped.contains('\n') && !unescaped.contains('\r')
+        }
+        SearchMode::Regex => !query.contains(r"\n") && !query.contains(r"\r") && !query.contains("(?s") && !query.contains('\n'),
+    }
+}
+
+/// Streams matches across lines supplied by `stream_lines` without copying the full document.
+///
+/// Stops early once `max_matches` spans have been collected, setting `truncated = true`.
+pub fn find_streaming_lines(
+    query: &str,
+    options: &SearchOptions,
+    max_matches: usize,
+    stream_lines: impl FnOnce(&mut dyn FnMut(usize, &str) -> bool),
+) -> Result<StreamingSearchReport, SearchError> {
+    if query.is_empty() || max_matches == 0 {
+        return Ok(StreamingSearchReport::default());
+    }
+    let re = compile_pattern(query, options)?;
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    stream_lines(&mut |line_start_byte, line| {
+        for hit in re.find_iter(line) {
+            if matches.len() >= max_matches {
+                truncated = true;
+                return false;
+            }
+            matches.push(MatchSpan { start: line_start_byte + hit.start(), end: line_start_byte + hit.end() });
+        }
+        true
+    });
+    Ok(StreamingSearchReport { matches, truncated })
+}
+
 /// Finds all non-overlapping matches of `query` in `haystack`.
 pub fn find_all(haystack: &str, query: &str, options: &SearchOptions) -> Result<Vec<MatchSpan>, SearchError> {
     if query.is_empty() {
@@ -154,9 +205,44 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        DirectorySearchOptions, MatchSpan, SearchMode, SearchOptions, diff_texts, find_all, find_next, find_prev, replace_all, search_directory,
-        unified_diff,
+        DirectorySearchOptions, MatchSpan, SearchMode, SearchOptions, diff_texts, find_all, find_next, find_prev, find_streaming_lines,
+        is_single_line_query, replace_all, search_directory, unified_diff,
     };
+
+    #[test]
+    fn streaming_line_search_matches_and_truncates_cleanly() {
+        let lines = ["alpha craft\n", "beta\n", "gamma craft craft\n"];
+        let opts = SearchOptions { mode: SearchMode::Literal, case_sensitive: true, whole_word: false };
+        assert!(is_single_line_query("craft", &opts));
+        assert!(!is_single_line_query("a\nb", &opts));
+
+        let full = find_streaming_lines("craft", &opts, 10, |visit| {
+            let mut off = 0;
+            for line in &lines {
+                if !visit(off, line) {
+                    break;
+                }
+                off += line.len();
+            }
+        })
+        .unwrap();
+        assert!(!full.truncated);
+        assert_eq!(full.matches.len(), 3);
+        assert_eq!(full.matches[0], MatchSpan { start: 6, end: 11 });
+
+        let capped = find_streaming_lines("craft", &opts, 2, |visit| {
+            let mut off = 0;
+            for line in &lines {
+                if !visit(off, line) {
+                    break;
+                }
+                off += line.len();
+            }
+        })
+        .unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.matches.len(), 2);
+    }
 
     #[test]
     fn literal_extended_and_regex_replace() {

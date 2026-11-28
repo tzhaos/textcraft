@@ -42,7 +42,7 @@ use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::TextEncoding;
 use textcraft_engine::{Command, DocumentId, Engine};
-use textcraft_search::{DirectorySearchOptions, find_all, search_directory};
+use textcraft_search::{DirectorySearchOptions, find_all, find_streaming_lines, is_single_line_query, search_directory};
 use textcraft_syntax::available_languages;
 use web_time::Instant;
 
@@ -71,6 +71,7 @@ pub const MIN_WINDOW: [f32; 2] = [560.0, 400.0];
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
 const THEME_SYNC_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_UI_SEARCH_MATCHES: usize = 10_000;
 
 const POPULAR_LANGUAGES: &[&str] = &[
     "Plain Text",
@@ -422,20 +423,36 @@ impl TextCraftApp {
     fn recompute_search_matches(&mut self) {
         let Some(doc) = self.engine.active_document() else {
             self.find_replace.matches.clear();
+            self.find_replace.truncated = false;
             self.find_replace.active_match = None;
             return;
         };
         if self.find_replace.query.is_empty() {
             self.find_replace.matches.clear();
+            self.find_replace.truncated = false;
             self.find_replace.active_match = None;
             self.find_replace.error = None;
             return;
         }
-        let text = doc.buffer.text();
-        match find_all(&text, &self.find_replace.query, &self.find_replace.options) {
-            Ok(hits) => {
+        let result = if is_single_line_query(&self.find_replace.query, &self.find_replace.options) {
+            find_streaming_lines(&self.find_replace.query, &self.find_replace.options, MAX_UI_SEARCH_MATCHES, |visit| {
+                doc.buffer.visit_lines(|offset, line| visit(offset, line));
+            })
+        } else {
+            let text = doc.buffer.text();
+            find_all(&text, &self.find_replace.query, &self.find_replace.options).map(|mut hits| {
+                let truncated = hits.len() > MAX_UI_SEARCH_MATCHES;
+                if truncated {
+                    hits.truncate(MAX_UI_SEARCH_MATCHES);
+                }
+                textcraft_search::StreamingSearchReport { matches: hits, truncated }
+            })
+        };
+        match result {
+            Ok(report) => {
                 self.find_replace.error = None;
-                self.find_replace.matches = hits;
+                self.find_replace.matches = report.matches;
+                self.find_replace.truncated = report.truncated;
                 self.find_replace.active_match = if self.find_replace.matches.is_empty() {
                     None
                 } else {
@@ -444,6 +461,7 @@ impl TextCraftApp {
             }
             Err(err) => {
                 self.find_replace.matches.clear();
+                self.find_replace.truncated = false;
                 self.find_replace.active_match = None;
                 self.find_replace.error = Some(err.to_string());
             }
@@ -1141,6 +1159,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let lang = doc.syntax_name.clone();
     let has_path = doc.path.is_some();
     let read_only = doc.read_only;
+    let large_file = doc.buffer.is_large_file();
     let word_wrap = app.editor_config.word_wrap;
     let zoom = ((app.editor_config.font_size / 14.0) * 100.0).round() as u32;
     let status_note = app.status_note.clone();
@@ -1233,6 +1252,10 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         .show(ui, |ui, _| {
             if read_only {
                 let _ = Badge::new("RO").show(ui);
+                let _ = Divider::vertical().show(ui);
+            }
+            if large_file {
+                let _ = Badge::new("Large File").show(ui);
                 let _ = Divider::vertical().show(ui);
             }
             if bookmark_count > 0 {

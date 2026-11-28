@@ -29,6 +29,8 @@ pub struct FindReplaceState {
     pub options: SearchOptions,
     /// Cached match byte spans for the active document.
     pub matches: Vec<MatchSpan>,
+    /// Whether match collection stopped early at the UI highlight cap.
+    pub truncated: bool,
     /// Index of the focused match inside `matches`.
     pub active_match: Option<usize>,
     /// Last pattern compile error, if any.
@@ -118,10 +120,12 @@ pub fn show_find_replace_bar(ui: &mut Ui, state: &mut FindReplaceState, read_onl
                     let _ = Text::new("0 matches").shade(Shade::Muted).show(ui);
                 }
                 (None, total, Some(idx)) => {
-                    let _ = Text::new(format!("{} / {total}", idx + 1)).shade(Shade::Muted).show(ui);
+                    let suffix = if state.truncated { "+" } else { "" };
+                    let _ = Text::new(format!("{} / {total}{suffix}", idx + 1)).shade(Shade::Muted).show(ui);
                 }
                 (None, total, None) => {
-                    let _ = Text::new(format!("{total} matches")).shade(Shade::Muted).show(ui);
+                    let suffix = if state.truncated { "+" } else { "" };
+                    let _ = Text::new(format!("{total}{suffix} matches")).shade(Shade::Muted).show(ui);
                 }
             }
 
