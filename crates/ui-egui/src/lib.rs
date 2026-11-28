@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod palette;
 pub mod panels;
 pub mod single_instance;
+pub mod split;
 pub mod storage;
 pub mod watcher;
 
@@ -48,13 +49,14 @@ use textcraft_syntax::available_languages;
 use web_time::Instant;
 
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
-use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
+use crate::editor_view::{EditorAction, EditorConfig};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_bar,
     show_goto_line_bar,
 };
 use crate::single_instance::SingleInstanceServer;
+use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::storage::{
     SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file, save_persisted_settings,
 };
@@ -139,6 +141,11 @@ enum MenuAction {
     ToggleWhitespace,
     ToggleExpandTabs,
     ToggleWordWrap,
+    SplitPane(SplitDirection),
+    ToggleSyncScroll,
+    FocusNextPane,
+    CloseActivePane,
+    ResetSinglePane,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -164,7 +171,7 @@ pub struct TextCraftApp {
     suite_theme: SuiteThemeBridge,
     engine: Engine,
     editor_config: EditorConfig,
-    editor_state: EditorViewState,
+    split: SplitWorkspace,
     find_replace: FindReplaceState,
     goto_line: GoToLineState,
     find_in_files: FindInFilesState,
@@ -235,13 +242,14 @@ impl TextCraftApp {
         }
 
         let ipc_server = if options.no_session || options.new_window { None } else { SingleInstanceServer::start_default() };
+        let initial_doc = engine.active_document().map_or(DocumentId(1), |d| d.id);
         let now = Instant::now();
         Self {
             env,
             suite_theme,
             engine,
             editor_config,
-            editor_state: EditorViewState::default(),
+            split: SplitWorkspace::new(initial_doc),
             find_replace: FindReplaceState::default(),
             goto_line: GoToLineState::default(),
             find_in_files: FindInFilesState::default(),
@@ -278,6 +286,23 @@ impl TextCraftApp {
     #[must_use]
     pub fn tab_count(&self) -> usize {
         self.engine.documents().len()
+    }
+
+    /// Returns the number of open split panes.
+    #[must_use]
+    pub fn pane_count(&self) -> usize {
+        self.split.pane_count()
+    }
+
+    /// Splits the active pane in `dir` for automated visual testing.
+    pub fn split_active_for_automation(&mut self, dir: SplitDirection) {
+        self.split_pane_in_direction(self.split.active_pane(), dir);
+    }
+
+    /// Toggles synchronized scrolling across split panes for automated testing.
+    pub fn set_sync_scroll_for_automation(&mut self, enabled: bool) {
+        self.split.sync_scroll = enabled;
+        self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={enabled}"));
     }
 
     /// Returns all structured diagnostic log entries.
@@ -353,6 +378,8 @@ impl TextCraftApp {
         let is_save = matches!(command, Command::Save { .. } | Command::SaveAll);
         let is_open_or_save = is_save || matches!(command, Command::OpenFile { .. });
         let is_jump_bookmark = matches!(command, Command::JumpBookmark { .. });
+        let updates_active_pane =
+            matches!(command, Command::NewTab | Command::OpenFile { .. } | Command::SwitchTab { .. } | Command::CloseTab { .. });
         if let Command::Save { path_override: Some(ref p) } = command {
             self.watcher.note_self_save(p);
         } else if is_save && let Some(path) = self.engine.active_document().and_then(|d| d.path.as_ref()) {
@@ -365,11 +392,19 @@ impl TextCraftApp {
                 self.diagnostics.record(LogCategory::Command, "engine.ok", format!("{cmd_desc} -> {}", outcome.summary));
                 self.status_note = outcome.summary;
                 self.session_dirty = true;
+                if let Some(active_id) = self.engine.active_document().map(|d| d.id) {
+                    let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
+                    self.split.reconcile_documents(&valid_ids, active_id);
+                    if updates_active_pane {
+                        self.split.set_active_doc(active_id);
+                    }
+                }
                 if is_jump_bookmark
                     && let Some(doc) = self.engine.active_document()
                     && let Ok(pos) = doc.buffer.char_to_position(doc.buffer.selections().primary().head)
+                    && let Some(editor) = self.split.active_editor_mut()
                 {
-                    self.editor_state.pending_scroll_line = Some(pos.line);
+                    editor.pending_scroll_line = Some(pos.line);
                 }
                 if let Some(path) = self.engine.active_document().and_then(|d| d.path.clone()) {
                     self.watcher.watch_file(&path);
@@ -498,8 +533,10 @@ impl TextCraftApp {
             return;
         };
         if let (Ok(s_char), Ok(e_char)) = (doc.buffer.byte_to_char(span.start), doc.buffer.byte_to_char(span.end)) {
-            if let Ok(pos) = doc.buffer.char_to_position(s_char) {
-                self.editor_state.pending_scroll_line = Some(pos.line);
+            if let Ok(pos) = doc.buffer.char_to_position(s_char)
+                && let Some(editor) = self.split.active_editor_mut()
+            {
+                editor.pending_scroll_line = Some(pos.line);
             }
             let _ = self.engine.execute(Command::SetSelection { selection: Selection::new(s_char, e_char) });
         }
@@ -643,6 +680,10 @@ impl TextCraftApp {
             let shift = m.shift;
             let alt = m.alt;
 
+            if key == Key::F6 {
+                self.focus_next_pane(!shift);
+                continue;
+            }
             if key == Key::F2 {
                 if cmd {
                     let line = self.active_caret_line();
@@ -712,6 +753,10 @@ impl TextCraftApp {
                 Key::G => {
                     self.goto_line.open = true;
                     self.goto_line.focus_input = true;
+                }
+                Key::Backslash => {
+                    let dir = if shift { SplitDirection::Down } else { SplitDirection::Right };
+                    self.split_pane_in_direction(self.split.active_pane(), dir);
                 }
                 Key::Plus | Key::Equals => {
                     self.editor_config.font_size = (self.editor_config.font_size + 1.0).min(32.0);
@@ -807,6 +852,22 @@ impl TextCraftApp {
                 self.editor_config.word_wrap = !self.editor_config.word_wrap;
                 self.settings_dirty = true;
             }
+            MenuAction::SplitPane(dir) => self.split_pane_in_direction(self.split.active_pane(), dir),
+            MenuAction::ToggleSyncScroll => {
+                self.split.sync_scroll = !self.split.sync_scroll;
+                self.status_note =
+                    if self.split.sync_scroll { String::from("Split sync scroll enabled") } else { String::from("Split sync scroll disabled") };
+                self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={}", self.split.sync_scroll));
+            }
+            MenuAction::FocusNextPane => self.focus_next_pane(true),
+            MenuAction::CloseActivePane => self.close_split_pane(self.split.active_pane()),
+            MenuAction::ResetSinglePane => {
+                if let Some(active_id) = self.engine.active_document().map(|d| d.id) {
+                    self.split.reset_single(active_id);
+                    self.status_note = String::from("Returned to single-pane layout");
+                    self.diagnostics.record(LogCategory::UiAction, "split.reset", "single_pane");
+                }
+            }
             MenuAction::ZoomIn => {
                 self.editor_config.font_size = (self.editor_config.font_size + 1.0).min(32.0);
                 self.settings_dirty = true;
@@ -831,6 +892,42 @@ impl TextCraftApp {
             }
         }
     }
+
+    fn split_pane_in_direction(&mut self, pane: PaneId, dir: SplitDirection) {
+        let Some(doc_id) = self.split.active_doc_id().or_else(|| self.engine.active_document().map(|d| d.id)) else {
+            return;
+        };
+        let _ = self.split.split_pane(pane, dir, doc_id);
+        self.status_note = format!("Split view ({} panes)", self.split.pane_count());
+        self.diagnostics.record(LogCategory::UiAction, "split.open", format!("dir={dir:?} panes={}", self.split.pane_count()));
+    }
+
+    fn close_split_pane(&mut self, pane: PaneId) {
+        if let Some(doc_id) = self.split.close_pane(pane) {
+            self.sync_engine_to_doc(doc_id);
+            self.status_note = format!("Closed pane ({} remaining)", self.split.pane_count());
+            self.diagnostics.record(LogCategory::UiAction, "split.close", format!("panes={}", self.split.pane_count()));
+        }
+    }
+
+    fn focus_next_pane(&mut self, forward: bool) {
+        if let Some(doc_id) = self.split.focus_cycle(forward) {
+            self.sync_engine_to_doc(doc_id);
+            self.diagnostics.record(LogCategory::UiAction, "split.focus", format!("pane={:?}", self.split.active_pane()));
+        }
+    }
+
+    fn sync_engine_to_doc(&mut self, doc_id: DocumentId) {
+        if self.engine.active_document().is_some_and(|d| d.id == doc_id) {
+            return;
+        }
+        if let Some(index) = self.doc_index(doc_id) {
+            let _ = self.engine.execute(Command::SwitchTab { index });
+            if self.find_replace.open {
+                self.recompute_search_matches();
+            }
+        }
+    }
 }
 
 fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
@@ -840,6 +937,8 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
 
     let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
     let cfg = app.editor_config;
+    let is_split = app.split.is_split();
+    let sync_scroll = app.split.sync_scroll;
     let active_mode = app.env.mode;
     let high_contrast = app.env.contrast == ContrastChoice::High;
     let active_theme_id = app.env.theme_id().clone();
@@ -1001,6 +1100,34 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                     if MenuItem::new("Insert &Spaces for Tab").check(cfg.expand_tabs).show(ui).ran {
                         *p_view.borrow_mut() = Some(MenuAction::ToggleExpandTabs);
                     }
+                    let _ = Divider::horizontal().show(ui);
+                    let _ = Menu::submenu_row(ui, "Split View", |ui, _| {
+                        if MenuItem::new("Split &Right").shortcut("Ctrl+\\").show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Right));
+                        }
+                        if MenuItem::new("Split &Down").shortcut("Ctrl+Shift+\\").show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Down));
+                        }
+                        if MenuItem::new("Split &Left").show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Left));
+                        }
+                        if MenuItem::new("Split &Up").show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Up));
+                        }
+                        let _ = Divider::horizontal().show(ui);
+                        if MenuItem::new("Sync Scroll Across Panes").check(sync_scroll).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::ToggleSyncScroll);
+                        }
+                        if MenuItem::new("Focus Next Pane").shortcut("F6").enabled(is_split).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::FocusNextPane);
+                        }
+                        if MenuItem::new("Close Active Pane").enabled(is_split).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::CloseActivePane);
+                        }
+                        if MenuItem::new("Reset to Single Pane").enabled(is_split).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::ResetSinglePane);
+                        }
+                    });
                     let _ = Divider::horizontal().show(ui);
                     if MenuItem::new("Toggle &Fold at Caret").shortcut("Ctrl+Shift+[").show(ui).ran {
                         *p_view.borrow_mut() = Some(MenuAction::ToggleFoldAtCaret);
@@ -1352,26 +1479,46 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 
     show_external_change_banner(ui, app);
 
-    let actions = if let Some(doc) = app.engine.active_document() {
-        let frame = EditorFrame {
-            doc_id: doc.id,
-            buffer: &doc.buffer,
-            syntax_name: &doc.syntax_name,
-            read_only: doc.read_only,
-            bookmarks: &doc.bookmarks,
-            folded_lines: &doc.folded_lines,
-            palette: &palette,
-            config: app.editor_config,
-            search_matches: &app.find_replace.matches,
-            active_match: app.find_replace.active_match,
-        };
-        show_editor_view(ui, &frame, &mut app.editor_state)
-    } else {
-        Vec::new()
+    let search_doc_id = app.engine.active_document().map(|d| d.id);
+    let split_ctx = SplitRenderContext {
+        documents: app.engine.documents(),
+        palette: &palette,
+        config: app.editor_config,
+        search_matches: &app.find_replace.matches,
+        active_match: app.find_replace.active_match,
+        search_doc_id,
     };
-
-    for action in actions {
-        apply_editor_action(app, action);
+    let events = show_split_workspace(ui, &mut app.split, &split_ctx);
+    for event in events {
+        match event {
+            SplitUiEvent::FocusPane { pane, doc_id } => {
+                let _ = app.split.focus_pane(pane);
+                app.sync_engine_to_doc(doc_id);
+            }
+            SplitUiEvent::AssignDocument { pane, doc_id } => {
+                app.split.set_pane_doc(pane, doc_id);
+                let _ = app.split.focus_pane(pane);
+                app.sync_engine_to_doc(doc_id);
+            }
+            SplitUiEvent::Split { pane, dir } => {
+                app.split_pane_in_direction(pane, dir);
+            }
+            SplitUiEvent::ClosePane(pane) => {
+                app.close_split_pane(pane);
+            }
+            SplitUiEvent::ToggleSyncScroll => {
+                app.split.sync_scroll = !app.split.sync_scroll;
+                app.status_note =
+                    if app.split.sync_scroll { String::from("Split sync scroll enabled") } else { String::from("Split sync scroll disabled") };
+            }
+            SplitUiEvent::Editor { pane, doc_id, action } => {
+                if app.split.active_pane() != pane {
+                    let _ = app.split.focus_pane(pane);
+                }
+                app.sync_engine_to_doc(doc_id);
+                apply_editor_action(app, action);
+            }
+        }
     }
 }
 
@@ -1395,7 +1542,9 @@ fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
     if let Some(doc) = app.engine.active_document()
         && let Ok(offset) = doc.buffer.position_to_char(Position::new(target_line, 0))
     {
-        app.editor_state.pending_scroll_line = Some(target_line);
+        if let Some(editor) = app.split.active_editor_mut() {
+            editor.pending_scroll_line = Some(target_line);
+        }
         let _ = app.engine.execute(Command::SetSelection { selection: Selection::caret(offset) });
     }
 }

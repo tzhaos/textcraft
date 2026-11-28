@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeId};
 use textcraft_engine::Command;
 use textcraft_ui_egui::automation::UiDriver;
+use textcraft_ui_egui::split::SplitDirection;
 
 fn main() -> ExitCode {
     let out_dir = std::env::args().nth(1).map_or_else(|| PathBuf::from("target/screenshots/v0.2a"), PathBuf::from);
@@ -102,17 +103,33 @@ fn main() -> ExitCode {
         }
     };
 
+    // 5. Stage B: Flexible Multi-Directional Split View (Left + Top-Right different file + Bottom-Right same file).
+    driver.execute_command(Command::SwitchTab { index: 1 });
+    driver.app_mut().split_active_for_automation(SplitDirection::Right);
+    driver.execute_command(Command::SwitchTab { index: 0 });
+    driver.app_mut().split_active_for_automation(SplitDirection::Down);
+    driver.execute_command(Command::SwitchTab { index: 1 });
+    driver.app_mut().set_sync_scroll_for_automation(true);
+    let split_report = match driver.capture_png(&out_dir.join("05_split_workspace.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture split workspace failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 4 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}",
+        "Captured 5 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
         hc_report.violations.len(),
-        edit_report.violations.len()
+        edit_report.violations.len(),
+        split_report.violations.len()
     );
 
     let combined = serde_json::json!({
-        "scenarios": [dark_report, light_report, hc_report, edit_report],
+        "scenarios": [dark_report, light_report, hc_report, edit_report, split_report],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);

@@ -217,6 +217,9 @@ mod tests {
         assert_eq!(driver.app().tab_count(), 2);
 
         driver.app_mut().open_find_for_automation("TextCraft", true);
+        driver.app_mut().split_active_for_automation(crate::split::SplitDirection::Right);
+        driver.app_mut().split_active_for_automation(crate::split::SplitDirection::Down);
+        assert_eq!(driver.app().pane_count(), 3);
         driver.set_appearance(ThemeId::parse("craft.artcraft").ok(), ModeChoice::Light, ContrastChoice::Standard);
         driver.settle(2);
 

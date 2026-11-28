@@ -130,6 +130,12 @@ pub struct EditorViewState {
 
 /// Inputs bundled for one [`show_editor_view`] frame.
 pub struct EditorFrame<'a> {
+    /// Stable split-pane identifier so multiple panes viewing the same document keep distinct scroll IDs.
+    pub pane_id: u64,
+    /// `true` when this pane is the active focused pane in the split workspace.
+    pub is_active_pane: bool,
+    /// Optional synchronized vertical scroll offset forced by a sibling split pane.
+    pub forced_scroll_y: Option<f32>,
     /// Active document identifier.
     pub doc_id: DocumentId,
     /// Read-only buffer reference for rendering and coordinate calculations.
@@ -205,14 +211,27 @@ fn build_projected_lines(buffer: &TextBuffer, folded: &BTreeSet<usize>) -> Vec<P
     out
 }
 
+/// Output produced by one [`show_editor_view`] frame.
+#[derive(Default)]
+pub struct EditorOutput {
+    /// Command-first mutations requested by the user inside this editor pane.
+    pub actions: Vec<EditorAction>,
+    /// `true` when the user clicked or began dragging inside this pane (requesting pane focus).
+    pub activated: bool,
+    /// Current vertical scroll offset in logical points.
+    pub scroll_y: f32,
+}
+
 /// Renders the virtual-scrolled editor canvas and returns any user-initiated [`EditorAction`]s.
-pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut EditorViewState) -> Vec<EditorAction> {
+pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut EditorViewState) -> EditorOutput {
     if ui.is_sizing_pass() {
         let _ = ui.allocate_space(ui.available_size());
-        return Vec::new();
+        return EditorOutput::default();
     }
 
     let mut actions = Vec::new();
+    let mut activated = false;
+    let mut scroll_y = 0.0f32;
     let font_id = FontId::monospace(frame.config.font_size);
     let row_height = (frame.config.font_size * 1.48).round().max(16.0);
     let total_buffer_lines = frame.buffer.len_lines().max(1);
@@ -228,7 +247,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let text_pad_x = 8.0;
 
     let available = ui.available_size();
-    let scroll_id = ui.make_persistent_id(("textcraft_editor_scroll", frame.doc_id));
+    let scroll_id = ui.make_persistent_id(("textcraft_editor_scroll", frame.pane_id, frame.doc_id));
     let mut scroll = if frame.config.word_wrap {
         ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false])
     } else {
@@ -238,16 +257,23 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let display_row = projected.as_ref().and_then(|rows| rows.iter().position(|p| p.line_idx >= target_line)).unwrap_or(target_line);
         let target_y = (display_row.saturating_sub(3) as f32) * row_height;
         scroll = scroll.vertical_scroll_offset(target_y);
+    } else if let Some(forced_y) = frame.forced_scroll_y {
+        scroll = scroll.vertical_scroll_offset(forced_y.max(0.0));
     }
 
     scroll.show_viewport(ui, |ui, viewport| {
+        scroll_y = viewport.min.y;
         let content_height = (display_row_count as f32 * row_height).max(available.y);
         let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
         let wrap_width = if frame.config.word_wrap { Some((viewport.width() - gutter_width - text_pad_x * 2.0).max(120.0)) } else { None };
         let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, !frame.read_only, "TextCraft Editor"));
 
-        if !state.requested_initial_focus || response.clicked() || response.drag_started() {
+        if response.clicked() || response.drag_started() {
+            activated = true;
+            state.requested_initial_focus = true;
+            response.request_focus();
+        } else if frame.is_active_pane && !state.requested_initial_focus {
             state.requested_initial_focus = true;
             response.request_focus();
         }
@@ -336,7 +362,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
                 );
             }
 
-            if response.has_focus() {
+            if frame.is_active_pane && response.has_focus() {
                 for &sel in all_selections {
                     if let Ok(pos) = frame.buffer.char_to_position(sel.head)
                         && pos.line == line_idx
@@ -396,12 +422,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         handle_pointer_input(ui, &response, &geometry, frame.buffer, primary_sel, &rows, &mut actions);
         update_editor_cursor(ui, &response, &geometry, &rows);
 
-        if response.has_focus() {
+        if frame.is_active_pane && response.has_focus() {
             handle_keyboard_and_ime(ui, frame, primary_sel, visible_rows, state, &mut actions);
         }
     });
 
-    actions
+    EditorOutput { actions, activated, scroll_y }
 }
 
 fn update_editor_cursor(ui: &Ui, response: &egui::Response, geom: &CanvasGeometry, rows: &[VisibleRow]) {
