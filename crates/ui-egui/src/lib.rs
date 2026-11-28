@@ -20,6 +20,8 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -45,7 +47,10 @@ use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::{TextEncoding, read_file_auto};
 use textcraft_engine::{Command, DocumentId, Engine};
-use textcraft_search::{DirectorySearchOptions, find_all, find_streaming_lines, is_single_line_query, search_directory};
+use textcraft_search::{
+    DirectorySearchOptions, DirectorySearchUpdate, find_all, find_streaming_lines, is_single_line_query, parse_glob_patterns,
+    search_directory_parallel,
+};
 use textcraft_syntax::available_languages;
 use web_time::Instant;
 
@@ -190,6 +195,8 @@ pub struct TextCraftApp {
     managed_by: Option<String>,
     status_note: String,
     dialog_rx: Option<Receiver<DialogReply>>,
+    fif_rx: Option<Receiver<Result<DirectorySearchUpdate, String>>>,
+    fif_cancel: Option<Arc<AtomicBool>>,
     last_session_save: Instant,
     last_theme_sync: Instant,
     session_dirty: bool,
@@ -269,6 +276,8 @@ impl TextCraftApp {
             managed_by: options.managed_by,
             status_note,
             dialog_rx: None,
+            fif_rx: None,
+            fif_cancel: None,
             last_session_save: now,
             last_theme_sync: now,
             session_dirty: false,
@@ -655,6 +664,88 @@ impl TextCraftApp {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
+    }
+
+    fn start_background_find_in_files(&mut self, ctx: &egui::Context) {
+        self.cancel_background_find_in_files();
+        self.find_in_files.error = None;
+        self.find_in_files.matches.clear();
+        self.find_in_files.summary = None;
+
+        let query = self.find_in_files.query.clone();
+        if query.is_empty() {
+            return;
+        }
+        let root = PathBuf::from(&self.find_in_files.directory);
+        let options = DirectorySearchOptions {
+            search: self.find_in_files.options.clone(),
+            globs: parse_glob_patterns(&self.find_in_files.globs),
+            ..DirectorySearchOptions::default()
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let repaint_ctx = ctx.clone();
+
+        self.fif_cancel = Some(cancel);
+        self.fif_rx = Some(rx);
+        self.find_in_files.searching = true;
+        self.diagnostics.record(LogCategory::UiAction, "find_in_files.start", format!("dir={} globs={:?}", root.display(), options.globs));
+
+        std::thread::spawn(move || {
+            let res = search_directory_parallel(&root, &query, &options, &cancel_worker, &|update| {
+                let _ = tx.send(Ok(update));
+                repaint_ctx.request_repaint();
+            });
+            if let Err(err) = res {
+                let _ = tx.send(Err(err.to_string()));
+                repaint_ctx.request_repaint();
+            }
+        });
+    }
+
+    fn cancel_background_find_in_files(&mut self) {
+        if let Some(flag) = self.fif_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.fif_rx = None;
+        self.find_in_files.searching = false;
+    }
+
+    fn poll_find_in_files(&mut self) {
+        let mut finished = false;
+        if let Some(rx) = self.fif_rx.as_ref() {
+            for _ in 0..256 {
+                match rx.try_recv() {
+                    Ok(Ok(DirectorySearchUpdate::Matches(mut batch))) => {
+                        self.find_in_files.matches.append(&mut batch);
+                    }
+                    Ok(Ok(DirectorySearchUpdate::Finished(summary))) => {
+                        self.find_in_files.summary = Some(summary);
+                        self.find_in_files.searching = false;
+                        finished = true;
+                        break;
+                    }
+                    Ok(Err(err)) => {
+                        self.find_in_files.error = Some(err);
+                        self.find_in_files.searching = false;
+                        finished = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.find_in_files.searching = false;
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if finished {
+            self.fif_rx = None;
+            self.fif_cancel = None;
+        }
     }
 
     fn poll_dialogs(&mut self) {
@@ -1723,19 +1814,8 @@ fn handle_find_replace_event(app: &mut TextCraftApp, event: FindReplaceEvent) {
 fn handle_find_in_files_event(app: &mut TextCraftApp, ctx: &egui::Context, event: FindInFilesEvent) {
     match event {
         FindInFilesEvent::BrowseDirectory => app.spawn_pick_folder_dialog(ctx),
-        FindInFilesEvent::RunSearch => {
-            let root = PathBuf::from(&app.find_in_files.directory);
-            match search_directory(&root, &app.find_in_files.query, &DirectorySearchOptions::default()) {
-                Ok(report) => {
-                    app.find_in_files.error = None;
-                    app.find_in_files.report = Some(report);
-                }
-                Err(err) => {
-                    app.find_in_files.error = Some(err.to_string());
-                    app.find_in_files.report = None;
-                }
-            }
-        }
+        FindInFilesEvent::RunSearch => app.start_background_find_in_files(ctx),
+        FindInFilesEvent::CancelSearch => app.cancel_background_find_in_files(),
         FindInFilesEvent::OpenMatch { path, line_number } => {
             app.run_command(Command::OpenFile { path });
             jump_to_line(app, line_number.saturating_sub(1));
@@ -1771,6 +1851,7 @@ impl ShellApp for TextCraftApp {
         fonts::ensure_os_fonts_installed(&ctx);
         self.poll_ipc_requests(&ctx);
         self.poll_dialogs();
+        self.poll_find_in_files();
         self.poll_external_changes();
         self.handle_dropped_files(&ctx);
         self.handle_global_shortcuts(&ctx);

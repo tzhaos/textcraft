@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use crate::diff::{DiffLine, DiffReport, DiffTag, InlineSegment, SideBySideDiff, SideBySideRow, diff_texts, side_by_side_diff, unified_diff};
-pub use crate::files::{DirectorySearchOptions, DirectorySearchReport, FileMatch, search_directory};
+pub use crate::files::{
+    DirectorySearchOptions, DirectorySearchReport, DirectorySearchSummary, DirectorySearchUpdate, FileMatch, parse_glob_patterns, search_directory,
+    search_directory_parallel,
+};
 
 /// Matching interpretation mode for a search query.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,12 +57,15 @@ pub struct ReplaceResult {
     pub replacements: usize,
 }
 
-/// Errors produced when compiling a search pattern.
+/// Errors produced when compiling a search pattern or glob filter.
 #[derive(Debug, Error)]
 pub enum SearchError {
     /// The regular expression failed to compile.
     #[error("invalid regular expression: {0}")]
     InvalidRegex(#[from] regex::Error),
+    /// A glob include/exclude filter failed to compile.
+    #[error("invalid file glob filter: {0}")]
+    InvalidGlob(String),
 }
 
 /// Unescapes extended search/replacement escape sequences (`\n`, `\r`, `\t`, `\0`, `\\`).

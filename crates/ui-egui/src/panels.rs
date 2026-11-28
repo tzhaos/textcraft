@@ -12,7 +12,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::HAlign;
 use craft_ui::text::TextField;
 use egui::{Key, ScrollArea, Ui};
-use textcraft_search::{DirectorySearchReport, MatchSpan, SearchMode, SearchOptions};
+use textcraft_search::{DirectorySearchSummary, FileMatch, MatchSpan, SearchMode, SearchOptions};
 
 /// State for the inline Find & Replace bar.
 #[derive(Default)]
@@ -198,8 +198,16 @@ pub struct FindInFilesState {
     pub directory: String,
     /// Query string.
     pub query: String,
-    /// Last directory search report, if any.
-    pub report: Option<DirectorySearchReport>,
+    /// Comma/semicolon-separated glob include/exclude filters (e.g. `"*.rs, !target/**"`).
+    pub globs: String,
+    /// Search matching options (`Aa`, `Word`, `Literal`/`Extended`/`Regex`).
+    pub options: SearchOptions,
+    /// `true` while a background parallel search thread is running.
+    pub searching: bool,
+    /// Streamed matches received so far.
+    pub matches: Vec<FileMatch>,
+    /// Final completion statistics once the latest search finishes.
+    pub summary: Option<DirectorySearchSummary>,
     /// Last search error, if any.
     pub error: Option<String>,
 }
@@ -207,7 +215,17 @@ pub struct FindInFilesState {
 impl Default for FindInFilesState {
     fn default() -> Self {
         let cwd = std::env::current_dir().map_or_else(|_| ".".to_owned(), |p| p.display().to_string());
-        Self { open: false, directory: cwd, query: String::new(), report: None, error: None }
+        Self {
+            open: false,
+            directory: cwd,
+            query: String::new(),
+            globs: String::new(),
+            options: SearchOptions::default(),
+            searching: false,
+            matches: Vec::new(),
+            summary: None,
+            error: None,
+        }
     }
 }
 
@@ -216,8 +234,10 @@ impl Default for FindInFilesState {
 pub enum FindInFilesEvent {
     /// Open native folder picker for the search directory.
     BrowseDirectory,
-    /// Execute directory search now.
+    /// Start a background parallel directory search now.
     RunSearch,
+    /// Cancel any in-flight background directory search.
+    CancelSearch,
     /// Open a matched file and jump to `line_number` (1-based).
     OpenMatch { path: PathBuf, line_number: usize },
 }
@@ -232,34 +252,73 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
     let _ = Stack::new().fill_width().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
         let _ = Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
             let _ = Text::new("Find in Files").show(ui);
-            let _ = TextField::new("Folder", Bind::bound(&mut state.directory)).placeholder("Folder path…").width_chars(28).show(ui);
+            let _ = TextField::new("Folder", Bind::bound(&mut state.directory)).placeholder("Folder path…").width_chars(24).show(ui);
             if Button::new("Browse…").icon(IconId::new("folder")).show(ui).clicked() {
                 event = Some(FindInFilesEvent::BrowseDirectory);
             }
-            let query_resp = TextField::search("Query", Bind::bound(&mut state.query)).placeholder("Search across files…").width_chars(24).show(ui);
-            if Button::new("Search").variant(Variant::PRIMARY).show(ui).clicked() || query_resp.submitted {
+            let query_resp = TextField::search("Query", Bind::bound(&mut state.query)).placeholder("Search across files…").width_chars(22).show(ui);
+            if state.searching {
+                if Button::new("Cancel").show(ui).clicked() {
+                    event = Some(FindInFilesEvent::CancelSearch);
+                }
+            } else if Button::new("Search").variant(Variant::PRIMARY).show(ui).clicked() || query_resp.submitted {
                 event = Some(FindInFilesEvent::RunSearch);
             }
             if IconButton::new(IconId::new("close")).label("Close Find in Files").tooltip("Close").show(ui).clicked() {
                 state.open = false;
+                if state.searching {
+                    event = Some(FindInFilesEvent::CancelSearch);
+                }
             }
         });
 
-        if let Some(err) = &state.error {
-            let _ = Text::new(format!("Error: {err}")).tone(Tone::Bad).show(ui);
-        } else if let Some(report) = &state.report {
-            let _ = Text::new(format!(
-                "{} match(es) across {} file(s) (skipped {} binary, {} large{})",
-                report.matches.len(),
-                report.files_searched,
-                report.files_skipped_binary,
-                report.files_skipped_large,
-                if report.truncated { ", truncated" } else { "" }
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-            ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                for hit in &report.matches {
+        let _ = Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
+            let _ = Text::new("Files").shade(Shade::Muted).show(ui);
+            let glob_resp = TextField::new("File Globs", Bind::bound(&mut state.globs)).placeholder("*.rs, !target/**").width_chars(24).show(ui);
+            if glob_resp.submitted && !state.searching {
+                event = Some(FindInFilesEvent::RunSearch);
+            }
+            let _ = ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive)).tooltip("Match case").show(ui);
+            let _ = ToggleButton::new("Word", Bind::bound(&mut state.options.whole_word)).tooltip("Match whole word").show(ui);
+            let mode_label = match state.options.mode {
+                SearchMode::Literal => "Literal",
+                SearchMode::Extended => r"Extended (\n)",
+                SearchMode::Regex => "Regex",
+            };
+            if Button::new(mode_label).tooltip("Cycle Literal / Extended / Regex").show(ui).clicked() {
+                state.options.mode = match state.options.mode {
+                    SearchMode::Literal => SearchMode::Extended,
+                    SearchMode::Extended => SearchMode::Regex,
+                    SearchMode::Regex => SearchMode::Literal,
+                };
+            }
+
+            if let Some(err) = &state.error {
+                let _ = Text::new(format!("Error: {err}")).tone(Tone::Bad).elide(Elide::End).show(ui);
+            } else if state.searching {
+                let _ = Text::new(format!("Searching… {} match(es) found", state.matches.len())).shade(Shade::Muted).show(ui);
+            } else if let Some(summary) = state.summary {
+                let suffix = match (summary.truncated, summary.cancelled) {
+                    (_, true) => ", cancelled",
+                    (true, false) => ", truncated",
+                    (false, false) => "",
+                };
+                let _ = Text::new(format!(
+                    "{} match(es) across {} file(s) (skipped {} binary, {} large{suffix})",
+                    state.matches.len(),
+                    summary.files_searched,
+                    summary.files_skipped_binary,
+                    summary.files_skipped_large,
+                ))
+                .shade(Shade::Muted)
+                .elide(Elide::End)
+                .show(ui);
+            }
+        });
+
+        if !state.matches.is_empty() && !ui.is_sizing_pass() {
+            ScrollArea::vertical().id_salt("textcraft_fif_results").max_height(150.0).show(ui, |ui| {
+                for hit in &state.matches {
                     let label = format!("{}:{}:{}  {}", hit.path.display(), hit.line_number, hit.column, hit.line_text.trim());
                     if Button::new(label).variant(Variant::GHOST).align(HAlign::Start).show(ui).clicked() {
                         event = Some(FindInFilesEvent::OpenMatch { path: hit.path.clone(), line_number: hit.line_number });
