@@ -3,33 +3,46 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(feature = "snapshot")]
+pub mod automation;
+pub mod diagnostics;
 pub mod editor_view;
+pub mod fonts;
 pub mod palette;
 pub mod panels;
 pub mod storage;
 pub mod watcher;
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use craft_behavior::IconId;
 use craft_behavior::placement::Defaults;
-use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, builtins};
-use craft_ui::contract::BodyCx;
+use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
+use craft_ui::bars::{Bar, BarKind};
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{BodyCx, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
+use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
-use craft_ui::shell::AppShell;
 use craft_ui::shell::app::{AppSpec, ShellApp};
 use craft_ui::shell::embed::CloseDecision;
+use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
+use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::TextEncoding;
-use textcraft_engine::{Command, Engine};
+use textcraft_engine::{Command, DocumentId, Engine};
 use textcraft_search::{DirectorySearchOptions, find_all, search_directory};
 use textcraft_syntax::available_languages;
 use web_time::Instant;
 
+use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
 use crate::palette::EditorPalette;
 use crate::panels::{
@@ -70,6 +83,16 @@ const POPULAR_LANGUAGES: &[&str] = &[
     "Bourne Again Shell (bash)",
 ];
 
+const REOPEN_ENCODINGS: &[TextEncoding] = &[
+    TextEncoding::Utf8,
+    TextEncoding::Utf8Bom,
+    TextEncoding::Utf16Le,
+    TextEncoding::Gb18030,
+    TextEncoding::Big5,
+    TextEncoding::ShiftJis,
+    TextEncoding::Windows1252,
+];
+
 /// Startup configuration passed by `apps/textcraft`.
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
@@ -87,10 +110,36 @@ enum DialogReply {
     PickSearchFolder(PathBuf),
 }
 
-/// Builds the `craft-ui` [`AppSpec`] for the desktop application.
+enum MenuAction {
+    Command(Command),
+    OpenDialog,
+    SaveSmart,
+    SaveAsDialog,
+    CloseActiveTab,
+    OpenFind { replace: bool },
+    OpenFindInFiles,
+    OpenGoToLine,
+    ToggleGutter,
+    ToggleWhitespace,
+    ToggleExpandTabs,
+    ToggleWordWrap,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    SetMode(ModeChoice),
+    ToggleHighContrast,
+    PickTheme(usize),
+}
+
+/// Builds the `craft-ui` [`AppSpec`] for the desktop application with ArtCraft integrated title-bar chrome.
 #[must_use]
 pub fn app_spec() -> AppSpec {
-    AppSpec::new(APP_ID, APP_TITLE, Defaults::new(DEFAULT_WINDOW, MIN_WINDOW))
+    let frame = craft_window::policy::decide_for(
+        craft_window::Prefix::new("TEXTCRAFT"),
+        craft_window::policy::Backend::from_env(),
+        craft_window::policy::TitleBarPref::Integrated,
+    );
+    AppSpec::new(APP_ID, APP_TITLE, Defaults::new(DEFAULT_WINDOW, MIN_WINDOW)).frame(frame)
 }
 
 /// Top-level `craft-ui` shell state for TextCraft.
@@ -114,6 +163,7 @@ pub struct TextCraftApp {
     last_theme_sync: Instant,
     session_dirty: bool,
     settings_dirty: bool,
+    diagnostics: DiagnosticLog,
 }
 
 impl TextCraftApp {
@@ -181,7 +231,76 @@ impl TextCraftApp {
             last_theme_sync: now,
             session_dirty: false,
             settings_dirty: false,
+            diagnostics: DiagnosticLog::default(),
         }
+    }
+
+    /// Returns a snapshot of the current [`RootEnv`] for automation drivers.
+    #[must_use]
+    pub fn env_snapshot(&self) -> RootEnv {
+        self.env.clone()
+    }
+
+    /// Returns the active document title, if any.
+    #[must_use]
+    pub fn active_title(&self) -> Option<String> {
+        self.engine.active_document().map(|d| d.title.clone())
+    }
+
+    /// Returns the number of open tabs.
+    #[must_use]
+    pub fn tab_count(&self) -> usize {
+        self.engine.documents().len()
+    }
+
+    /// Returns all structured diagnostic log entries.
+    #[must_use]
+    pub fn diagnostics(&self) -> Vec<DiagnosticEntry> {
+        self.diagnostics.entries()
+    }
+
+    /// Appends a structured diagnostic entry.
+    pub fn record_diagnostic(&mut self, category: LogCategory, event: impl Into<String>, detail: impl Into<String>) {
+        self.diagnostics.record(category, event, detail);
+    }
+
+    /// Executes a command on behalf of an automation driver.
+    pub fn execute_automation_command(&mut self, command: Command) {
+        self.run_command(command);
+    }
+
+    /// Sets theme/mode/contrast for automated visual testing.
+    pub fn set_appearance_for_automation(&mut self, theme_id: Option<ThemeId>, mode: ModeChoice, contrast: ContrastChoice) {
+        if let Some(id) = theme_id {
+            self.env.set_theme(id.clone());
+            self.diagnostics.record(LogCategory::Theme, "theme.set", id.as_str());
+        }
+        self.env.mode = mode;
+        self.env.contrast = contrast;
+        self.diagnostics.record(LogCategory::Theme, "appearance.set", format!("{mode:?}/{contrast:?}"));
+    }
+
+    /// Enables or disables word wrap for automated visual testing.
+    pub fn set_word_wrap_for_automation(&mut self, word_wrap: bool) {
+        self.editor_config.word_wrap = word_wrap;
+        self.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={word_wrap}"));
+    }
+
+    /// Opens the Find/Replace bar with a query for automated testing.
+    pub fn open_find_for_automation(&mut self, query: &str, show_replace: bool) {
+        self.find_replace.open = true;
+        self.find_replace.show_replace = show_replace;
+        self.find_replace.query = query.to_owned();
+        self.recompute_search_matches();
+        self.diagnostics.record(LogCategory::UiAction, "find.open", format!("query={query:?} matches={}", self.find_replace.matches.len()));
+    }
+
+    /// Closes the Find/Replace bar for automated testing.
+    pub fn close_find_for_automation(&mut self) {
+        self.find_replace.open = false;
+        self.find_replace.matches.clear();
+        self.find_replace.active_match = None;
+        self.diagnostics.record(LogCategory::UiAction, "find.close", "closed");
     }
 
     /// Convenience constructor opening `initial_files` with default session persistence enabled.
@@ -189,6 +308,18 @@ impl TextCraftApp {
     pub fn open(initial_files: Vec<PathBuf>) -> Self {
         let managed_by = std::env::var(MANAGED_BY_ENV).ok().filter(|v| !v.trim().is_empty());
         Self::open_with_options(LaunchOptions { initial_files, no_session: false, managed_by })
+    }
+
+    fn window_title(&self) -> String {
+        match self.engine.active_document() {
+            Some(doc) if doc.is_dirty() => format!("• {} — {APP_TITLE}", doc.title),
+            Some(doc) => format!("{} — {APP_TITLE}", doc.title),
+            None => APP_TITLE.to_owned(),
+        }
+    }
+
+    fn doc_index(&self, id: DocumentId) -> Option<usize> {
+        self.engine.documents().iter().position(|d| d.id == id)
     }
 
     fn run_command(&mut self, command: Command) {
@@ -199,8 +330,10 @@ impl TextCraftApp {
             self.watcher.note_self_save(path);
         }
 
+        let cmd_desc = format!("{command:?}");
         match self.engine.execute(command) {
             Ok(outcome) => {
+                self.diagnostics.record(LogCategory::Command, "engine.ok", format!("{cmd_desc} -> {}", outcome.summary));
                 self.status_note = outcome.summary;
                 self.session_dirty = true;
                 if let Some(path) = self.engine.active_document().and_then(|d| d.path.clone()) {
@@ -211,7 +344,10 @@ impl TextCraftApp {
                     }
                 }
             }
-            Err(err) => self.status_note = err.to_string(),
+            Err(err) => {
+                self.diagnostics.record(LogCategory::Error, "engine.err", format!("{cmd_desc} -> {err}"));
+                self.status_note = err.to_string();
+            }
         }
         if self.find_replace.open {
             self.recompute_search_matches();
@@ -466,207 +602,301 @@ impl TextCraftApp {
 
     fn pick_suite_theme(&mut self, theme: &ThemeDef) {
         self.suite_theme.pick_theme(theme, &mut self.env);
+        self.diagnostics.record(LogCategory::Theme, "theme.pick", theme.id.as_str());
     }
 
     fn set_suite_mode(&mut self, mode: ModeChoice) {
         self.suite_theme.set_mode(mode, &mut self.env);
+        self.diagnostics.record(LogCategory::Theme, "mode.set", format!("{mode:?}"));
     }
 
     fn set_suite_contrast(&mut self, contrast: ContrastChoice) {
         self.suite_theme.set_contrast(contrast, &mut self.env);
+        self.diagnostics.record(LogCategory::Theme, "contrast.set", format!("{contrast:?}"));
     }
-}
 
-fn show_top_menu_bar(ui: &mut Ui, app: &mut TextCraftApp) {
-    let ctx = ui.ctx().clone();
-    ui.horizontal(|ui| {
-        ui.menu_button("File", |ui| {
-            if ui.button("New Tab  (Ctrl+N)").clicked() {
-                app.run_command(Command::NewTab);
-                ui.close();
-            }
-            if ui.button("Open…  (Ctrl+O)").clicked() {
-                app.spawn_open_dialog(&ctx);
-                ui.close();
-            }
-            if ui.button("Save  (Ctrl+S)").clicked() {
-                if app.engine.active_document().is_some_and(|d| d.path.is_some()) {
-                    app.run_command(Command::Save { path_override: None });
+    fn apply_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
+        match action {
+            MenuAction::Command(cmd) => self.run_command(cmd),
+            MenuAction::OpenDialog => self.spawn_open_dialog(ctx),
+            MenuAction::SaveSmart => {
+                if self.engine.active_document().is_some_and(|d| d.path.is_some()) {
+                    self.run_command(Command::Save { path_override: None });
                 } else {
-                    app.spawn_save_as_dialog(&ctx);
-                }
-                ui.close();
-            }
-            if ui.button("Save As…  (Ctrl+Shift+S)").clicked() {
-                app.spawn_save_as_dialog(&ctx);
-                ui.close();
-            }
-            if ui.button("Save All").clicked() {
-                app.run_command(Command::SaveAll);
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Close Tab  (Ctrl+W)").clicked() {
-                if let Some(idx) = app.engine.active_index() {
-                    app.run_command(Command::CloseTab { index: idx });
-                }
-                ui.close();
-            }
-        });
-
-        ui.menu_button("Edit", |ui| {
-            if ui.button("Undo  (Ctrl+Z)").clicked() {
-                app.run_command(Command::Undo);
-                ui.close();
-            }
-            if ui.button("Redo  (Ctrl+Y)").clicked() {
-                app.run_command(Command::Redo);
-                ui.close();
-            }
-            ui.separator();
-            let ro = app.engine.active_document().is_some_and(|d| d.read_only);
-            if ui.checkbox(&mut { ro }, "Read-Only Mode").clicked() {
-                app.run_command(Command::SetReadOnly { read_only: !ro });
-                ui.close();
-            }
-        });
-
-        ui.menu_button("Search", |ui| {
-            if ui.button("Find…  (Ctrl+F)").clicked() {
-                app.find_replace.open = true;
-                app.find_replace.focus_query = true;
-                app.recompute_search_matches();
-                ui.close();
-            }
-            if ui.button("Replace…  (Ctrl+H)").clicked() {
-                app.find_replace.open = true;
-                app.find_replace.show_replace = true;
-                app.find_replace.focus_query = true;
-                app.recompute_search_matches();
-                ui.close();
-            }
-            if ui.button("Find in Files…  (Ctrl+Shift+F)").clicked() {
-                app.find_in_files.open = true;
-                ui.close();
-            }
-            if ui.button("Go to Line…  (Ctrl+G)").clicked() {
-                app.goto_line.open = true;
-                app.goto_line.focus_input = true;
-                ui.close();
-            }
-        });
-
-        ui.menu_button("View", |ui| {
-            if ui.checkbox(&mut app.editor_config.show_gutter, "Line Numbers").changed()
-                || ui.checkbox(&mut app.editor_config.show_whitespace, "Show Whitespace").changed()
-                || ui.checkbox(&mut app.editor_config.expand_tabs, "Insert Spaces for Tab").changed()
-            {
-                app.settings_dirty = true;
-            }
-            ui.separator();
-            if ui.button("Zoom In  (Ctrl++)").clicked() {
-                app.editor_config.font_size = (app.editor_config.font_size + 1.0).min(32.0);
-                app.settings_dirty = true;
-                ui.close();
-            }
-            if ui.button("Zoom Out  (Ctrl+-)").clicked() {
-                app.editor_config.font_size = (app.editor_config.font_size - 1.0).max(9.0);
-                app.settings_dirty = true;
-                ui.close();
-            }
-            if ui.button("Reset Zoom  (Ctrl+0)").clicked() {
-                app.editor_config.font_size = 14.0;
-                app.settings_dirty = true;
-                ui.close();
-            }
-        });
-
-        ui.menu_button("Theme", |ui| {
-            ui.label("Appearance (Synced with Craft Suite)");
-            for (label, mode) in [("System", ModeChoice::System), ("Light", ModeChoice::Light), ("Dark", ModeChoice::Dark)] {
-                if ui.selectable_label(app.env.mode == mode, label).clicked() {
-                    app.set_suite_mode(mode);
-                    ui.close();
+                    self.spawn_save_as_dialog(ctx);
                 }
             }
-            let hc = app.env.contrast == ContrastChoice::High;
-            if ui.selectable_label(hc, "High Contrast").clicked() {
-                app.set_suite_contrast(if hc { ContrastChoice::Standard } else { ContrastChoice::High });
-                ui.close();
-            }
-            ui.separator();
-            ui.label("ArtCraft Suite Themes");
-            let active_id = app.env.theme_id().clone();
-            for theme in builtins() {
-                if ui.selectable_label(active_id == theme.id, &theme.name).clicked() {
-                    app.pick_suite_theme(theme);
-                    ui.close();
+            MenuAction::SaveAsDialog => self.spawn_save_as_dialog(ctx),
+            MenuAction::CloseActiveTab => {
+                if let Some(idx) = self.engine.active_index() {
+                    self.run_command(Command::CloseTab { index: idx });
                 }
             }
-        });
-
-        if let Some(manager) = &app.managed_by {
-            ui.separator();
-            ui.small(format!("Managed by {manager}"));
-        }
-    });
-}
-
-fn show_external_change_banner(ui: &mut Ui, app: &mut TextCraftApp) {
-    let Some(canon) = app.active_doc_canonical_path() else {
-        return;
-    };
-    if !app.externally_changed.contains(&canon) {
-        return;
-    }
-    let encoding = app.engine.active_document().map_or(TextEncoding::Utf8, |d| d.encoding);
-    ui.horizontal(|ui| {
-        ui.strong("This file was modified outside TextCraft.");
-        if ui.button("Reload from Disk").clicked() {
-            app.run_command(Command::ReopenWithEncoding { encoding });
-            let _ = app.externally_changed.remove(&canon);
-        }
-        if ui.button("Keep Current").clicked() {
-            let _ = app.externally_changed.remove(&canon);
-        }
-    });
-    ui.separator();
-}
-
-fn show_tab_strip(ui: &mut Ui, app: &mut TextCraftApp) {
-    let mut switch_to = None;
-    let mut close_idx = None;
-    let active_idx = app.engine.active_index();
-
-    ui.horizontal_wrapped(|ui| {
-        for (idx, doc) in app.engine.documents().iter().enumerate() {
-            let label = if doc.is_dirty() { format!("• {}", doc.title) } else { doc.title.clone() };
-            let selected = active_idx == Some(idx);
-            let resp = ui.selectable_label(selected, label);
-            if resp.clicked() {
-                switch_to = Some(idx);
+            MenuAction::OpenFind { replace } => {
+                self.find_replace.open = true;
+                self.find_replace.show_replace = replace;
+                self.find_replace.focus_query = true;
+                self.recompute_search_matches();
             }
-            if resp.middle_clicked() {
-                close_idx = Some(idx);
+            MenuAction::OpenFindInFiles => self.find_in_files.open = true,
+            MenuAction::OpenGoToLine => {
+                self.goto_line.open = true;
+                self.goto_line.focus_input = true;
             }
-            if ui.small_button("×").on_hover_text("Close tab").clicked() {
-                close_idx = Some(idx);
+            MenuAction::ToggleGutter => {
+                self.editor_config.show_gutter = !self.editor_config.show_gutter;
+                self.settings_dirty = true;
             }
-            ui.separator();
+            MenuAction::ToggleWhitespace => {
+                self.editor_config.show_whitespace = !self.editor_config.show_whitespace;
+                self.settings_dirty = true;
+            }
+            MenuAction::ToggleExpandTabs => {
+                self.editor_config.expand_tabs = !self.editor_config.expand_tabs;
+                self.settings_dirty = true;
+            }
+            MenuAction::ToggleWordWrap => {
+                self.editor_config.word_wrap = !self.editor_config.word_wrap;
+                self.settings_dirty = true;
+            }
+            MenuAction::ZoomIn => {
+                self.editor_config.font_size = (self.editor_config.font_size + 1.0).min(32.0);
+                self.settings_dirty = true;
+            }
+            MenuAction::ZoomOut => {
+                self.editor_config.font_size = (self.editor_config.font_size - 1.0).max(9.0);
+                self.settings_dirty = true;
+            }
+            MenuAction::ZoomReset => {
+                self.editor_config.font_size = 14.0;
+                self.settings_dirty = true;
+            }
+            MenuAction::SetMode(mode) => self.set_suite_mode(mode),
+            MenuAction::ToggleHighContrast => {
+                let next = if self.env.contrast == ContrastChoice::High { ContrastChoice::Standard } else { ContrastChoice::High };
+                self.set_suite_contrast(next);
+            }
+            MenuAction::PickTheme(index) => {
+                if let Some(theme) = builtins().get(index) {
+                    self.pick_suite_theme(theme);
+                }
+            }
         }
-        if ui.small_button("+").on_hover_text("New Tab (Ctrl+N)").clicked() {
-            app.run_command(Command::NewTab);
-        }
-    });
-
-    if let Some(idx) = close_idx {
-        app.run_command(Command::CloseTab { index: idx });
-    } else if let Some(idx) = switch_to {
-        app.run_command(Command::SwitchTab { index: idx });
     }
 }
 
-fn show_status_bar(ui: &mut Ui, app: &mut TextCraftApp) {
+fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+    let ctx = ui.ctx().clone();
+    let pending: Rc<RefCell<Option<MenuAction>>> = Rc::new(RefCell::new(None));
+    let mut toggle_mode = false;
+
+    let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
+    let cfg = app.editor_config;
+    let active_mode = app.env.mode;
+    let high_contrast = app.env.contrast == ContrastChoice::High;
+    let active_theme_id = app.env.theme_id().clone();
+    let managed_by = app.managed_by.clone();
+    let is_dark = EditorPalette::resolve_from_env(&app.env, &ctx).is_dark;
+
+    let out = TitleBar::new().show_fitted(
+        ui,
+        |ui, _| {
+            let p_file = Rc::clone(&pending);
+            let p_edit = Rc::clone(&pending);
+            let p_search = Rc::clone(&pending);
+            let p_view = Rc::clone(&pending);
+            let p_theme = Rc::clone(&pending);
+            let theme_id_snap = active_theme_id.clone();
+
+            let titles = vec![
+                MenuTitle::new("&File", move |ui| {
+                    if MenuItem::new("&New Tab").shortcut("Ctrl+N").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::Command(Command::NewTab));
+                    }
+                    if MenuItem::new("&Open…").shortcut("Ctrl+O").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::OpenDialog);
+                    }
+                    if MenuItem::new("&Save").shortcut("Ctrl+S").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::SaveSmart);
+                    }
+                    if MenuItem::new("Save &As…").shortcut("Ctrl+Shift+S").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::SaveAsDialog);
+                    }
+                    if MenuItem::new("Save A&ll").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::Command(Command::SaveAll));
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("&Close Tab").shortcut("Ctrl+W").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::CloseActiveTab);
+                    }
+                }),
+                MenuTitle::new("&Edit", move |ui| {
+                    if MenuItem::new("&Undo").shortcut("Ctrl+Z").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::Undo));
+                    }
+                    if MenuItem::new("&Redo").shortcut("Ctrl+Y").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::Redo));
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("&Read-Only Mode").check(read_only).show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SetReadOnly { read_only: !read_only }));
+                    }
+                }),
+                MenuTitle::new("&Search", move |ui| {
+                    if MenuItem::new("&Find…").shortcut("Ctrl+F").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::OpenFind { replace: false });
+                    }
+                    if MenuItem::new("&Replace…").shortcut("Ctrl+H").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::OpenFind { replace: true });
+                    }
+                    if MenuItem::new("Find in F&iles…").shortcut("Ctrl+Shift+F").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::OpenFindInFiles);
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("&Go to Line…").shortcut("Ctrl+G").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::OpenGoToLine);
+                    }
+                }),
+                MenuTitle::new("&View", move |ui| {
+                    if MenuItem::new("&Word Wrap").check(cfg.word_wrap).show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ToggleWordWrap);
+                    }
+                    if MenuItem::new("&Line Numbers").check(cfg.show_gutter).show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ToggleGutter);
+                    }
+                    if MenuItem::new("Show &Whitespace").check(cfg.show_whitespace).show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ToggleWhitespace);
+                    }
+                    if MenuItem::new("Insert &Spaces for Tab").check(cfg.expand_tabs).show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ToggleExpandTabs);
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("Zoom &In").shortcut("Ctrl++").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ZoomIn);
+                    }
+                    if MenuItem::new("Zoom &Out").shortcut("Ctrl+-").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ZoomOut);
+                    }
+                    if MenuItem::new("&Reset Zoom").shortcut("Ctrl+0").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ZoomReset);
+                    }
+                }),
+                MenuTitle::new("&Theme", move |ui| {
+                    let _ = MenuItem::heading("Appearance (Synced with Craft Suite)").show(ui);
+                    for (label, mode) in [("System", ModeChoice::System), ("Light", ModeChoice::Light), ("Dark", ModeChoice::Dark)] {
+                        if MenuItem::new(label).radio_mark(active_mode == mode).show(ui).ran {
+                            *p_theme.borrow_mut() = Some(MenuAction::SetMode(mode));
+                        }
+                    }
+                    if MenuItem::new("High Contrast").check(high_contrast).show(ui).ran {
+                        *p_theme.borrow_mut() = Some(MenuAction::ToggleHighContrast);
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    let _ = MenuItem::heading("ArtCraft Suite Themes").show(ui);
+                    for (idx, theme) in builtins().iter().enumerate() {
+                        if MenuItem::new(theme.name.clone()).radio_mark(theme_id_snap == theme.id).show(ui).ran {
+                            *p_theme.borrow_mut() = Some(MenuAction::PickTheme(idx));
+                        }
+                    }
+                }),
+            ];
+            let _ = MenuBar::new("Menu", titles).show(ui);
+        },
+        |ui, _| {
+            if let Some(manager) = &managed_by {
+                let _ = Text::new(format!("Managed by {manager}")).shade(Shade::Faint).show(ui);
+            }
+            let icon = if is_dark { IconId::new("sun") } else { IconId::new("moon") };
+            let tip = if is_dark { "Switch to Light Mode" } else { "Switch to Dark Mode" };
+            if IconButton::new(icon).label(tip).tooltip(tip).show(ui).clicked() {
+                toggle_mode = true;
+            }
+        },
+    );
+
+    if let Some(action) = pending.borrow_mut().take() {
+        app.apply_menu_action(&ctx, action);
+    }
+    if toggle_mode {
+        let next = if is_dark { ModeChoice::Light } else { ModeChoice::Dark };
+        app.set_suite_mode(next);
+    }
+    if out.close_requested {
+        app.persist_state_now();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn show_tabs_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+    let tabs: Vec<DocumentTab<DocumentId>> = app
+        .engine
+        .documents()
+        .iter()
+        .map(|doc| {
+            let mut tab = DocumentTab::new(doc.id, doc.title.clone()).modified(doc.is_dirty());
+            if let Some(path) = &doc.path {
+                tab = tab.tooltip(path.display().to_string());
+            }
+            tab
+        })
+        .collect();
+
+    let mut new_tab_clicked = false;
+    let mut strip = DocumentTabs::new("Open Documents", &tabs).reorderable(true).trailing(|ui| {
+        if IconButton::new(IconId::new("plus")).label("New Tab").tooltip("New Tab (Ctrl+N)").show(ui).clicked() {
+            new_tab_clicked = true;
+        }
+    });
+    if let Some(active) = app.engine.active_document() {
+        strip = strip.selected(active.id);
+    }
+    let out = strip.show(ui);
+
+    if new_tab_clicked {
+        app.run_command(Command::NewTab);
+    }
+    for event in out.events {
+        match event {
+            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) => {
+                if let Some(index) = app.doc_index(id) {
+                    app.run_command(Command::SwitchTab { index });
+                }
+            }
+            DocumentTabsEvent::CloseRequested(id) => {
+                if let Some(index) = app.doc_index(id) {
+                    app.run_command(Command::CloseTab { index });
+                }
+            }
+            DocumentTabsEvent::Reordered { documents, before, .. } => {
+                for doc_id in documents {
+                    app.run_command(Command::ReorderTab { doc_id, before });
+                }
+            }
+            DocumentTabsEvent::EmptyDoubleClick => app.run_command(Command::NewTab),
+            _ => {}
+        }
+    }
+}
+
+fn show_find_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+    let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
+    if let Some(ev) = show_find_replace_bar(ui, &mut app.find_replace, read_only) {
+        handle_find_replace_event(app, ev);
+    }
+    let max_lines = app.engine.active_document().map_or(1, |d| d.buffer.len_lines());
+    if let Some(target_line) = show_goto_line_bar(ui, &mut app.goto_line, max_lines) {
+        jump_to_line(app, target_line);
+    }
+}
+
+fn show_find_in_files_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+    let ctx = ui.ctx().clone();
+    if let Some(ev) = show_find_in_files_panel(ui, &mut app.find_in_files) {
+        handle_find_in_files_event(app, &ctx, ev);
+    }
+}
+
+fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let Some(doc) = app.engine.active_document() else {
         return;
     };
@@ -679,145 +909,153 @@ fn show_status_bar(ui: &mut Ui, app: &mut TextCraftApp) {
     let lang = doc.syntax_name.clone();
     let has_path = doc.path.is_some();
     let read_only = doc.read_only;
+    let word_wrap = app.editor_config.word_wrap;
+    let zoom = ((app.editor_config.font_size / 14.0) * 100.0).round() as u32;
+    let status_note = app.status_note.clone();
 
-    ui.horizontal(|ui| {
-        if sel.is_empty() {
-            ui.label(format!("Ln {}, Col {}", pos.line + 1, pos.col + 1));
+    let mut pending_cmd: Option<Command> = None;
+    let mut toggle_wrap = false;
+
+    let _ = Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+        let caret_label = if sel.is_empty() {
+            format!("Ln {}, Col {}", pos.line + 1, pos.col + 1)
         } else {
-            ui.label(format!("Ln {}, Col {}  ({} sel)", pos.line + 1, pos.col + 1, sel.len()));
-        }
-        ui.separator();
-        ui.label(format!("{lines} lines · {chars} chars"));
-        ui.separator();
+            format!("Ln {}, Col {} ({} sel)", pos.line + 1, pos.col + 1, sel.len())
+        };
+        let _ = Text::new(caret_label).show(ui);
+        let _ = Divider::vertical().show(ui);
+        let _ = Text::new(format!("{lines} lines · {chars} chars")).shade(Shade::Muted).show(ui);
+        let _ = Divider::vertical().show(ui);
 
-        ui.menu_button(enc.label(), |ui| {
-            ui.label("Save with Encoding");
+        let enc_btn = Button::new(enc.label()).variant(Variant::GHOST).tooltip("File Encoding").show(ui);
+        let _ = Menu::new("Encoding").values().opened_by(&enc_btn.response, Trigger::Press).show(ui, |ui, _| {
+            let _ = MenuItem::heading("Save with Encoding").show(ui);
             for &candidate in TextEncoding::ALL {
-                if ui.selectable_label(candidate == enc, candidate.label()).clicked() {
-                    app.run_command(Command::SetEncoding { encoding: candidate });
-                    ui.close();
+                if MenuItem::new(candidate.label()).radio_mark(candidate == enc).show(ui).ran {
+                    pending_cmd = Some(Command::SetEncoding { encoding: candidate });
                 }
             }
             if has_path {
-                ui.separator();
-                ui.label("Reopen with Encoding");
-                for &candidate in &[
-                    TextEncoding::Utf8,
-                    TextEncoding::Utf8Bom,
-                    TextEncoding::Utf16Le,
-                    TextEncoding::Gb18030,
-                    TextEncoding::Big5,
-                    TextEncoding::ShiftJis,
-                    TextEncoding::Windows1252,
-                ] {
-                    if ui.button(format!("Reopen as {}", candidate.label())).clicked() {
-                        app.run_command(Command::ReopenWithEncoding { encoding: candidate });
-                        ui.close();
+                let _ = Divider::horizontal().show(ui);
+                let _ = MenuItem::heading("Reopen with Encoding").show(ui);
+                for &candidate in REOPEN_ENCODINGS {
+                    if MenuItem::new(format!("Reopen as {}", candidate.label())).show(ui).ran {
+                        pending_cmd = Some(Command::ReopenWithEncoding { encoding: candidate });
                     }
                 }
             }
         });
 
-        ui.separator();
-        ui.menu_button(eol.label(), |ui| {
+        let _ = Divider::vertical().show(ui);
+
+        let eol_btn = Button::new(eol.label()).variant(Variant::GHOST).tooltip("Line Ending").show(ui);
+        let _ = Menu::new("Line Ending").values().opened_by(&eol_btn.response, Trigger::Press).show(ui, |ui, _| {
             for target in [LineEnding::Lf, LineEnding::CrLf, LineEnding::Cr] {
-                if ui.selectable_label(target == eol, target.label()).clicked() {
-                    app.run_command(Command::ConvertLineEnding { line_ending: target });
-                    ui.close();
+                if MenuItem::new(target.label()).radio_mark(target == eol).show(ui).ran {
+                    pending_cmd = Some(Command::ConvertLineEnding { line_ending: target });
                 }
             }
         });
 
-        ui.separator();
-        ui.menu_button(&lang, |ui| {
+        let _ = Divider::vertical().show(ui);
+
+        let lang_btn = Button::new(lang.clone()).variant(Variant::GHOST).tooltip("Syntax Language").show(ui);
+        let _ = Menu::new("Syntax Language").values().opened_by(&lang_btn.response, Trigger::Press).show(ui, |ui, _| {
             for &popular in POPULAR_LANGUAGES {
-                if ui.selectable_label(lang == popular, popular).clicked() {
-                    app.run_command(Command::SetLanguage { language: popular.to_owned() });
-                    ui.close();
+                if MenuItem::new(popular).radio_mark(lang == popular).show(ui).ran {
+                    pending_cmd = Some(Command::SetLanguage { language: popular.to_owned() });
                 }
             }
-            ui.separator();
-            ui.menu_button("All Languages", |ui| {
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for name in available_languages() {
-                        if ui.selectable_label(lang == name, name).clicked() {
-                            app.run_command(Command::SetLanguage { language: name.to_owned() });
-                            ui.close();
-                        }
+            let _ = Divider::horizontal().show(ui);
+            let _ = Menu::submenu_row(ui, "All Languages", |ui, _| {
+                for name in available_languages() {
+                    if MenuItem::new(name).radio_mark(lang == name).show(ui).ran {
+                        pending_cmd = Some(Command::SetLanguage { language: name.to_owned() });
                     }
-                });
+                }
             });
         });
 
-        if read_only {
-            ui.separator();
-            ui.strong("RO");
+        let _ = Divider::vertical().show(ui);
+
+        let wrap_label = if word_wrap { "Wrap: On" } else { "Wrap: Off" };
+        if Button::new(wrap_label).variant(Variant::GHOST).tooltip("Toggle Word Wrap").show(ui).clicked() {
+            toggle_wrap = true;
         }
-        ui.separator();
-        ui.label(format!("{}%", ((app.editor_config.font_size / 14.0) * 100.0).round() as u32));
-        ui.separator();
-        ui.label(&app.status_note);
+
+        if read_only {
+            let _ = Divider::vertical().show(ui);
+            let _ = Badge::new("RO").show(ui);
+        }
+
+        let _ = Divider::vertical().show(ui);
+        let _ = Text::new(format!("{zoom}%")).shade(Shade::Muted).show(ui);
+        let _ = Divider::vertical().show(ui);
+        let _ = Text::new(status_note.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
     });
+
+    if let Some(cmd) = pending_cmd {
+        app.run_command(cmd);
+    }
+    if toggle_wrap {
+        app.editor_config.word_wrap = !app.editor_config.word_wrap;
+        app.settings_dirty = true;
+        app.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", app.editor_config.word_wrap));
+    }
+}
+
+fn show_external_change_banner(ui: &mut Ui, app: &mut TextCraftApp) {
+    let Some(canon) = app.active_doc_canonical_path() else {
+        return;
+    };
+    if !app.externally_changed.contains(&canon) {
+        return;
+    }
+    let encoding = app.engine.active_document().map_or(TextEncoding::Utf8, |d| d.encoding);
+    let mut reload = false;
+    let mut keep = false;
+    let _ = Bar::new("External File Change", BarKind::Options).show(ui, |ui, _| {
+        let _ = Text::new("This file was modified outside TextCraft.").show(ui);
+        if Button::new("Reload from Disk").variant(Variant::PRIMARY).show(ui).clicked() {
+            reload = true;
+        }
+        if Button::new("Keep Current").show(ui).clicked() {
+            keep = true;
+        }
+    });
+    if reload {
+        app.run_command(Command::ReopenWithEncoding { encoding });
+        let _ = app.externally_changed.remove(&canon);
+    } else if keep {
+        let _ = app.externally_changed.remove(&canon);
+    }
 }
 
 fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let ctx = ui.ctx().clone();
-    app.poll_dialogs();
-    app.poll_external_changes();
-    app.handle_dropped_files(&ctx);
-    app.handle_global_shortcuts(&ctx);
-
     let palette = EditorPalette::resolve_from_env(&app.env, &ctx);
 
-    show_top_menu_bar(ui, app);
-    ui.separator();
-    show_tab_strip(ui, app);
-    ui.separator();
     show_external_change_banner(ui, app);
 
-    let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
-    if let Some(ev) = show_find_replace_bar(ui, &mut app.find_replace, read_only) {
-        handle_find_replace_event(app, ev);
-    }
-
-    let max_lines = app.engine.active_document().map_or(1, |d| d.buffer.len_lines());
-    if let Some(target_line) = show_goto_line_bar(ui, &mut app.goto_line, max_lines) {
-        jump_to_line(app, target_line);
-    }
-
-    let bottom_reserve = if app.find_in_files.open { 235.0 } else { 32.0 };
-    let editor_height = (ui.available_height() - bottom_reserve).max(140.0);
-
-    let actions = ui
-        .allocate_ui(egui::Vec2::new(ui.available_width(), editor_height), |ui| {
-            if let Some(doc) = app.engine.active_document() {
-                let frame = EditorFrame {
-                    doc_id: doc.id,
-                    buffer: &doc.buffer,
-                    syntax_name: &doc.syntax_name,
-                    read_only: doc.read_only,
-                    palette: &palette,
-                    config: app.editor_config,
-                    search_matches: &app.find_replace.matches,
-                    active_match: app.find_replace.active_match,
-                };
-                show_editor_view(ui, &frame, &mut app.editor_state)
-            } else {
-                Vec::new()
-            }
-        })
-        .inner;
+    let actions = if let Some(doc) = app.engine.active_document() {
+        let frame = EditorFrame {
+            doc_id: doc.id,
+            buffer: &doc.buffer,
+            syntax_name: &doc.syntax_name,
+            read_only: doc.read_only,
+            palette: &palette,
+            config: app.editor_config,
+            search_matches: &app.find_replace.matches,
+            active_match: app.find_replace.active_match,
+        };
+        show_editor_view(ui, &frame, &mut app.editor_state)
+    } else {
+        Vec::new()
+    };
 
     for action in actions {
         apply_editor_action(app, action);
     }
-
-    if let Some(ev) = show_find_in_files_panel(ui, &mut app.find_in_files) {
-        handle_find_in_files_event(app, &ctx, ev);
-    }
-
-    ui.separator();
-    show_status_bar(ui, app);
 }
 
 fn apply_editor_action(app: &mut TextCraftApp, action: EditorAction) {
@@ -907,7 +1145,30 @@ impl ShellApp for TextCraftApp {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        AppShell::new(WindowKey::main()).body_label("TextCraft Workbench").body(workbench_body).show(ui, self);
+        let ctx = ui.ctx().clone();
+        fonts::ensure_os_fonts_installed(&ctx);
+        self.poll_dialogs();
+        self.poll_external_changes();
+        self.handle_dropped_files(&ctx);
+        self.handle_global_shortcuts(&ctx);
+
+        let palette = EditorPalette::resolve_from_env(&self.env, &ctx);
+        palette.apply_egui_visuals(&ctx);
+
+        let window_title = self.window_title();
+        let find_visible = self.find_replace.open || self.goto_line.open;
+        let fif_visible = self.find_in_files.open;
+
+        let _ = AppShell::new(WindowKey::main())
+            .window_title(window_title)
+            .title_bar(|_| None, show_title_bar_slot)
+            .top(Slot::new("tabs").size(SlotSize::TabBar).label("Documents"), |_| None, show_tabs_slot)
+            .top(Slot::new("find").size(SlotSize::Content).visible(find_visible).label("Find and Replace"), |_| None, show_find_slot)
+            .bottom(Slot::new("find_in_files").size(SlotSize::Content).visible(fif_visible).label("Find in Files"), |_| None, show_find_in_files_slot)
+            .status(true, |_| None, show_status_slot)
+            .body_label("TextCraft Editor")
+            .body(workbench_body)
+            .show(ui, self);
     }
 }
 

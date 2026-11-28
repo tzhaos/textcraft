@@ -10,12 +10,19 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Offscreen wgpu/software PNG screenshot capture and headless GUI automation driver.
+snapshot = ["craft-ui/snapshot", "craft-ui/suite"]
+
 [dependencies]
+chrono = { workspace = true }
 craft-atomic = { workspace = true }
 craft-behavior = { workspace = true }
 craft-theme = { workspace = true }
 craft-theme-store = { workspace = true }
-craft-ui = { workspace = true, features = ["app"] }
+craft-ui = { workspace = true, features = ["app", "system_fonts"] }
+craft-window = { workspace = true }
 dirs = { workspace = true }
 egui = { workspace = true }
 notify = { workspace = true }
@@ -28,3 +35,7 @@ textcraft-engine = { workspace = true }
 textcraft-search = { workspace = true }
 textcraft-syntax = { workspace = true }
 web-time = { workspace = true }
+
+[[example]]
+name = "capture_ui"
+required-features = ["snapshot"]

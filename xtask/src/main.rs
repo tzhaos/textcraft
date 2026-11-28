@@ -102,8 +102,25 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        "screenshot" => {
+            let out_dir = std::env::args().nth(2).unwrap_or_else(|| "target/screenshots/latest".to_owned());
+            let mut cmd = Command::new("cargo");
+            cmd.args(["run", "-p", "textcraft-ui-egui", "--example", "capture_ui", "--features", "snapshot", "--", &out_dir]);
+            #[cfg(windows)]
+            if std::env::var_os("WGPU_BACKEND").is_none() {
+                cmd.env("WGPU_BACKEND", "vulkan");
+            }
+            match cmd.status() {
+                Ok(status) if status.success() => ExitCode::SUCCESS,
+                Ok(_) => ExitCode::FAILURE,
+                Err(error) => {
+                    eprintln!("failed to run screenshot capture: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         other => {
-            eprintln!("unknown xtask command `{other}` (supported: check, audit)");
+            eprintln!("unknown xtask command `{other}` (supported: check, audit, screenshot)");
             ExitCode::FAILURE
         }
     }

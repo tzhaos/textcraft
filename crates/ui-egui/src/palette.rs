@@ -1,8 +1,8 @@
-//! Semantic color resolution from `craft-theme` tokens into `egui::Color32` for the editor canvas.
+//! Semantic color resolution from `craft-theme` tokens into `egui::Color32` and `egui::Visuals`.
 
-use craft_theme::{Appearance, Rgba, ThemeDef, ThemeId, builtins, ensure_contrast, resolve};
+use craft_theme::{Appearance, Mode, Rgba, ThemeDef, ThemeId, builtins, ensure_contrast, resolve};
 use craft_ui::runtime::env::RootEnv;
-use egui::Color32;
+use egui::{Color32, Stroke, Visuals};
 use textcraft_syntax::HighlightRole;
 
 /// Converts a `craft-theme` sRGB [`Rgba`] value into [`egui::Color32`].
@@ -22,6 +22,8 @@ pub fn theme_def_for_id(id: &ThemeId) -> &'static ThemeDef {
 /// Complete editor color palette derived exclusively from `craft-theme` semantic tokens.
 #[derive(Clone, Copy, Debug)]
 pub struct EditorPalette {
+    /// Whether the resolved appearance is dark mode.
+    pub is_dark: bool,
     /// Main text canvas background (`surface.sunken`).
     pub editor_bg: Color32,
     /// Line-number gutter background (`surface.panel`).
@@ -48,6 +50,10 @@ pub struct EditorPalette {
     pub border: Color32,
     /// Surface chrome for bars (`surface.chrome`).
     pub chrome_bg: Color32,
+    /// Raised popup fill (`surface.raised`).
+    pub raised_bg: Color32,
+    /// Neutral hover fill (`state.hover`).
+    pub hover_bg: Color32,
     /// Primary text ink (`text.normal`).
     pub text_normal: Color32,
     /// Secondary text ink (`text.muted`).
@@ -56,6 +62,10 @@ pub struct EditorPalette {
     pub accent_text: Color32,
     /// Accent soft fill (`accent.soft`).
     pub accent_soft: Color32,
+    /// Warning background (`status.warn.bg`).
+    pub warn_bg: Color32,
+    /// Warning foreground (`status.warn.fg`).
+    pub warn_fg: Color32,
     /// Resolved syntax highlight inks indexed by [`HighlightRole`].
     syntax_plain: Color32,
     syntax_comment: Color32,
@@ -81,6 +91,7 @@ impl EditorPalette {
         let ensure = |fg: Rgba| -> Color32 { to_color32(ensure_contrast(fg, bg_rgba, 4.5)) };
 
         Self {
+            is_dark: appearance.mode == Mode::Dark,
             editor_bg: to_color32(bg_rgba),
             gutter_bg: to_color32(c.surface.panel),
             gutter_divider: to_color32(c.line.divider),
@@ -94,10 +105,14 @@ impl EditorPalette {
             whitespace_ink: to_color32(c.text.faint),
             border: to_color32(c.line.border),
             chrome_bg: to_color32(c.surface.chrome),
+            raised_bg: to_color32(c.surface.raised),
+            hover_bg: to_color32(c.state.hover),
             text_normal: to_color32(c.text.normal),
             text_muted: to_color32(c.text.muted),
             accent_text: to_color32(c.accent.text),
             accent_soft: to_color32(c.accent.soft),
+            warn_bg: to_color32(c.status.warn.bg),
+            warn_fg: to_color32(c.status.warn.fg),
             syntax_plain: to_color32(c.text.normal),
             syntax_comment: to_color32(c.text.muted),
             syntax_keyword: ensure(c.accent.text),
@@ -108,6 +123,32 @@ impl EditorPalette {
             syntax_operator: to_color32(c.text.muted),
             syntax_heading: ensure(c.accent.text),
         }
+    }
+
+    /// Synchronizes `egui::Visuals` with the resolved `craft-theme` tokens so scrollbars and
+    /// primitives match Light, Dark and High-Contrast suite themes seamlessly.
+    pub fn apply_egui_visuals(&self, ctx: &egui::Context) {
+        let mut visuals = if self.is_dark { Visuals::dark() } else { Visuals::light() };
+        visuals.panel_fill = self.chrome_bg;
+        visuals.window_fill = self.raised_bg;
+        visuals.extreme_bg_color = self.editor_bg;
+        visuals.faint_bg_color = self.gutter_bg;
+        visuals.override_text_color = Some(self.text_normal);
+        visuals.selection.bg_fill = self.selection_bg;
+        visuals.selection.stroke = Stroke::new(1.0, self.caret);
+        visuals.widgets.noninteractive.bg_fill = self.chrome_bg;
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_normal);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.gutter_divider);
+        visuals.widgets.inactive.bg_fill = self.gutter_bg;
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_normal);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
+        visuals.widgets.hovered.bg_fill = self.hover_bg;
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_normal);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.caret);
+        visuals.widgets.active.bg_fill = self.accent_soft;
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, self.accent_text);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, self.caret);
+        ctx.set_visuals(visuals);
     }
 
     /// Maps a [`HighlightRole`] to its theme-resolved [`Color32`].

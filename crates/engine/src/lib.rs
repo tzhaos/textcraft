@@ -90,6 +90,8 @@ pub enum Command {
     SetReadOnly { read_only: bool },
     /// Updates the primary selection/caret in the active document.
     SetSelection { selection: Selection },
+    /// Reorders `doc_id` before `before` (or to the end when `None`).
+    ReorderTab { doc_id: DocumentId, before: Option<DocumentId> },
 }
 
 /// Structured outcome of executing a [`Command`].
@@ -284,6 +286,7 @@ impl Engine {
             Command::SetLanguage { language } => self.cmd_set_language(language),
             Command::SetReadOnly { read_only } => self.cmd_set_read_only(read_only),
             Command::SetSelection { selection } => self.cmd_set_selection(selection),
+            Command::ReorderTab { doc_id, before } => self.cmd_reorder_tab(doc_id, before),
         }
     }
 
@@ -481,6 +484,20 @@ impl Engine {
         doc.buffer.set_primary_selection(selection);
         let id = doc.id;
         Ok(outcome(Some(id), "Updated selection"))
+    }
+
+    fn cmd_reorder_tab(&mut self, doc_id: DocumentId, before: Option<DocumentId>) -> Result<CommandOutcome, EngineError> {
+        let Some(from_idx) = self.documents.iter().position(|d| d.id == doc_id) else {
+            return Err(EngineError::NoActiveDocument);
+        };
+        let active_id = self.active_document().map(|d| d.id);
+        let doc = self.documents.remove(from_idx);
+        let insert_idx = before.and_then(|target| self.documents.iter().position(|d| d.id == target)).unwrap_or(self.documents.len());
+        self.documents.insert(insert_idx, doc);
+        if let Some(aid) = active_id {
+            self.active_index = self.documents.iter().position(|d| d.id == aid);
+        }
+        Ok(outcome(self.active_document().map(|d| d.id), "Reordered tab"))
     }
 
     fn alloc_id(&mut self) -> DocumentId {

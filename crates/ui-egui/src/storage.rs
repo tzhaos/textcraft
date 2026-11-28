@@ -23,6 +23,8 @@ pub struct PersistedSettings {
     pub show_whitespace: bool,
     /// Show line-number gutter.
     pub show_gutter: bool,
+    /// Wrap long lines to the editor viewport width.
+    pub word_wrap: bool,
     /// Soft-tab width.
     pub tab_width: usize,
     /// Insert spaces on Tab.
@@ -41,6 +43,7 @@ impl From<EditorConfig> for PersistedSettings {
             font_size: c.font_size,
             show_whitespace: c.show_whitespace,
             show_gutter: c.show_gutter,
+            word_wrap: c.word_wrap,
             tab_width: c.tab_width,
             expand_tabs: c.expand_tabs,
         }
@@ -53,6 +56,7 @@ impl From<PersistedSettings> for EditorConfig {
             font_size: p.font_size.clamp(9.0, 32.0),
             show_whitespace: p.show_whitespace,
             show_gutter: p.show_gutter,
+            word_wrap: p.word_wrap,
             tab_width: p.tab_width.clamp(1, 16),
             expand_tabs: p.expand_tabs,
         }

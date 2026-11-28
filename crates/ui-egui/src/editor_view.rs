@@ -41,11 +41,13 @@ pub struct EditorConfig {
     pub tab_width: usize,
     /// Insert spaces instead of `\t` on `Tab`.
     pub expand_tabs: bool,
+    /// Wrap long lines to the visible editor width.
+    pub word_wrap: bool,
 }
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { font_size: 14.0, show_whitespace: false, show_gutter: true, tab_width: 4, expand_tabs: true }
+        Self { font_size: 14.0, show_whitespace: false, show_gutter: true, tab_width: 4, expand_tabs: true, word_wrap: false }
     }
 }
 
@@ -104,6 +106,8 @@ pub struct EditorViewState {
     pub pending_scroll_line: Option<usize>,
     /// Cached syntax highlighting spans for the active document.
     pub syntax_cache: SyntaxCache,
+    /// Request initial keyboard focus on the editor once at startup.
+    pub requested_initial_focus: bool,
 }
 
 /// Inputs bundled for one [`show_editor_view`] frame.
@@ -139,6 +143,8 @@ struct VisibleRow {
     galley: Arc<Galley>,
     line_start_char: usize,
     line_char_len: usize,
+    line_y: f32,
+    line_height: f32,
 }
 
 struct CanvasGeometry {
@@ -162,7 +168,11 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
     let available = ui.available_size();
     let scroll_id = ui.make_persistent_id(("textcraft_editor_scroll", frame.doc_id));
-    let mut scroll = ScrollArea::both().id_salt(scroll_id).auto_shrink([false, false]);
+    let mut scroll = if frame.config.word_wrap {
+        ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false])
+    } else {
+        ScrollArea::both().id_salt(scroll_id).auto_shrink([false, false])
+    };
     if let Some(target_line) = state.pending_scroll_line.take() {
         let target_y = (target_line.saturating_sub(3) as f32) * row_height;
         scroll = scroll.vertical_scroll_offset(target_y);
@@ -170,10 +180,13 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
     scroll.show_viewport(ui, |ui, viewport| {
         let content_height = (total_lines as f32 * row_height).max(available.y);
-        let content_width = available.x.max(viewport.width()).max(960.0);
+        let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
+        let wrap_width = if frame.config.word_wrap { Some((viewport.width() - gutter_width - text_pad_x * 2.0).max(120.0)) } else { None };
         let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, !frame.read_only, "TextCraft Editor"));
 
-        if response.clicked() || response.drag_started() {
+        if !state.requested_initial_focus || response.clicked() || response.drag_started() {
+            state.requested_initial_focus = true;
             response.request_focus();
         }
 
@@ -199,28 +212,34 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let text_origin_x = canvas_rect.min.x + gutter_width + text_pad_x;
 
         let mut rows: Vec<VisibleRow> = Vec::with_capacity(visible_last - visible_first + 1);
+        let mut cursor_y = canvas_rect.min.y + (visible_first as f32 * row_height);
         for line_idx in visible_first..=visible_last {
-            let line_y = canvas_rect.min.y + (line_idx as f32 * row_height);
-            let line_rect =
-                Rect::from_min_max(Pos2::new(canvas_rect.min.x + gutter_width, line_y), Pos2::new(canvas_rect.max.x, line_y + row_height));
-            if line_idx == caret_pos.line {
-                painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
-            }
-
+            let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (line_idx as f32 * row_height) };
             let line_text = frame.buffer.line_without_eol(line_idx).unwrap_or_default();
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
             let line_char_len = line_text.chars().count();
             let spans = state.syntax_cache.line_spans(line_idx);
-            let job = build_line_layout_job(&line_text, spans, &font_id, frame.palette, frame.config.show_whitespace);
+            let job = build_line_layout_job(&line_text, spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let metrics = LineMetrics { line_start_char, line_char_len, text_origin_x, line_y, row_height };
+            let line_height = if frame.config.word_wrap { galley.size().y.max(row_height) } else { row_height };
+            let line_rect =
+                Rect::from_min_max(Pos2::new(canvas_rect.min.x + gutter_width, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
+            if line_idx == caret_pos.line {
+                painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
+            }
+
+            let metrics = LineMetrics { line_start_char, line_char_len, text_origin_x, line_y, row_height: line_height };
 
             paint_line_matches(&painter, frame, &metrics, &galley);
             if !primary_sel.is_empty() {
                 paint_line_selection(&painter, primary_sel, &metrics, &galley, frame.palette.selection_bg);
             }
 
-            let text_y = line_y + ((row_height - galley.size().y) * 0.5).max(0.0);
+            let text_y = if frame.config.word_wrap {
+                line_y + ((row_height - frame.config.font_size) * 0.35).max(0.0)
+            } else {
+                line_y + ((row_height - galley.size().y) * 0.5).max(0.0)
+            };
             painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
 
             if line_idx == caret_pos.line && response.has_focus() {
@@ -240,7 +259,11 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
                 );
             }
 
-            rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len });
+            rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len, line_y, line_height });
+            cursor_y = line_y + line_height;
+            if frame.config.word_wrap && cursor_y > canvas_rect.min.y + viewport.max.y + row_height {
+                break;
+            }
         }
 
         if frame.config.show_gutter {
@@ -291,8 +314,12 @@ fn build_line_layout_job(
     font_id: &FontId,
     palette: &EditorPalette,
     show_whitespace: bool,
+    wrap_width: Option<f32>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
+    if let Some(max_width) = wrap_width {
+        job.wrap.max_width = max_width;
+    }
     if line_text.is_empty() {
         return job;
     }
@@ -406,16 +433,16 @@ fn handle_pointer_input(
     let Some(pointer) = response.interact_pointer_pos() else {
         return;
     };
-    let rel_y = (pointer.y - geom.canvas_rect.min.y).max(0.0);
-    let line_idx = ((rel_y / geom.row_height).floor() as usize).min(geom.total_lines.saturating_sub(1));
     let local_x = (pointer.x - geom.text_origin_x).max(0.0);
-
-    let char_offset = if let Some(row) = rows.iter().find(|r| r.line_idx == line_idx) {
-        let ccursor = row.galley.cursor_from_pos(Vec2::new(local_x, 0.0));
+    let (line_idx, char_offset) = if let Some(row) = rows.iter().find(|r| pointer.y >= r.line_y && pointer.y < r.line_y + r.line_height) {
+        let local_y = (pointer.y - row.line_y).max(0.0);
+        let ccursor = row.galley.cursor_from_pos(Vec2::new(local_x, local_y));
         let col: usize = ccursor.index.into();
-        row.line_start_char.saturating_add(col.min(row.line_char_len))
+        (row.line_idx, row.line_start_char.saturating_add(col.min(row.line_char_len)))
     } else {
-        buffer.line_to_char(line_idx).unwrap_or(0)
+        let rel_y = (pointer.y - geom.canvas_rect.min.y).max(0.0);
+        let idx = ((rel_y / geom.row_height).floor() as usize).min(geom.total_lines.saturating_sub(1));
+        (idx, buffer.line_to_char(idx).unwrap_or(0))
     };
 
     if response.triple_clicked() {
