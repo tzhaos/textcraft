@@ -119,8 +119,15 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "bench" => {
+            if run("cargo", &["run", "--release", "-p", "textcraft-engine", "--example", "bench_suite"]) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         other => {
-            eprintln!("unknown xtask command `{other}` (supported: check, audit, screenshot)");
+            eprintln!("unknown xtask command `{other}` (supported: check, audit, screenshot, bench)");
             ExitCode::FAILURE
         }
     }
