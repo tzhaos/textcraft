@@ -205,6 +205,11 @@ fn build_projected_lines(buffer: &TextBuffer, folded: &BTreeSet<usize>) -> Vec<P
 
 /// Renders the virtual-scrolled editor canvas and returns any user-initiated [`EditorAction`]s.
 pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut EditorViewState) -> Vec<EditorAction> {
+    if ui.is_sizing_pass() {
+        let _ = ui.allocate_space(ui.available_size());
+        return Vec::new();
+    }
+
     let mut actions = Vec::new();
     let font_id = FontId::monospace(frame.config.font_size);
     let row_height = (frame.config.font_size * 1.48).round().max(16.0);
