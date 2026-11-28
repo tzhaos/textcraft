@@ -1,25 +1,53 @@
 # TextCraft Roadmap
 
-## v0.1 — Fast Notepad Replacement & Core Power Features (Complete)
-- [x] Workspace bootstrap aligned with ArtCraft (`craft-libs`, `craft-ui`, `craft-theme`, `AGENTS.md`, `deny.toml`)
-- [x] Rope-backed large-file buffer, EOL (`LF` / `CRLF` / `CR`) model, transactional undo/redo & multi-cursor selection primitives
-- [x] Full encoding auto-detection (`chardetng`) & 17-encoding conversion (`encoding_rs` + `craft-codepage`) + binary sniffing + atomic save (`craft-atomic`)
-- [x] Linear-time literal/extended/regex search & replace + `.gitignore`-aware Find-in-Files (`ignore`) + Diff engine (`similar`)
-- [x] Pure-Rust syntax highlighting (`syntect` `default-fancy`) mapped strictly to `craft-theme` semantic tokens (all 12 built-in Suite Themes + `craft-theme-store` live sync)
-- [x] Virtual-scrolled `EditorView` (gutter, CJK IME, syntax cache, search & selection overlays, whitespace markers, keyboard-first navigation)
-- [x] Multi-tab workbench, atomic crash-recovery session drafts, `notify` external file-change banner, non-blocking native Open/Save dialogs, status bar pickers
-- [x] Headless `textcraft-cli` (`stats`, `find`, `grep`, `diff`, `convert`) + path-confined `textcraft-cli mcp` server (12 tools + E2E protocol tests)
-- [x] Windows polish: drag-and-drop, non-UTF-8 `args_os`, `TEXTCRAFT_MANAGED_BY` launcher hook, `xtask` compliance guardrails & packaging metadata
+Prioritized by real-world user frequency and pain-point severity across Windows Notepad replacement & Notepad++ communities, while strictly adhering to ArtCraft (`storytold`) pure-Rust standards and Suite Themes.
 
-## v0.2 — Full Power-User Parity & Web
-- [ ] Split view & cloned tab views
-- [ ] Interactive multi-cursor & column/block selection editing in `EditorView`
-- [ ] Built-in side-by-side Diff view panel (`similar`)
-- [ ] Code folding & symbol outline (`tree-sitter`)
-- [ ] Macro recording & playback
-- [ ] Hex / binary inspector mode
-- [ ] `apps/textcraft-web` (WebAssembly)
+## v0.1 — Clean-Room Pure-Rust Foundation (Complete)
+- [x] Workspace aligned with ArtCraft (`craft-libs`, `craft-ui`, `craft-theme`, `AGENTS.md`, `deny.toml`, `#![forbid(unsafe_code)]`)
+- [x] Rope-backed buffer (`ropey`), EOL model (`LF` / `CRLF` / `CR`), transactional undo/redo & multi-cursor selection primitives
+- [x] Encoding auto-detection (`chardetng`) & 17-encoding conversion (`encoding_rs` + `craft-codepage`) + binary sniffing + atomic save (`craft-atomic`)
+- [x] Linear-time literal/extended/regex search & replace + `.gitignore`-aware Find-in-Files (`ignore`) + Diff engine (`similar`)
+- [x] Pure-Rust syntax highlighting (`syntect`) mapped strictly to `craft-theme` semantic tokens & live `craft-theme-store` sync
+- [x] Headless `textcraft-cli` & path-confined `textcraft-cli mcp` server (12 tools + E2E stdio tests)
+
+## v0.2-A & v0.2-B — Authentic ArtCraft UI, Closed-Loop QA & Notepad++ Editing Parity (Complete)
+- [x] Authentic `craft-ui` workbench (`AppShell` slots, integrated `TitleBar`, `MenuBar`, `TabStrip` with active accent bar, zero-jitter `Bar::trailing` status bar, `TextField` / `ToggleButton` / `IconButton` panels)
+- [x] ArtCraft Pro dark default (`craft.pro`), atomic same-frame theme switching, runtime OS monospace + CJK font fallback, authentic I-beam / arrow cursors
+- [x] Headless GUI automation driver (`UiDriver`), offscreen PNG screenshotter, AccessKit violation auditor, structured diagnostics log & `xtask screenshot`
+- [x] Multi-cursor atomic transactions (`Alt+Click`, `Ctrl+Alt+Up/Down`, `Alt+J`, `Ctrl+Shift+L`)
+- [x] Notepad++ line operations (`Ctrl+D`, `Alt+Up/Down`, `Ctrl+Shift+K`, `Ctrl+/`, case conversion, sort, trim trailing whitespace, remove empty lines)
+- [x] Bracket matching, gutter bookmarks (`Ctrl+F2` / `F2`), vector-chevron code folding, Word Wrap, and MRU Recent Files persistence
+
+---
+
+## P0 (v0.3 — Stage A) — Extreme Performance, Huge Files & Instant Open
+> *Core daily-driver promise: instant launch, multi-hundred-MB files without freezing, and effortless multi-file opening.*
+- [ ] **Large File Protection Mode** (auto-activated above 16 MiB): skips full-file syntax/fold scans, caps single-line viewport slicing (protects against multi-MB minified JSON/CSV lines), displays `Large File` status badge
+- [ ] **Zero-Copy Streaming Search**: search directly over Rope slices/lines without cloning the entire buffer into a `String`, capped UI highlight budget with live truncation indicator
+- [ ] **Lazy Tab Hydration**: opening many files or restoring large sessions loads only the active tab immediately and hydrates background tabs on demand
+- [ ] **Single-Instance IPC (Safe Pure-Rust)**: double-clicking files in Explorer routes paths into the running window in milliseconds and focuses it instead of spawning duplicate processes
+- [ ] **Performance Regression Suite (`xtask bench`)**: reproducible benchmarks for 32 MiB+ load, random line access, streaming search, and minified-line safety
+
+## P1 (v0.4 — Stage B) — World-Class Search, Diff & Ergonomics
+> *Power-user magnet with zero-friction everyday UX.*
+- [ ] **Built-in Side-by-Side & Unified Diff View**: 1-click compare against another tab, file on disk (unsaved changes), or clipboard; synchronized scrolling, inline character-level highlights, next/prev hunk jump (`F7`/`Shift+F7`)
+- [ ] **Multi-Threaded Background Find-in-Files**: non-blocking parallel directory search with glob include/exclude filters (`*.rs, !target/**`) and live streaming results
+- [ ] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
+- [ ] **Command Palette (`Ctrl+Shift+P`) & Collapsible Workspace File Tree**
+
+## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity
+> *True drop-in Windows Notepad replacement.*
+- [ ] **ArtCraft 3-Color Engraving SVG App Icon** (`512x512`, `rx=112`, `#0b0b0c` ink + `#efe9dc` paper + TextCraft field color) + Windows `.ico` resource embedding
+- [ ] **Windows File Associations & Explorer Context Menu**: zero-admin user-scope (`HKCU`) ProgID & right-click "Edit with TextCraft" registration, plus MSIX/WiX packaging hook for Windows 11 top-level context menu
+- [ ] **Optional Warm-Tray Mode** (off by default): opt-in minimize-to-tray for instant wakeup without imposing background residency
+
+## P2 (v0.6) — Pragmatic Format Helpers (Non-IDE)
+- [ ] `.log` severity highlighting (`ERROR` / `WARN` / `INFO` / timestamps)
+- [ ] Built-in JSON pretty-print / minify & basic column/tab alignment tools
+- [ ] Column/block selection (`Alt+Shift+Drag`), macro recording/playback, and WebAssembly build (`apps/textcraft-web`)
+
+---
 
 ## Ecosystem Next Steps (Shared Core Reuse)
-- **MarkdownCraft**: Dedicated Markdown editor reusing TextCraft's `buffer`, `encoding`, `search` and `EditorView` crates alongside `craft-markdown`, `craft-text`, `craft-flow` and `craft-pdf`.
-- **ReaderCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) with responsive phone/tablet/desktop reading layouts and bookshelf management, reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`, `craft-docx`, `craft-epub` and `craft-markdown`.
+- **MarkdownCraft**: Dedicated Markdown editor reusing TextCraft's `buffer`, `encoding`, `search`, and `EditorView` alongside `craft-markdown`, `craft-text`, `craft-flow`, and `craft-pdf`.
+- **ReaderCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) with responsive phone/tablet/desktop reading layouts and bookshelf management, reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`, `craft-docx`, `craft-epub`, and `craft-markdown`.
