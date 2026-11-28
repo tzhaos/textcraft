@@ -28,13 +28,13 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Single-Instance IPC (Safe Pure-Rust)**: double-clicking files in Explorer routes paths into the running window in milliseconds and focuses it instead of spawning duplicate processes
 - [x] **Performance Regression Suite (`xtask bench`)**: reproducible benchmarks for 32 MiB+ load, random line access, streaming search, and minified-line safety
 
-## P1 (v0.4 — Stage B) — World-Class Search, Diff, Split View & Ergonomics
+## P1 (v0.4 — Stage B) — World-Class Search, Diff, Split View & Ergonomics (Complete)
 > *Power-user magnet with zero-friction everyday UX.*
-- [ ] **Flexible Multi-Directional Split View**: freely split up, down, left, or right with draggable dividers; view either the same file (synchronized live editing at different positions) or different files side-by-side, with optional toggleable Sync Scroll
-- [ ] **Built-in Side-by-Side & Unified Diff View**: 1-click compare against another tab, file on disk (unsaved changes), or clipboard; synchronized scrolling, inline character-level highlights, next/prev hunk jump (`F7`/`Shift+F7`)
-- [ ] **Multi-Threaded Background Find-in-Files**: non-blocking parallel directory search with glob include/exclude filters (`*.rs, !target/**`) and live streaming results
-- [ ] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
-- [ ] **Command Palette (`Ctrl+Shift+P`) & Collapsible Workspace File Tree**
+- [x] **Flexible Multi-Directional Split View**: freely split up, down, left, or right with draggable dividers; view either the same file (synchronized live editing at different positions) or different files side-by-side, with optional toggleable Sync Scroll
+- [x] **Built-in Side-by-Side & Unified Diff View**: 1-click compare against another tab, file on disk (unsaved changes), or split panes; synchronized scrolling, inline character-level highlights, next/prev hunk jump (`F7`/`Shift+F7`)
+- [x] **Multi-Threaded Background Find-in-Files**: non-blocking parallel directory search with glob include/exclude filters (`*.rs, !target/**`) and live streaming results
+- [x] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
+- [x] **Command Palette (`Ctrl+Shift+P`) & Collapsible Workspace File Tree**
 
 ## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity
 > *True drop-in Windows Notepad replacement.*
