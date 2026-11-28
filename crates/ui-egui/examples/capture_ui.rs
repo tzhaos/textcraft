@@ -76,16 +76,43 @@ fn main() -> ExitCode {
         }
     };
 
+    // 4. v0.2-B Editing Features: Multi-Cursor + Bracket Matching + Bookmarks + Code Folding.
+    driver.app_mut().set_word_wrap_for_automation(false);
+    driver.execute_command(Command::NewTab);
+    driver.execute_command(Command::InsertText {
+        char_idx: 0,
+        text: "fn folded_helper(items: &[&str]) -> usize {\n    let mut total = 0;\n    for item in items {\n        total += item.len();\n    }\n    total\n}\n\nfn main() {\n    let alpha = (1 + 2);\n    let beta = (3 + 4);\n    let gamma = (5 + 6);\n    println!(\"{alpha} {beta} {gamma}\");\n}\n"
+            .to_owned(),
+    });
+    driver.execute_command(Command::SetLanguage { language: "Rust".to_owned() });
+    driver.execute_command(Command::ToggleFold { line: 0 });
+    driver.execute_command(Command::ToggleBookmark { line: 0 });
+    driver.execute_command(Command::ToggleBookmark { line: 8 });
+    // Place caret on `(` in `let alpha = (1 + 2);` and add two vertical cursors below.
+    let alpha_paren_offset = "fn folded_helper(items: &[&str]) -> usize {\n    let mut total = 0;\n    for item in items {\n        total += item.len();\n    }\n    total\n}\n\nfn main() {\n    let alpha = ".chars().count();
+    driver.execute_command(Command::SetSelection { selection: textcraft_buffer::Selection::caret(alpha_paren_offset) });
+    driver.execute_command(Command::AddCursorVertical { up: false });
+    driver.execute_command(Command::AddCursorVertical { up: false });
+    driver.set_appearance(ThemeId::parse("craft.artcraft").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+    let edit_report = match driver.capture_png(&out_dir.join("04_editing_features.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture editing features failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 3 scenarios to {} | violations: dark={}, light={}, hc={}",
+        "Captured 4 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
-        hc_report.violations.len()
+        hc_report.violations.len(),
+        edit_report.violations.len()
     );
 
     let combined = serde_json::json!({
-        "scenarios": [dark_report, light_report, hc_report],
+        "scenarios": [dark_report, light_report, hc_report, edit_report],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);

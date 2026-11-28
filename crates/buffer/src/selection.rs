@@ -92,6 +92,32 @@ impl SelectionSet {
         Self { selections: vec![selection], primary: 0 }
     }
 
+    /// Creates a selection set from a non-empty list of selections, normalizing order and overlaps.
+    #[must_use]
+    pub fn from_selections(selections: Vec<Selection>, primary: usize) -> Self {
+        let mut set = Self { selections, primary };
+        set.normalize();
+        set
+    }
+
+    /// Returns the number of active cursors/selections.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.selections.len()
+    }
+
+    /// Returns `true` when there are no selections (never true for a normalized set).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.selections.is_empty()
+    }
+
+    /// Returns `true` when multiple cursors/selections are active.
+    #[must_use]
+    pub fn is_multi(&self) -> bool {
+        self.selections.len() > 1
+    }
+
     /// Returns all selections in document order.
     #[must_use]
     pub fn as_slice(&self) -> &[Selection] {

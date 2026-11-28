@@ -12,9 +12,11 @@ use crate::editor_view::EditorConfig;
 const SETTINGS_FILE: &str = "settings.json";
 const SESSION_FILE: &str = "session.json";
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+/// Maximum number of recently opened/saved files retained in `settings.json`.
+pub const MAX_RECENT_FILES: usize = 15;
 
-/// Serializable subset of [`EditorConfig`] persisted across restarts.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+/// Serializable subset of [`EditorConfig`] plus recent-files MRU history persisted across restarts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedSettings {
     /// Monospace font size in points.
@@ -29,16 +31,20 @@ pub struct PersistedSettings {
     pub tab_width: usize,
     /// Insert spaces on Tab.
     pub expand_tabs: bool,
+    /// Most-recently-used file paths (newest first).
+    pub recent_files: Vec<PathBuf>,
 }
 
 impl Default for PersistedSettings {
     fn default() -> Self {
-        Self::from(EditorConfig::default())
+        Self::from_config_and_recent(EditorConfig::default(), Vec::new())
     }
 }
 
-impl From<EditorConfig> for PersistedSettings {
-    fn from(c: EditorConfig) -> Self {
+impl PersistedSettings {
+    /// Combines editor config and recent files list into a serializable settings struct.
+    #[must_use]
+    pub fn from_config_and_recent(c: EditorConfig, recent_files: Vec<PathBuf>) -> Self {
         Self {
             font_size: c.font_size,
             show_whitespace: c.show_whitespace,
@@ -46,19 +52,20 @@ impl From<EditorConfig> for PersistedSettings {
             word_wrap: c.word_wrap,
             tab_width: c.tab_width,
             expand_tabs: c.expand_tabs,
+            recent_files,
         }
     }
-}
 
-impl From<PersistedSettings> for EditorConfig {
-    fn from(p: PersistedSettings) -> Self {
-        Self {
-            font_size: p.font_size.clamp(9.0, 32.0),
-            show_whitespace: p.show_whitespace,
-            show_gutter: p.show_gutter,
-            word_wrap: p.word_wrap,
-            tab_width: p.tab_width.clamp(1, 16),
-            expand_tabs: p.expand_tabs,
+    /// Converts persisted fields into a sanitized [`EditorConfig`].
+    #[must_use]
+    pub fn to_editor_config(&self) -> EditorConfig {
+        EditorConfig {
+            font_size: self.font_size.clamp(9.0, 32.0),
+            show_whitespace: self.show_whitespace,
+            show_gutter: self.show_gutter,
+            word_wrap: self.word_wrap,
+            tab_width: self.tab_width.clamp(1, 16),
+            expand_tabs: self.expand_tabs,
         }
     }
 }
@@ -81,31 +88,39 @@ pub fn default_settings_path() -> Option<PathBuf> {
     app_config_dir().map(|dir| dir.join(SETTINGS_FILE))
 }
 
-/// Loads persisted editor settings if present and valid, falling back to defaults.
+/// Loads persisted editor settings and recent files if present and valid, falling back to defaults.
 #[must_use]
-pub fn load_editor_config(path: &Path) -> EditorConfig {
+pub fn load_persisted_settings(path: &Path) -> (EditorConfig, Vec<PathBuf>) {
     let Ok(meta) = std::fs::metadata(path) else {
-        return EditorConfig::default();
+        return (EditorConfig::default(), Vec::new());
     };
     if meta.len() > MAX_SETTINGS_BYTES {
-        return EditorConfig::default();
+        return (EditorConfig::default(), Vec::new());
     }
     let Ok(bytes) = std::fs::read(path) else {
-        return EditorConfig::default();
+        return (EditorConfig::default(), Vec::new());
     };
-    serde_json::from_slice::<PersistedSettings>(&bytes).map_or_else(|_| EditorConfig::default(), EditorConfig::from)
+    serde_json::from_slice::<PersistedSettings>(&bytes)
+        .map_or_else(|_| (EditorConfig::default(), Vec::new()), |p| (p.to_editor_config(), p.recent_files))
 }
 
-/// Atomically persists editor settings to `path`.
-pub fn save_editor_config(path: &Path, config: EditorConfig) -> std::io::Result<()> {
+/// Atomically persists editor settings and recent files to `path`.
+pub fn save_persisted_settings(path: &Path, config: EditorConfig, recent_files: &[PathBuf]) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let persisted = PersistedSettings::from(config);
+    let persisted = PersistedSettings::from_config_and_recent(config, recent_files.to_vec());
     let bytes = serde_json::to_vec_pretty(&persisted).map_err(std::io::Error::other)?;
     craft_atomic::atomic_write(path, &bytes)
+}
+
+/// Pushes `path` to the front of `recent` (deduplicated, bounded to [`MAX_RECENT_FILES`]).
+pub fn record_recent_file(recent: &mut Vec<PathBuf>, path: PathBuf) {
+    recent.retain(|p| p != &path);
+    recent.insert(0, path);
+    recent.truncate(MAX_RECENT_FILES);
 }
 
 /// Bridges TextCraft's [`RootEnv`] with ArtCraft's shared `ArtCraft/themes/selection.json`.

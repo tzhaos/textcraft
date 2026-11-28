@@ -1,27 +1,42 @@
 //! High-FPS virtual-scrolled text editor canvas (`EditorView`) built on `egui` and `craft-theme` tokens.
 //!
 //! Only visible rows are laid out into `egui::Galley` instances each frame, enabling smooth editing
-//! of very large files while supporting CJK IME composition, syntax highlighting, line-number gutters,
-//! search-match overlays and command-first mutations.
+//! of very large files while supporting multi-cursor carets, bracket matching, gutter bookmarks,
+//! indentation/brace code folding, CJK IME composition, syntax highlighting, search-match overlays
+//! and command-first mutations.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use egui::text::LayoutJob;
 use egui::{Align2, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
-use textcraft_buffer::{Position, Selection, TextBuffer};
+use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
 use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
 use textcraft_syntax::{HighlightRole, HighlightSpan, LineHighlighter};
 
 use crate::palette::EditorPalette;
 
+const BOOKMARK_ZONE_WIDTH: f32 = 14.0;
+const FOLD_ZONE_WIDTH: f32 = 14.0;
+
 /// Actions emitted by [`EditorView`] so all mutations execute through `textcraft_engine::Command`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorAction {
     /// Replace character range `start..end` with `text`.
     ReplaceRange { start: usize, end: usize, text: String },
-    /// Move or update the primary selection.
+    /// Replace every active selection/cursor with `text` in one atomic transaction.
+    EditSelections(String),
+    /// Delete backward or forward at every active cursor.
+    DeleteSelections { backward: bool },
+    /// Move or update the primary selection (collapses multi-cursor).
     SetSelection(Selection),
+    /// Replace the full multi-cursor selection set.
+    SetSelections(SelectionSet),
+    /// Toggle a bookmark on zero-based `line`.
+    ToggleBookmark(usize),
+    /// Toggle code folding on zero-based `line`.
+    ToggleFold(usize),
     /// Request undo on the active document.
     Undo,
     /// Request redo on the active document.
@@ -120,6 +135,10 @@ pub struct EditorFrame<'a> {
     pub syntax_name: &'a str,
     /// Whether the document blocks text mutations.
     pub read_only: bool,
+    /// Bookmarked zero-based line indices.
+    pub bookmarks: &'a BTreeSet<usize>,
+    /// Folded starting zero-based line indices.
+    pub folded_lines: &'a BTreeSet<usize>,
     /// Resolved ArtCraft semantic color palette.
     pub palette: &'a EditorPalette,
     /// Editor display configuration.
@@ -145,13 +164,42 @@ struct VisibleRow {
     line_char_len: usize,
     line_y: f32,
     line_height: f32,
+    foldable: bool,
 }
 
 struct CanvasGeometry {
     canvas_rect: Rect,
+    gutter_rect: Rect,
+    show_gutter: bool,
     text_origin_x: f32,
     row_height: f32,
     total_lines: usize,
+}
+
+/// One projected display row mapping visual row index to buffer line index.
+#[derive(Clone, Copy)]
+struct ProjectedLine {
+    line_idx: usize,
+    folded_hidden: Option<usize>,
+}
+
+fn build_projected_lines(buffer: &TextBuffer, folded: &BTreeSet<usize>) -> Vec<ProjectedLine> {
+    let total = buffer.len_lines().max(1);
+    let mut out = Vec::with_capacity(total);
+    let mut line = 0usize;
+    while line < total {
+        if folded.contains(&line)
+            && let Some(end) = fold_range_at(buffer, line)
+            && end > line
+        {
+            out.push(ProjectedLine { line_idx: line, folded_hidden: Some(end - line) });
+            line = end + 1;
+            continue;
+        }
+        out.push(ProjectedLine { line_idx: line, folded_hidden: None });
+        line += 1;
+    }
+    out
 }
 
 /// Renders the virtual-scrolled editor canvas and returns any user-initiated [`EditorAction`]s.
@@ -159,12 +207,16 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let mut actions = Vec::new();
     let font_id = FontId::monospace(frame.config.font_size);
     let row_height = (frame.config.font_size * 1.48).round().max(16.0);
-    let total_lines = frame.buffer.len_lines().max(1);
+    let total_buffer_lines = frame.buffer.len_lines().max(1);
+
+    let projected = if frame.folded_lines.is_empty() { None } else { Some(build_projected_lines(frame.buffer, frame.folded_lines)) };
+    let display_row_count = projected.as_ref().map_or(total_buffer_lines, Vec::len).max(1);
 
     let digit_width = ui.fonts_mut(|f| f.glyph_width(&font_id, '0')).max(7.0);
-    let gutter_digits = total_lines.to_string().len().max(3);
-    let gutter_width = if frame.config.show_gutter { (gutter_digits as f32 * digit_width + 22.0).round() } else { 0.0 };
-    let text_pad_x = 10.0;
+    let gutter_digits = total_buffer_lines.to_string().len().max(3);
+    let gutter_width =
+        if frame.config.show_gutter { (BOOKMARK_ZONE_WIDTH + (gutter_digits as f32 * digit_width) + 12.0 + FOLD_ZONE_WIDTH).round() } else { 0.0 };
+    let text_pad_x = 8.0;
 
     let available = ui.available_size();
     let scroll_id = ui.make_persistent_id(("textcraft_editor_scroll", frame.doc_id));
@@ -174,12 +226,13 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         ScrollArea::both().id_salt(scroll_id).auto_shrink([false, false])
     };
     if let Some(target_line) = state.pending_scroll_line.take() {
-        let target_y = (target_line.saturating_sub(3) as f32) * row_height;
+        let display_row = projected.as_ref().and_then(|rows| rows.iter().position(|p| p.line_idx >= target_line)).unwrap_or(target_line);
+        let target_y = (display_row.saturating_sub(3) as f32) * row_height;
         scroll = scroll.vertical_scroll_offset(target_y);
     }
 
     scroll.show_viewport(ui, |ui, viewport| {
-        let content_height = (total_lines as f32 * row_height).max(available.y);
+        let content_height = (display_row_count as f32 * row_height).max(available.y);
         let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
         let wrap_width = if frame.config.word_wrap { Some((viewport.width() - gutter_width - text_pad_x * 2.0).max(120.0)) } else { None };
         let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
@@ -190,11 +243,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             response.request_focus();
         }
 
-        let visible_first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(total_lines.saturating_sub(1));
-        let visible_last = (((viewport.max.y / row_height).ceil().max(0.0) as usize) + 1).min(total_lines.saturating_sub(1));
+        let visible_first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(display_row_count.saturating_sub(1));
+        let visible_last = (((viewport.max.y / row_height).ceil().max(0.0) as usize) + 1).min(display_row_count.saturating_sub(1));
         let visible_rows = (viewport.height() / row_height).floor().max(1.0) as usize;
 
-        state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, visible_last);
+        let max_buf_line = projected.as_ref().and_then(|p| p.get(visible_last)).map_or(visible_last, |p| p.line_idx);
+        state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
 
         let painter = ui.painter_at(canvas_rect.intersect(ui.clip_rect()));
         painter.rect_filled(canvas_rect, 0.0, frame.palette.editor_bg);
@@ -207,14 +261,21 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             painter.rect_filled(gutter_rect, 0.0, frame.palette.gutter_bg);
         }
 
+        let all_selections = frame.buffer.selections().as_slice();
         let primary_sel = frame.buffer.selections().primary();
-        let caret_pos = frame.buffer.char_to_position(primary_sel.head).unwrap_or_default();
+        let primary_pos = frame.buffer.char_to_position(primary_sel.head).unwrap_or_default();
+        let bracket_pair = find_matching_bracket(frame.buffer, primary_sel.head);
         let text_origin_x = canvas_rect.min.x + gutter_width + text_pad_x;
 
         let mut rows: Vec<VisibleRow> = Vec::with_capacity(visible_last - visible_first + 1);
         let mut cursor_y = canvas_rect.min.y + (visible_first as f32 * row_height);
-        for line_idx in visible_first..=visible_last {
-            let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (line_idx as f32 * row_height) };
+
+        for display_idx in visible_first..=visible_last {
+            let proj =
+                projected.as_ref().and_then(|p| p.get(display_idx).copied()).unwrap_or(ProjectedLine { line_idx: display_idx, folded_hidden: None });
+            let line_idx = proj.line_idx;
+            let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (display_idx as f32 * row_height) };
+
             let line_text = frame.buffer.line_without_eol(line_idx).unwrap_or_default();
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
             let line_char_len = line_text.chars().count();
@@ -224,15 +285,23 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let line_height = if frame.config.word_wrap { galley.size().y.max(row_height) } else { row_height };
             let line_rect =
                 Rect::from_min_max(Pos2::new(canvas_rect.min.x + gutter_width, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
-            if line_idx == caret_pos.line {
+
+            let has_caret_on_line = all_selections.iter().any(|s| frame.buffer.char_to_line(s.head).is_ok_and(|l| l == line_idx));
+            if has_caret_on_line {
                 painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
             }
 
             let metrics = LineMetrics { line_start_char, line_char_len, text_origin_x, line_y, row_height: line_height };
 
             paint_line_matches(&painter, frame, &metrics, &galley);
-            if !primary_sel.is_empty() {
-                paint_line_selection(&painter, primary_sel, &metrics, &galley, frame.palette.selection_bg);
+            for &sel in all_selections {
+                if !sel.is_empty() {
+                    paint_line_selection(&painter, sel, &metrics, &galley, frame.palette.selection_bg);
+                }
+            }
+            if let Some((b0, b1)) = bracket_pair {
+                paint_bracket_highlight(&painter, b0, &metrics, &galley, frame.palette);
+                paint_bracket_highlight(&painter, b1, &metrics, &galley, frame.palette);
             }
 
             let text_y = if frame.config.word_wrap {
@@ -242,24 +311,46 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             };
             painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
 
-            if line_idx == caret_pos.line && response.has_focus() {
-                let draw =
-                    CaretDraw { palette: frame.palette, font_id: &font_id, galley: &galley, col: caret_pos.col, ime_preedit: &state.ime_preedit };
-                paint_caret_and_ime(ui, &painter, &draw, &metrics);
+            if let Some(hidden) = proj.folded_hidden {
+                paint_fold_pill(&painter, text_origin_x + galley.size().x + 8.0, line_y, row_height, hidden, &font_id, frame.palette);
             }
 
+            if response.has_focus() {
+                for &sel in all_selections {
+                    if let Ok(pos) = frame.buffer.char_to_position(sel.head)
+                        && pos.line == line_idx
+                    {
+                        let preedit = if sel == primary_sel { state.ime_preedit.as_str() } else { "" };
+                        let draw = CaretDraw { palette: frame.palette, font_id: &font_id, galley: &galley, col: pos.col, ime_preedit: preedit };
+                        paint_caret_and_ime(ui, &painter, &draw, &metrics);
+                    }
+                }
+            }
+
+            let foldable = fold_range_at(frame.buffer, line_idx).is_some();
             if frame.config.show_gutter {
-                let num_color = if line_idx == caret_pos.line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
+                let row_mid_y = line_y + row_height * 0.5;
+                if frame.bookmarks.contains(&line_idx) {
+                    painter.circle_filled(Pos2::new(gutter_rect.min.x + BOOKMARK_ZONE_WIDTH * 0.5 + 1.0, row_mid_y), 3.8, frame.palette.caret);
+                }
+
+                let num_color = if line_idx == primary_pos.line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
                 painter.text(
-                    Pos2::new(gutter_rect.max.x - 10.0, line_y + row_height * 0.5),
+                    Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH - 4.0, row_mid_y),
                     Align2::RIGHT_CENTER,
                     (line_idx + 1).to_string(),
                     font_id.clone(),
                     num_color,
                 );
+
+                if foldable {
+                    let is_folded = proj.folded_hidden.is_some();
+                    let color = if is_folded { frame.palette.accent_text } else { frame.palette.gutter_text };
+                    paint_fold_chevron(&painter, Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH * 0.5, row_mid_y), is_folded, color);
+                }
             }
 
-            rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len, line_y, line_height });
+            rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len, line_y, line_height, foldable });
             cursor_y = line_y + line_height;
             if frame.config.word_wrap && cursor_y > canvas_rect.min.y + viewport.max.y + row_height {
                 break;
@@ -273,7 +364,14 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             );
         }
 
-        let geometry = CanvasGeometry { canvas_rect, text_origin_x, row_height, total_lines };
+        let geometry = CanvasGeometry {
+            canvas_rect,
+            gutter_rect,
+            show_gutter: frame.config.show_gutter,
+            text_origin_x,
+            row_height,
+            total_lines: total_buffer_lines,
+        };
         handle_pointer_input(ui, &response, &geometry, frame.buffer, primary_sel, &rows, &mut actions);
 
         if response.has_focus() {
@@ -282,6 +380,57 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     });
 
     actions
+}
+
+fn paint_fold_chevron(painter: &egui::Painter, center: Pos2, folded: bool, color: egui::Color32) {
+    let r = 3.2;
+    let stroke = Stroke::new(1.4, color);
+    if folded {
+        // Right-pointing chevron `>`
+        let top = Pos2::new(center.x - r * 0.45, center.y - r);
+        let tip = Pos2::new(center.x + r * 0.55, center.y);
+        let bot = Pos2::new(center.x - r * 0.45, center.y + r);
+        painter.line_segment([top, tip], stroke);
+        painter.line_segment([tip, bot], stroke);
+    } else {
+        // Down-pointing chevron `v`
+        let left = Pos2::new(center.x - r, center.y - r * 0.45);
+        let tip = Pos2::new(center.x, center.y + r * 0.55);
+        let right = Pos2::new(center.x + r, center.y - r * 0.45);
+        painter.line_segment([left, tip], stroke);
+        painter.line_segment([tip, right], stroke);
+    }
+}
+
+fn paint_bracket_highlight(painter: &egui::Painter, char_idx: usize, metrics: &LineMetrics, galley: &Galley, palette: &EditorPalette) {
+    let line_end_char = metrics.line_start_char.saturating_add(metrics.line_char_len);
+    if char_idx < metrics.line_start_char || char_idx >= line_end_char {
+        return;
+    }
+    let col = char_idx - metrics.line_start_char;
+    let x0 = metrics.text_origin_x + x_for_char_col(galley, col);
+    let x1 = metrics.text_origin_x + x_for_char_col(galley, col + 1).max(x_for_char_col(galley, col) + 7.0);
+    let rect = Rect::from_min_max(Pos2::new(x0 - 1.0, metrics.line_y + 1.0), Pos2::new(x1 + 1.0, metrics.line_y + metrics.row_height - 1.0));
+    painter.rect_filled(rect, 2.0, palette.accent_soft);
+    painter.rect_stroke(rect, 2.0, Stroke::new(1.0, palette.caret), egui::StrokeKind::Inside);
+}
+
+fn paint_fold_pill(
+    painter: &egui::Painter,
+    origin_x: f32,
+    line_y: f32,
+    row_height: f32,
+    hidden_lines: usize,
+    font_id: &FontId,
+    palette: &EditorPalette,
+) {
+    let label = format!("… +{hidden_lines} lines");
+    let badge_font = FontId::proportional((font_id.size * 0.82).max(10.0));
+    let approx_w = (label.chars().count() as f32 * badge_font.size * 0.56) + 12.0;
+    let rect = Rect::from_min_size(Pos2::new(origin_x, line_y + 2.0), Vec2::new(approx_w, (row_height - 4.0).max(12.0)));
+    painter.rect_filled(rect, 4.0, palette.accent_soft);
+    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette.border), egui::StrokeKind::Inside);
+    painter.text(rect.center(), Align2::CENTER_CENTER, label, badge_font, palette.accent_text);
 }
 
 struct CaretDraw<'a> {
@@ -433,6 +582,22 @@ fn handle_pointer_input(
     let Some(pointer) = response.interact_pointer_pos() else {
         return;
     };
+
+    // Gutter click: left zone toggles bookmark, right fold zone toggles code fold.
+    if geom.show_gutter
+        && response.clicked()
+        && pointer.x >= geom.gutter_rect.min.x
+        && pointer.x <= geom.gutter_rect.max.x
+        && let Some(row) = rows.iter().find(|r| pointer.y >= r.line_y && pointer.y < r.line_y + r.line_height)
+    {
+        if row.foldable && pointer.x >= geom.gutter_rect.max.x - FOLD_ZONE_WIDTH - 2.0 {
+            actions.push(EditorAction::ToggleFold(row.line_idx));
+        } else {
+            actions.push(EditorAction::ToggleBookmark(row.line_idx));
+        }
+        return;
+    }
+
     let local_x = (pointer.x - geom.text_origin_x).max(0.0);
     let (line_idx, char_offset) = if let Some(row) = rows.iter().find(|r| pointer.y >= r.line_y && pointer.y < r.line_y + r.line_height) {
         let local_y = (pointer.y - row.line_y).max(0.0);
@@ -453,9 +618,15 @@ fn handle_pointer_input(
         let (ws, we) = word_bounds_at(buffer, char_offset);
         actions.push(EditorAction::SetSelection(Selection::new(ws, we)));
     } else if response.clicked() {
-        let shift = ui.input(|i| i.modifiers.shift);
-        let next = if shift { Selection::new(primary_sel.anchor, char_offset) } else { Selection::caret(char_offset) };
-        actions.push(EditorAction::SetSelection(next));
+        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+        if alt {
+            let mut next = buffer.selections().clone();
+            next.add(Selection::caret(char_offset));
+            actions.push(EditorAction::SetSelections(next));
+        } else {
+            let next = if shift { Selection::new(primary_sel.anchor, char_offset) } else { Selection::caret(char_offset) };
+            actions.push(EditorAction::SetSelection(next));
+        }
     } else if response.dragged() {
         actions.push(EditorAction::SetSelection(Selection::new(primary_sel.anchor, char_offset)));
     }
@@ -488,9 +659,14 @@ fn dispatch_single_event(
     state: &mut EditorViewState,
     actions: &mut Vec<EditorAction>,
 ) -> bool {
+    let multi = frame.buffer.selections().is_multi();
     match event {
         Event::Text(text) if !frame.read_only && !text.is_empty() => {
-            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text });
+            if multi {
+                actions.push(EditorAction::EditSelections(text));
+            } else {
+                actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text });
+            }
             true
         }
         Event::Ime(ImeEvent::Preedit { text: preedit, .. }) => {
@@ -502,7 +678,11 @@ fn dispatch_single_event(
             if committed.is_empty() {
                 return false;
             }
-            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: committed });
+            if multi {
+                actions.push(EditorAction::EditSelections(committed));
+            } else {
+                actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: committed });
+            }
             true
         }
         Event::Copy => {
@@ -518,7 +698,11 @@ fn dispatch_single_event(
             false
         }
         Event::Paste(pasted) if !frame.read_only && !pasted.is_empty() => {
-            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pasted });
+            if multi {
+                actions.push(EditorAction::EditSelections(pasted));
+            } else {
+                actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pasted });
+            }
             true
         }
         Event::Key { key, pressed: true, modifiers, .. } => handle_key_press(key, modifiers, frame, sel, visible_rows, state, actions),
@@ -544,11 +728,39 @@ fn handle_key_press(
     actions: &mut Vec<EditorAction>,
 ) -> bool {
     let cmd = modifiers.command || modifiers.ctrl;
-    if let Some(action) = editing_key_action(key, cmd, modifiers.shift, frame, *sel) {
+    let multi = frame.buffer.selections().is_multi();
+
+    if key == Key::Escape && multi {
+        actions.push(EditorAction::SetSelection(*sel));
+        return true;
+    }
+
+    // Reserve Alt+Up / Alt+Down and Ctrl+Alt+Up / Down for global line/multi-cursor shortcuts.
+    if modifiers.alt && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+        return false;
+    }
+
+    if let Some(action) = editing_key_action(key, cmd, modifiers.shift, frame, *sel, multi) {
         actions.push(action);
         return true;
     }
+
     if matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown) {
+        if multi {
+            let moved: Vec<Selection> = frame
+                .buffer
+                .selections()
+                .as_slice()
+                .iter()
+                .map(|s| {
+                    let head = compute_navigation_head(key, cmd, frame.buffer, s.head, visible_rows);
+                    if modifiers.shift { Selection::new(s.anchor, head) } else { Selection::caret(head) }
+                })
+                .collect();
+            let last_idx = moved.len().saturating_sub(1);
+            actions.push(EditorAction::SetSelections(SelectionSet::from_selections(moved, last_idx)));
+            return true;
+        }
         let next_head = compute_navigation_head(key, cmd, frame.buffer, sel.head, visible_rows);
         let next_sel = if modifiers.shift { Selection::new(sel.anchor, next_head) } else { Selection::caret(next_head) };
         *sel = next_sel;
@@ -561,13 +773,16 @@ fn handle_key_press(
     false
 }
 
-fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>, sel: Selection) -> Option<EditorAction> {
+fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>, sel: Selection, multi: bool) -> Option<EditorAction> {
     match key {
         Key::A if cmd => Some(EditorAction::SetSelection(Selection::new(0, frame.buffer.len_chars()))),
         Key::Z if cmd && shift => Some(EditorAction::Redo),
         Key::Z if cmd => Some(EditorAction::Undo),
         Key::Y if cmd => Some(EditorAction::Redo),
         Key::Enter if !frame.read_only => {
+            if multi {
+                return Some(EditorAction::EditSelections(frame.buffer.line_ending().as_str().to_owned()));
+            }
             let pos = frame.buffer.char_to_position(sel.start()).unwrap_or_default();
             let current_line = frame.buffer.line_without_eol(pos.line).unwrap_or_default();
             let indent: String = current_line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
@@ -576,10 +791,26 @@ fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>,
         }
         Key::Tab if !frame.read_only => {
             let text = if frame.config.expand_tabs { " ".repeat(frame.config.tab_width) } else { "\t".to_owned() };
-            Some(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text })
+            if multi {
+                Some(EditorAction::EditSelections(text))
+            } else {
+                Some(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text })
+            }
         }
-        Key::Backspace if !frame.read_only => delete_action(sel, true, frame.buffer.len_chars()),
-        Key::Delete if !frame.read_only => delete_action(sel, false, frame.buffer.len_chars()),
+        Key::Backspace if !frame.read_only => {
+            if multi {
+                Some(EditorAction::DeleteSelections { backward: true })
+            } else {
+                delete_action(sel, true, frame.buffer.len_chars())
+            }
+        }
+        Key::Delete if !frame.read_only => {
+            if multi {
+                Some(EditorAction::DeleteSelections { backward: false })
+            } else {
+                delete_action(sel, false, frame.buffer.len_chars())
+            }
+        }
         _ => None,
     }
 }

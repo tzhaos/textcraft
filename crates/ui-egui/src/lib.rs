@@ -49,7 +49,9 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_bar,
     show_goto_line_bar,
 };
-use crate::storage::{SuiteThemeBridge, default_session_path, default_settings_path, load_editor_config, save_editor_config};
+use crate::storage::{
+    SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file, save_persisted_settings,
+};
 use crate::watcher::FileWatcher;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
@@ -113,12 +115,17 @@ enum DialogReply {
 enum MenuAction {
     Command(Command),
     OpenDialog,
+    OpenRecent(PathBuf),
+    ClearRecent,
     SaveSmart,
     SaveAsDialog,
     CloseActiveTab,
     OpenFind { replace: bool },
     OpenFindInFiles,
     OpenGoToLine,
+    ToggleBookmarkAtCaret,
+    JumpBookmark { forward: bool },
+    ToggleFoldAtCaret,
     ToggleGutter,
     ToggleWhitespace,
     ToggleExpandTabs,
@@ -163,6 +170,7 @@ pub struct TextCraftApp {
     last_theme_sync: Instant,
     session_dirty: bool,
     settings_dirty: bool,
+    recent_files: Vec<PathBuf>,
     diagnostics: DiagnosticLog,
 }
 
@@ -176,7 +184,8 @@ impl TextCraftApp {
 
         let settings_path = if options.no_session { None } else { default_settings_path() };
         let session_path = if options.no_session { None } else { default_session_path() };
-        let editor_config = settings_path.as_deref().map_or_else(EditorConfig::default, load_editor_config);
+        let (editor_config, mut recent_files) =
+            settings_path.as_deref().map_or_else(|| (EditorConfig::default(), Vec::new()), load_persisted_settings);
 
         let mut engine = session_path.as_deref().and_then(|p| Engine::load_session(p).ok()).unwrap_or_else(Engine::new);
         let restored_tabs = engine.documents().len();
@@ -195,6 +204,7 @@ impl TextCraftApp {
             match engine.execute(Command::OpenFile { path: path.clone() }) {
                 Ok(outcome) => {
                     watcher.watch_file(&path);
+                    record_recent_file(&mut recent_files, path);
                     status_note = outcome.summary;
                     opened_cli_files = true;
                 }
@@ -230,7 +240,8 @@ impl TextCraftApp {
             last_session_save: now,
             last_theme_sync: now,
             session_dirty: false,
-            settings_dirty: false,
+            settings_dirty: opened_cli_files,
+            recent_files,
             diagnostics: DiagnosticLog::default(),
         }
     }
@@ -324,6 +335,8 @@ impl TextCraftApp {
 
     fn run_command(&mut self, command: Command) {
         let is_save = matches!(command, Command::Save { .. } | Command::SaveAll);
+        let is_open_or_save = is_save || matches!(command, Command::OpenFile { .. });
+        let is_jump_bookmark = matches!(command, Command::JumpBookmark { .. });
         if let Command::Save { path_override: Some(ref p) } = command {
             self.watcher.note_self_save(p);
         } else if is_save && let Some(path) = self.engine.active_document().and_then(|d| d.path.as_ref()) {
@@ -336,8 +349,18 @@ impl TextCraftApp {
                 self.diagnostics.record(LogCategory::Command, "engine.ok", format!("{cmd_desc} -> {}", outcome.summary));
                 self.status_note = outcome.summary;
                 self.session_dirty = true;
+                if is_jump_bookmark
+                    && let Some(doc) = self.engine.active_document()
+                    && let Ok(pos) = doc.buffer.char_to_position(doc.buffer.selections().primary().head)
+                {
+                    self.editor_state.pending_scroll_line = Some(pos.line);
+                }
                 if let Some(path) = self.engine.active_document().and_then(|d| d.path.clone()) {
                     self.watcher.watch_file(&path);
+                    if is_open_or_save {
+                        record_recent_file(&mut self.recent_files, path.clone());
+                        self.settings_dirty = true;
+                    }
                     if is_save {
                         let canon = std::fs::canonicalize(&path).unwrap_or(path);
                         let _ = self.externally_changed.remove(&canon);
@@ -363,9 +386,13 @@ impl TextCraftApp {
         if self.settings_dirty
             && let Some(path) = &self.settings_path
         {
-            let _ = save_editor_config(path, self.editor_config);
+            let _ = save_persisted_settings(path, self.editor_config, &self.recent_files);
             self.settings_dirty = false;
         }
+    }
+
+    fn active_caret_line(&self) -> usize {
+        self.engine.active_document().and_then(|d| d.buffer.char_to_line(d.buffer.selections().primary().head).ok()).unwrap_or(0)
     }
 
     fn poll_external_changes(&mut self) {
@@ -534,23 +561,49 @@ impl TextCraftApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        let (cmd, shift, keys) = ctx.input(|i| {
-            let cmd = i.modifiers.command || i.modifiers.ctrl;
-            let shift = i.modifiers.shift;
-            let pressed: Vec<Key> = i
-                .events
+        let pressed: Vec<(Key, egui::Modifiers)> = ctx.input(|i| {
+            i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
                     _ => None,
                 })
-                .collect();
-            (cmd, shift, pressed)
+                .collect()
         });
-        if !cmd {
-            return;
-        }
-        for key in keys {
+        for (key, m) in pressed {
+            let cmd = m.command || m.ctrl;
+            let shift = m.shift;
+            let alt = m.alt;
+
+            if key == Key::F2 {
+                if cmd {
+                    let line = self.active_caret_line();
+                    self.run_command(Command::ToggleBookmark { line });
+                } else {
+                    self.run_command(Command::JumpBookmark { forward: !shift });
+                }
+                continue;
+            }
+            if alt && cmd {
+                match key {
+                    Key::ArrowUp => self.run_command(Command::AddCursorVertical { up: true }),
+                    Key::ArrowDown => self.run_command(Command::AddCursorVertical { up: false }),
+                    _ => {}
+                }
+                continue;
+            }
+            if alt && !cmd {
+                match key {
+                    Key::ArrowUp => self.run_command(Command::MoveLines { up: true }),
+                    Key::ArrowDown => self.run_command(Command::MoveLines { up: false }),
+                    Key::J => self.run_command(Command::SelectNextOccurrence),
+                    _ => {}
+                }
+                continue;
+            }
+            if !cmd {
+                continue;
+            }
             match key {
                 Key::N => self.run_command(Command::NewTab),
                 Key::O => self.spawn_open_dialog(ctx),
@@ -566,6 +619,15 @@ impl TextCraftApp {
                     if let Some(idx) = self.engine.active_index() {
                         self.run_command(Command::CloseTab { index: idx });
                     }
+                }
+                Key::D => self.run_command(Command::DuplicateLines),
+                Key::K if shift => self.run_command(Command::DeleteLines),
+                Key::L if shift => self.run_command(Command::SelectAllOccurrences),
+                Key::Slash => self.run_command(Command::ToggleLineComment),
+                Key::U => self.run_command(Command::TransformCase { uppercase: shift }),
+                Key::OpenBracket if shift => {
+                    let line = self.active_caret_line();
+                    self.run_command(Command::ToggleFold { line });
                 }
                 Key::F if shift => self.find_in_files.open = true,
                 Key::F => {
@@ -619,6 +681,12 @@ impl TextCraftApp {
         match action {
             MenuAction::Command(cmd) => self.run_command(cmd),
             MenuAction::OpenDialog => self.spawn_open_dialog(ctx),
+            MenuAction::OpenRecent(path) => self.run_command(Command::OpenFile { path }),
+            MenuAction::ClearRecent => {
+                self.recent_files.clear();
+                self.settings_dirty = true;
+                self.status_note = String::from("Cleared recent files");
+            }
             MenuAction::SaveSmart => {
                 if self.engine.active_document().is_some_and(|d| d.path.is_some()) {
                     self.run_command(Command::Save { path_override: None });
@@ -642,6 +710,15 @@ impl TextCraftApp {
             MenuAction::OpenGoToLine => {
                 self.goto_line.open = true;
                 self.goto_line.focus_input = true;
+            }
+            MenuAction::ToggleBookmarkAtCaret => {
+                let line = self.active_caret_line();
+                self.run_command(Command::ToggleBookmark { line });
+            }
+            MenuAction::JumpBookmark { forward } => self.run_command(Command::JumpBookmark { forward }),
+            MenuAction::ToggleFoldAtCaret => {
+                let line = self.active_caret_line();
+                self.run_command(Command::ToggleFold { line });
             }
             MenuAction::ToggleGutter => {
                 self.editor_config.show_gutter = !self.editor_config.show_gutter;
@@ -696,6 +773,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let high_contrast = app.env.contrast == ContrastChoice::High;
     let active_theme_id = app.env.theme_id().clone();
     let managed_by = app.managed_by.clone();
+    let recent_files = app.recent_files.clone();
     let is_dark = EditorPalette::resolve_from_env(&app.env, &ctx).is_dark;
 
     let out = TitleBar::new().show_fitted(
@@ -707,6 +785,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             let p_view = Rc::clone(&pending);
             let p_theme = Rc::clone(&pending);
             let theme_id_snap = active_theme_id.clone();
+            let recent_snap = recent_files.clone();
 
             let titles = vec![
                 MenuTitle::new("&File", move |ui| {
@@ -716,6 +795,20 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                     if MenuItem::new("&Open…").shortcut("Ctrl+O").show(ui).ran {
                         *p_file.borrow_mut() = Some(MenuAction::OpenDialog);
                     }
+                    let has_recent = !recent_snap.is_empty();
+                    let _ = Menu::submenu_row_enabled(ui, "Recent Files", has_recent, |ui, _| {
+                        for path in &recent_snap {
+                            let label = path.display().to_string();
+                            if MenuItem::new(label).show(ui).ran {
+                                *p_file.borrow_mut() = Some(MenuAction::OpenRecent(path.clone()));
+                            }
+                        }
+                        let _ = Divider::horizontal().show(ui);
+                        if MenuItem::new("Clear Recent Files").show(ui).ran {
+                            *p_file.borrow_mut() = Some(MenuAction::ClearRecent);
+                        }
+                    });
+                    let _ = Divider::horizontal().show(ui);
                     if MenuItem::new("&Save").shortcut("Ctrl+S").show(ui).ran {
                         *p_file.borrow_mut() = Some(MenuAction::SaveSmart);
                     }
@@ -738,6 +831,60 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                         *p_edit.borrow_mut() = Some(MenuAction::Command(Command::Redo));
                     }
                     let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("&Duplicate Line / Selection").shortcut("Ctrl+D").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::DuplicateLines));
+                    }
+                    if MenuItem::new("Move Line &Up").shortcut("Alt+Up").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::MoveLines { up: true }));
+                    }
+                    if MenuItem::new("Move Line Do&wn").shortcut("Alt+Down").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::MoveLines { up: false }));
+                    }
+                    if MenuItem::new("Delete &Line").shortcut("Ctrl+Shift+K").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::DeleteLines));
+                    }
+                    if MenuItem::new("Toggle Line &Comment").shortcut("Ctrl+/").show(ui).ran {
+                        *p_edit.borrow_mut() = Some(MenuAction::Command(Command::ToggleLineComment));
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    let _ = Menu::submenu_row(ui, "Line Operations", |ui, _| {
+                        if MenuItem::new("Sort Lines Ascending").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SortLines { descending: false }));
+                        }
+                        if MenuItem::new("Sort Lines Descending").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SortLines { descending: true }));
+                        }
+                        let _ = Divider::horizontal().show(ui);
+                        if MenuItem::new("Trim Trailing Whitespace").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::TrimTrailingWhitespace));
+                        }
+                        if MenuItem::new("Remove Empty Lines").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::RemoveEmptyLines));
+                        }
+                    });
+                    let _ = Menu::submenu_row(ui, "Convert Case", |ui, _| {
+                        if MenuItem::new("UPPERCASE").shortcut("Ctrl+Shift+U").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::TransformCase { uppercase: true }));
+                        }
+                        if MenuItem::new("lowercase").shortcut("Ctrl+U").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::TransformCase { uppercase: false }));
+                        }
+                    });
+                    let _ = Menu::submenu_row(ui, "Multi-Cursor", |ui, _| {
+                        if MenuItem::new("Add Cursor Above").shortcut("Ctrl+Alt+Up").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::AddCursorVertical { up: true }));
+                        }
+                        if MenuItem::new("Add Cursor Below").shortcut("Ctrl+Alt+Down").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::AddCursorVertical { up: false }));
+                        }
+                        if MenuItem::new("Select Next Occurrence").shortcut("Alt+J").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SelectNextOccurrence));
+                        }
+                        if MenuItem::new("Select All Occurrences").shortcut("Ctrl+Shift+L").show(ui).ran {
+                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SelectAllOccurrences));
+                        }
+                    });
+                    let _ = Divider::horizontal().show(ui);
                     if MenuItem::new("&Read-Only Mode").check(read_only).show(ui).ran {
                         *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SetReadOnly { read_only: !read_only }));
                     }
@@ -756,6 +903,19 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                     if MenuItem::new("&Go to Line…").shortcut("Ctrl+G").show(ui).ran {
                         *p_search.borrow_mut() = Some(MenuAction::OpenGoToLine);
                     }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("Toggle &Bookmark").shortcut("Ctrl+F2").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::ToggleBookmarkAtCaret);
+                    }
+                    if MenuItem::new("&Next Bookmark").shortcut("F2").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::JumpBookmark { forward: true });
+                    }
+                    if MenuItem::new("&Previous Bookmark").shortcut("Shift+F2").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::JumpBookmark { forward: false });
+                    }
+                    if MenuItem::new("Clear All Bookmarks").show(ui).ran {
+                        *p_search.borrow_mut() = Some(MenuAction::Command(Command::ClearBookmarks));
+                    }
                 }),
                 MenuTitle::new("&View", move |ui| {
                     if MenuItem::new("&Word Wrap").check(cfg.word_wrap).show(ui).ran {
@@ -769,6 +929,16 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                     }
                     if MenuItem::new("Insert &Spaces for Tab").check(cfg.expand_tabs).show(ui).ran {
                         *p_view.borrow_mut() = Some(MenuAction::ToggleExpandTabs);
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("Toggle &Fold at Caret").shortcut("Ctrl+Shift+[").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ToggleFoldAtCaret);
+                    }
+                    if MenuItem::new("Fold All").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::Command(Command::FoldAll));
+                    }
+                    if MenuItem::new("Unfold All").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::Command(Command::UnfoldAll));
                     }
                     let _ = Divider::horizontal().show(ui);
                     if MenuItem::new("Zoom &In").shortcut("Ctrl++").show(ui).ran {
@@ -901,6 +1071,8 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         return;
     };
     let sel = doc.buffer.selections().primary();
+    let cursor_count = doc.buffer.selections().len();
+    let bookmark_count = doc.bookmarks.len();
     let pos = doc.buffer.char_to_position(sel.head).unwrap_or_default();
     let lines = doc.buffer.len_lines();
     let chars = doc.buffer.len_chars();
@@ -917,12 +1089,18 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let mut toggle_wrap = false;
 
     let _ = Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
-        let caret_label = if sel.is_empty() {
+        let caret_label = if cursor_count > 1 {
+            format!("{cursor_count} cursors · Ln {}, Col {}", pos.line + 1, pos.col + 1)
+        } else if sel.is_empty() {
             format!("Ln {}, Col {}", pos.line + 1, pos.col + 1)
         } else {
             format!("Ln {}, Col {} ({} sel)", pos.line + 1, pos.col + 1, sel.len())
         };
         let _ = Text::new(caret_label).show(ui);
+        if bookmark_count > 0 {
+            let _ = Divider::vertical().show(ui);
+            let _ = Text::new(format!("{bookmark_count} bm")).shade(Shade::Muted).show(ui);
+        }
         let _ = Divider::vertical().show(ui);
         let _ = Text::new(format!("{lines} lines · {chars} chars")).shade(Shade::Muted).show(ui);
         let _ = Divider::vertical().show(ui);
@@ -1043,6 +1221,8 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             buffer: &doc.buffer,
             syntax_name: &doc.syntax_name,
             read_only: doc.read_only,
+            bookmarks: &doc.bookmarks,
+            folded_lines: &doc.folded_lines,
             palette: &palette,
             config: app.editor_config,
             search_matches: &app.find_replace.matches,
@@ -1061,9 +1241,14 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 fn apply_editor_action(app: &mut TextCraftApp, action: EditorAction) {
     match action {
         EditorAction::ReplaceRange { start, end, text } => app.run_command(Command::ReplaceRange { start, end, text }),
+        EditorAction::EditSelections(text) => app.run_command(Command::EditSelections { text }),
+        EditorAction::DeleteSelections { backward } => app.run_command(Command::DeleteSelections { backward }),
         EditorAction::SetSelection(selection) => {
             let _ = app.engine.execute(Command::SetSelection { selection });
         }
+        EditorAction::SetSelections(selections) => app.run_command(Command::SetSelections { selections }),
+        EditorAction::ToggleBookmark(line) => app.run_command(Command::ToggleBookmark { line }),
+        EditorAction::ToggleFold(line) => app.run_command(Command::ToggleFold { line }),
         EditorAction::Undo => app.run_command(Command::Undo),
         EditorAction::Redo => app.run_command(Command::Redo),
     }

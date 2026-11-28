@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod editing;
 pub mod history;
 pub mod selection;
 
@@ -10,6 +11,7 @@ use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use crate::editing::{MultiEdit, find_matching_bracket, fold_range_at};
 use crate::history::{EditOp, History};
 pub use crate::selection::{Position, Selection, SelectionSet};
 

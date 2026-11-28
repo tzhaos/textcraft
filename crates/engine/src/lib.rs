@@ -5,10 +5,11 @@
 
 pub mod session;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use textcraft_buffer::{BufferError, LineEnding, Selection, TextBuffer};
+use textcraft_buffer::{BufferError, LineEnding, Position, Selection, SelectionSet, TextBuffer, fold_range_at};
 use textcraft_encoding::{EncodingIoError, TextEncoding, read_file_auto, read_file_with, write_file_atomic};
 use textcraft_search::{SearchError, SearchOptions, replace_all};
 use textcraft_syntax::syntax_for_extension;
@@ -37,6 +38,10 @@ pub struct Document {
     pub syntax_name: String,
     /// Whether edits are blocked on this document.
     pub read_only: bool,
+    /// Zero-based line indices marked with user bookmarks (`Ctrl+F2` / gutter click).
+    pub bookmarks: BTreeSet<usize>,
+    /// Zero-based starting line indices of currently folded code blocks.
+    pub folded_lines: BTreeSet<usize>,
     /// `true` if encoding metadata changed since the last save.
     encoding_dirty: bool,
 }
@@ -46,6 +51,12 @@ impl Document {
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         self.buffer.is_dirty() || self.encoding_dirty
+    }
+
+    fn clamp_line_markers(&mut self) {
+        let max_lines = self.buffer.len_lines();
+        self.bookmarks.retain(|&l| l < max_lines);
+        self.folded_lines.retain(|&l| l < max_lines && fold_range_at(&self.buffer, l).is_some());
     }
 }
 
@@ -90,6 +101,46 @@ pub enum Command {
     SetReadOnly { read_only: bool },
     /// Updates the primary selection/caret in the active document.
     SetSelection { selection: Selection },
+    /// Replaces the full multi-cursor selection set in the active document.
+    SetSelections { selections: SelectionSet },
+    /// Replaces all active selections/cursors with `text` in one atomic undo transaction.
+    EditSelections { text: String },
+    /// Deletes backward (Backspace) or forward (Delete) at every active cursor.
+    DeleteSelections { backward: bool },
+    /// Adds a vertical cursor one line above (`up = true`) or below (`up = false`).
+    AddCursorVertical { up: bool },
+    /// Selects the next occurrence of the primary selection (or word under caret).
+    SelectNextOccurrence,
+    /// Selects every occurrence of the primary selection (or word under caret).
+    SelectAllOccurrences,
+    /// Duplicates active selections or lines (`Ctrl+D`).
+    DuplicateLines,
+    /// Moves selected lines up (`Alt+Up`) or down (`Alt+Down`).
+    MoveLines { up: bool },
+    /// Deletes all lines touched by active selections (`Ctrl+Shift+K`).
+    DeleteLines,
+    /// Sorts selected lines (or whole document) lexicographically.
+    SortLines { descending: bool },
+    /// Trims trailing spaces and tabs across all lines.
+    TrimTrailingWhitespace,
+    /// Removes empty and whitespace-only lines.
+    RemoveEmptyLines,
+    /// Converts active selections (or word under caret) to uppercase or lowercase.
+    TransformCase { uppercase: bool },
+    /// Toggles line comments on all lines covered by active selections (`Ctrl+/`).
+    ToggleLineComment,
+    /// Toggles a bookmark on zero-based `line`.
+    ToggleBookmark { line: usize },
+    /// Jumps the primary caret to the next (`forward = true`) or previous bookmark.
+    JumpBookmark { forward: bool },
+    /// Removes all bookmarks from the active document.
+    ClearBookmarks,
+    /// Toggles code folding at zero-based `line`.
+    ToggleFold { line: usize },
+    /// Folds all top-level foldable blocks in the active document.
+    FoldAll,
+    /// Unfolds all folded blocks in the active document.
+    UnfoldAll,
     /// Reorders `doc_id` before `before` (or to the end when `None`).
     ReorderTab { doc_id: DocumentId, before: Option<DocumentId> },
 }
@@ -237,6 +288,8 @@ impl Engine {
                 encoding: tab.encoding,
                 syntax_name: tab.syntax_name,
                 read_only: tab.read_only,
+                bookmarks: BTreeSet::new(),
+                folded_lines: BTreeSet::new(),
                 encoding_dirty: dirty,
             });
         }
@@ -286,6 +339,26 @@ impl Engine {
             Command::SetLanguage { language } => self.cmd_set_language(language),
             Command::SetReadOnly { read_only } => self.cmd_set_read_only(read_only),
             Command::SetSelection { selection } => self.cmd_set_selection(selection),
+            Command::SetSelections { selections } => self.cmd_set_selections(selections),
+            Command::EditSelections { text } => self.cmd_edit(|doc| doc.buffer.edit_all_selections(&text), "Edited selections"),
+            Command::DeleteSelections { backward } => self.cmd_edit(|doc| doc.buffer.delete_all_selections(backward), "Deleted at cursors"),
+            Command::AddCursorVertical { up } => self.cmd_add_cursor_vertical(up),
+            Command::SelectNextOccurrence => self.cmd_select_next_occurrence(),
+            Command::SelectAllOccurrences => self.cmd_select_all_occurrences(),
+            Command::DuplicateLines => self.cmd_edit(|doc| doc.buffer.duplicate_lines_or_selections(), "Duplicated selection/line"),
+            Command::MoveLines { up } => self.cmd_move_lines(up),
+            Command::DeleteLines => self.cmd_edit(|doc| doc.buffer.delete_selected_lines(), "Deleted line(s)"),
+            Command::SortLines { descending } => self.cmd_sort_lines(descending),
+            Command::TrimTrailingWhitespace => self.cmd_trim_trailing_whitespace(),
+            Command::RemoveEmptyLines => self.cmd_remove_empty_lines(),
+            Command::TransformCase { uppercase } => self.cmd_transform_case(uppercase),
+            Command::ToggleLineComment => self.cmd_toggle_line_comment(),
+            Command::ToggleBookmark { line } => self.cmd_toggle_bookmark(line),
+            Command::JumpBookmark { forward } => self.cmd_jump_bookmark(forward),
+            Command::ClearBookmarks => self.cmd_clear_bookmarks(),
+            Command::ToggleFold { line } => self.cmd_toggle_fold(line),
+            Command::FoldAll => self.cmd_fold_all(),
+            Command::UnfoldAll => self.cmd_unfold_all(),
             Command::ReorderTab { doc_id, before } => self.cmd_reorder_tab(doc_id, before),
         }
     }
@@ -332,6 +405,8 @@ impl Engine {
             encoding: decoded.encoding,
             syntax_name,
             read_only: decoded.is_binary,
+            bookmarks: BTreeSet::new(),
+            folded_lines: BTreeSet::new(),
             encoding_dirty: false,
         };
         self.documents.push(doc);
@@ -361,6 +436,7 @@ impl Engine {
             return Err(EngineError::ReadOnly);
         }
         op(doc)?;
+        doc.clamp_line_markers();
         let id = doc.id;
         Ok(outcome(Some(id), label))
     }
@@ -486,6 +562,183 @@ impl Engine {
         Ok(outcome(Some(id), "Updated selection"))
     }
 
+    fn cmd_set_selections(&mut self, selections: SelectionSet) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        doc.buffer.set_selections(selections);
+        let count = doc.buffer.selections().len();
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("{count} active cursor(s)")))
+    }
+
+    fn cmd_add_cursor_vertical(&mut self, up: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        doc.buffer.add_cursor_vertical(up);
+        let count = doc.buffer.selections().len();
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("{count} active cursor(s)")))
+    }
+
+    fn cmd_select_next_occurrence(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        let added = doc.buffer.select_next_occurrence();
+        let count = doc.buffer.selections().len();
+        let id = doc.id;
+        let msg = if added { format!("{count} selection(s)") } else { "No further occurrence".to_owned() };
+        Ok(outcome(Some(id), &msg))
+    }
+
+    fn cmd_select_all_occurrences(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        let count = doc.buffer.select_all_occurrences();
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("Selected {count} occurrence(s)")))
+    }
+
+    fn cmd_move_lines(&mut self, up: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let moved = doc.buffer.move_selected_lines(up);
+        doc.clamp_line_markers();
+        let id = doc.id;
+        Ok(outcome(Some(id), if moved { if up { "Moved line(s) up" } else { "Moved line(s) down" } } else { "Line already at edge" }))
+    }
+
+    fn cmd_sort_lines(&mut self, descending: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let changed = doc.buffer.sort_lines(descending);
+        doc.clamp_line_markers();
+        let id = doc.id;
+        Ok(outcome(Some(id), if changed { "Sorted lines" } else { "Lines already sorted" }))
+    }
+
+    fn cmd_trim_trailing_whitespace(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let n = doc.buffer.trim_trailing_whitespace();
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("Trimmed trailing whitespace on {n} line(s)")))
+    }
+
+    fn cmd_remove_empty_lines(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let n = doc.buffer.remove_empty_lines();
+        doc.clamp_line_markers();
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("Removed {n} empty line(s)")))
+    }
+
+    fn cmd_transform_case(&mut self, uppercase: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let changed = doc.buffer.transform_case(uppercase)?;
+        let id = doc.id;
+        Ok(outcome(Some(id), if changed { if uppercase { "Converted to UPPERCASE" } else { "Converted to lowercase" } } else { "No case change" }))
+    }
+
+    fn cmd_toggle_line_comment(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let prefix = comment_prefix_for_language(&doc.syntax_name);
+        doc.buffer.toggle_line_comment(prefix)?;
+        let id = doc.id;
+        Ok(outcome(Some(id), "Toggled line comment"))
+    }
+
+    fn cmd_toggle_bookmark(&mut self, line: usize) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        let clamped = line.min(doc.buffer.len_lines().saturating_sub(1));
+        let added = if doc.bookmarks.contains(&clamped) {
+            let _ = doc.bookmarks.remove(&clamped);
+            false
+        } else {
+            let _ = doc.bookmarks.insert(clamped);
+            true
+        };
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("{} bookmark on line {}", if added { "Added" } else { "Removed" }, clamped + 1)))
+    }
+
+    fn cmd_jump_bookmark(&mut self, forward: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.bookmarks.is_empty() {
+            let id = doc.id;
+            return Ok(outcome(Some(id), "No bookmarks in document"));
+        }
+        let current_line = doc.buffer.char_to_line(doc.buffer.selections().primary().head).unwrap_or(0);
+        let target = if forward {
+            doc.bookmarks.range((current_line + 1)..).next().or_else(|| doc.bookmarks.iter().next()).copied()
+        } else {
+            doc.bookmarks.range(..current_line).next_back().or_else(|| doc.bookmarks.iter().next_back()).copied()
+        };
+        if let Some(line) = target
+            && let Ok(offset) = doc.buffer.position_to_char(Position::new(line, 0))
+        {
+            doc.buffer.set_primary_selection(Selection::caret(offset));
+            let id = doc.id;
+            return Ok(outcome(Some(id), &format!("Jumped to bookmark on line {}", line + 1)));
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), "No bookmarks in document"))
+    }
+
+    fn cmd_clear_bookmarks(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        doc.bookmarks.clear();
+        let id = doc.id;
+        Ok(outcome(Some(id), "Cleared bookmarks"))
+    }
+
+    fn cmd_toggle_fold(&mut self, line: usize) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        let id = doc.id;
+        if doc.folded_lines.remove(&line) {
+            return Ok(outcome(Some(id), &format!("Unfolded block at line {}", line + 1)));
+        }
+        if let Some(end) = fold_range_at(&doc.buffer, line) {
+            let _ = doc.folded_lines.insert(line);
+            return Ok(outcome(Some(id), &format!("Folded lines {}..={}", line + 1, end + 1)));
+        }
+        Ok(outcome(Some(id), "Line is not foldable"))
+    }
+
+    fn cmd_fold_all(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        let total = doc.buffer.len_lines().min(20_000);
+        let mut line = 0usize;
+        while line < total {
+            if let Some(end) = fold_range_at(&doc.buffer, line) {
+                let _ = doc.folded_lines.insert(line);
+                line = end + 1;
+            } else {
+                line += 1;
+            }
+        }
+        let count = doc.folded_lines.len();
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("Folded {count} block(s)")))
+    }
+
+    fn cmd_unfold_all(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        doc.folded_lines.clear();
+        let id = doc.id;
+        Ok(outcome(Some(id), "Unfolded all blocks"))
+    }
+
     fn cmd_reorder_tab(&mut self, doc_id: DocumentId, before: Option<DocumentId>) -> Result<CommandOutcome, EngineError> {
         let Some(from_idx) = self.documents.iter().position(|d| d.id == doc_id) else {
             return Err(EngineError::NoActiveDocument);
@@ -519,6 +772,8 @@ impl Engine {
             encoding: TextEncoding::Utf8,
             syntax_name: "Plain Text".to_owned(),
             read_only: false,
+            bookmarks: BTreeSet::new(),
+            folded_lines: BTreeSet::new(),
             encoding_dirty: false,
         };
         self.documents.push(doc);
@@ -542,6 +797,25 @@ fn file_title(path: &Path) -> String {
 
 fn detect_syntax_name(path: &Path) -> String {
     path.extension().and_then(|ext| ext.to_str()).map_or_else(|| "Plain Text".to_owned(), |ext| syntax_for_extension(ext).name.clone())
+}
+
+fn comment_prefix_for_language(language: &str) -> &'static str {
+    let lower = language.to_ascii_lowercase();
+    if lower.contains("python")
+        || lower.contains("toml")
+        || lower.contains("yaml")
+        || lower.contains("shell")
+        || lower.contains("bash")
+        || lower.contains("ruby")
+        || lower.contains("make")
+        || lower.contains("docker")
+    {
+        "#"
+    } else if lower.contains("sql") || lower.contains("lua") || lower.contains("haskell") {
+        "--"
+    } else {
+        "//"
+    }
 }
 
 #[cfg(test)]
@@ -595,5 +869,36 @@ mod tests {
         restored.execute(Command::SetReadOnly { read_only: true }).unwrap();
         let err = restored.execute(Command::InsertText { char_idx: 0, text: "x".to_owned() }).unwrap_err();
         assert!(matches!(err, EngineError::ReadOnly));
+    }
+
+    #[test]
+    fn bookmarks_folding_and_line_commands_work() {
+        let mut engine = Engine::new();
+        engine
+            .execute(Command::InsertText {
+                char_idx: 0,
+                text: "fn a() {\n    let x = 1;\n    let y = 2;\n}\nfn b() {\n    let z = 3;\n}\n".to_owned(),
+            })
+            .unwrap();
+
+        engine.execute(Command::ToggleBookmark { line: 4 }).unwrap();
+        engine.execute(Command::ToggleBookmark { line: 1 }).unwrap();
+        assert_eq!(engine.active_document().unwrap().bookmarks.len(), 2);
+
+        engine.execute(Command::SetSelection { selection: textcraft_buffer::Selection::caret(0) }).unwrap();
+        engine.execute(Command::JumpBookmark { forward: true }).unwrap();
+        let pos =
+            engine.active_document().unwrap().buffer.char_to_position(engine.active_document().unwrap().buffer.selections().primary().head).unwrap();
+        assert_eq!(pos.line, 1);
+
+        engine.execute(Command::ToggleFold { line: 0 }).unwrap();
+        assert!(engine.active_document().unwrap().folded_lines.contains(&0));
+        engine.execute(Command::UnfoldAll).unwrap();
+        assert!(engine.active_document().unwrap().folded_lines.is_empty());
+
+        engine.execute(Command::SetLanguage { language: "Rust".to_owned() }).unwrap();
+        engine.execute(Command::SetSelection { selection: textcraft_buffer::Selection::caret(0) }).unwrap();
+        engine.execute(Command::ToggleLineComment).unwrap();
+        assert!(engine.active_document().unwrap().buffer.line_without_eol(0).unwrap().starts_with("// "));
     }
 }
