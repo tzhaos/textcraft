@@ -20,12 +20,15 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use craft_behavior::IconId;
 use craft_behavior::placement::Defaults;
+use craft_behavior::{EditEvent, IconId, SelectionChange, keyed};
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{
+    BodyCx, CollectionEvent, Gap, MoveBandCursor, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Trigger,
+};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
@@ -34,7 +37,7 @@ use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::shell::app::{AppSpec, ShellApp};
 use craft_ui::shell::embed::CloseDecision;
 use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
-use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft_ui::tabs::{DocumentTabLook, Tab, TabStrip};
 use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::TextEncoding;
@@ -181,6 +184,7 @@ impl TextCraftApp {
     pub fn open_with_options(options: LaunchOptions) -> Self {
         let mut env = RootEnv::default();
         env.values.set(MoveBandCursor::Arrow);
+        env.values.set(DocumentTabLook::Semibold);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
 
@@ -1002,54 +1006,105 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     }
 }
 
+struct TabEntry {
+    id: DocumentId,
+    title: String,
+    modified: bool,
+    tooltip: Option<String>,
+}
+
 fn show_tabs_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
-    let tabs: Vec<DocumentTab<DocumentId>> = app
+    let palette = EditorPalette::resolve_from_ui(ui);
+    let entries: Vec<TabEntry> = app
         .engine
         .documents()
         .iter()
-        .map(|doc| {
-            let mut tab = DocumentTab::new(doc.id, doc.title.clone()).modified(doc.is_dirty());
-            if let Some(path) = &doc.path {
-                tab = tab.tooltip(path.display().to_string());
-            }
-            tab
+        .map(|doc| TabEntry {
+            id: doc.id,
+            title: doc.title.clone(),
+            modified: doc.is_dirty(),
+            tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
         })
         .collect();
+    let active_id = app.engine.active_document().map(|d| d.id);
+    let source = keyed(&entries, |entry: &TabEntry| entry.id).with_text(|entry| std::borrow::Cow::Borrowed(entry.title.as_str()));
 
     let mut new_tab_clicked = false;
-    let mut strip = DocumentTabs::new("Open Documents", &tabs).reorderable(true).trailing(|ui| {
+    let mut strip_out = None;
+    let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+        let mut strip = TabStrip::new("Open Documents").can_close(|_| true).reorder(ReorderRule::new()).drag_preview(RowPreview::None);
+        if let Some(id) = active_id {
+            strip = strip.shown(id);
+        }
+        let out = strip.show_items(ui, &source, &mut |key, _| {
+            let Some(entry) = entries.iter().find(|e| e.id == *key) else {
+                return Tab::new("").closable(false);
+            };
+            let mut tab = Tab::new(entry.title.clone()).closable(true);
+            if entry.modified {
+                tab = tab.modified();
+            }
+            if let Some(tip) = &entry.tooltip {
+                tab = tab.tooltip(tip.clone());
+            }
+            tab
+        });
+
+        // Paint a crisp 2px ArtCraft accent top indicator bar on the selected document tab.
+        if !ui.is_sizing_pass()
+            && let Some(active) = active_id
+            && let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active)
+        {
+            let bar = egui::Rect::from_min_size(tab_rect.min, egui::Vec2::new(tab_rect.width(), 2.0));
+            ui.painter().rect_filled(bar, 0.0, palette.caret);
+        }
+
         if IconButton::new(IconId::new("plus")).label("New Tab").tooltip("New Tab (Ctrl+N)").show(ui).clicked() {
             new_tab_clicked = true;
         }
+        strip_out = Some(out);
     });
-    if let Some(active) = app.engine.active_document() {
-        strip = strip.selected(active.id);
-    }
-    let out = strip.show(ui);
 
     if new_tab_clicked {
         app.run_command(Command::NewTab);
     }
-    for event in out.events {
+
+    let Some(out) = strip_out else {
+        return;
+    };
+    for event in out.response.events {
         match event {
-            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) => {
-                if let Some(index) = app.doc_index(id) {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                if let Some(&id) = keys.last()
+                    && let Some(index) = app.doc_index(id)
+                {
                     app.run_command(Command::SwitchTab { index });
                 }
             }
-            DocumentTabsEvent::CloseRequested(id) => {
-                if let Some(index) = app.doc_index(id) {
-                    app.run_command(Command::CloseTab { index });
+            CollectionEvent::Reorder(edit) => {
+                if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
+                    let remaining: Vec<DocumentId> = entries.iter().map(|e| e.id).filter(|id| !moved.keys.contains(id)).collect();
+                    let before = remaining.get(moved.to).copied();
+                    for &doc_id in &moved.keys {
+                        app.run_command(Command::ReorderTab { doc_id, before });
+                    }
                 }
             }
-            DocumentTabsEvent::Reordered { documents, before, .. } => {
-                for doc_id in documents {
-                    app.run_command(Command::ReorderTab { doc_id, before });
-                }
-            }
-            DocumentTabsEvent::EmptyDoubleClick => app.run_command(Command::NewTab),
             _ => {}
         }
+    }
+    for id in out.closed {
+        if let Some(index) = app.doc_index(id) {
+            app.run_command(Command::CloseTab { index });
+        }
+    }
+    if let Some(id) = out.picked
+        && let Some(index) = app.doc_index(id)
+    {
+        app.run_command(Command::SwitchTab { index });
+    }
+    if out.empty_double {
+        app.run_command(Command::NewTab);
     }
 }
 
