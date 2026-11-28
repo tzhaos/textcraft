@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::{BufferError, LineEnding, Position, Selection, SelectionSet, TextBuffer, fold_range_at};
 use textcraft_encoding::{EncodingIoError, TextEncoding, read_file_auto, read_file_with, write_file_atomic};
-use textcraft_search::{SearchError, SearchOptions, replace_all};
+use textcraft_search::{SearchError, SearchOptions, compile_pattern, replace_all};
 use textcraft_syntax::syntax_for_extension;
 use thiserror::Error;
 
@@ -139,6 +139,12 @@ pub enum Command {
     JumpBookmark { forward: bool },
     /// Removes all bookmarks from the active document.
     ClearBookmarks,
+    /// Bookmarks every line matching `query` under `options` in the active document.
+    BookmarkAllMatches { query: String, options: SearchOptions },
+    /// Extracts all lines matching `query` into a new tab (optionally prefixed with line numbers).
+    ExtractMatchingLines { query: String, options: SearchOptions, include_line_numbers: bool },
+    /// Filters the active document in-place (undoable), keeping or removing lines matching `query`.
+    FilterLines { query: String, options: SearchOptions, keep_matching: bool },
     /// Toggles code folding at zero-based `line`.
     ToggleFold { line: usize },
     /// Folds all top-level foldable blocks in the active document.
@@ -381,6 +387,11 @@ impl Engine {
             Command::ToggleBookmark { line } => self.cmd_toggle_bookmark(line),
             Command::JumpBookmark { forward } => self.cmd_jump_bookmark(forward),
             Command::ClearBookmarks => self.cmd_clear_bookmarks(),
+            Command::BookmarkAllMatches { query, options } => self.cmd_bookmark_all_matches(&query, &options),
+            Command::ExtractMatchingLines { query, options, include_line_numbers } => {
+                self.cmd_extract_matching_lines(&query, &options, include_line_numbers)
+            }
+            Command::FilterLines { query, options, keep_matching } => self.cmd_filter_lines(&query, &options, keep_matching),
             Command::ToggleFold { line } => self.cmd_toggle_fold(line),
             Command::FoldAll => self.cmd_fold_all(),
             Command::UnfoldAll => self.cmd_unfold_all(),
@@ -854,6 +865,123 @@ impl Engine {
         id
     }
 
+    fn cmd_bookmark_all_matches(&mut self, query: &str, options: &SearchOptions) -> Result<CommandOutcome, EngineError> {
+        if query.is_empty() {
+            return Ok(outcome(self.active_document().map(|d| d.id), "Enter a search query first"));
+        }
+        let re = compile_pattern(query, options)?;
+        let doc = self.active_document_mut()?;
+        let mut matched_lines = Vec::new();
+        let mut line_idx = 0usize;
+        doc.buffer.visit_lines(|_, line| {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if re.is_match(trimmed) {
+                matched_lines.push(line_idx);
+            }
+            line_idx += 1;
+            true
+        });
+        let count = matched_lines.len();
+        for l in matched_lines {
+            let _ = doc.bookmarks.insert(l);
+        }
+        let id = doc.id;
+        Ok(CommandOutcome { active_document: Some(id), summary: format!("Bookmarked {count} matching line(s)"), replacements: Some(count) })
+    }
+
+    fn cmd_extract_matching_lines(
+        &mut self,
+        query: &str,
+        options: &SearchOptions,
+        include_line_numbers: bool,
+    ) -> Result<CommandOutcome, EngineError> {
+        if query.is_empty() {
+            return Ok(outcome(self.active_document().map(|d| d.id), "Enter a search query first"));
+        }
+        let re = compile_pattern(query, options)?;
+        let (source_title, syntax_name, eol, extracted, count) = {
+            let doc = self.active_document().ok_or(EngineError::NoActiveDocument)?;
+            let eol_str = doc.buffer.line_ending().as_str();
+            let mut out = String::new();
+            let mut count = 0usize;
+            let mut line_idx = 0usize;
+            doc.buffer.visit_lines(|_, line| {
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if re.is_match(trimmed) {
+                    if include_line_numbers {
+                        out.push_str(&format!("L{}: ", line_idx + 1));
+                    }
+                    out.push_str(trimmed);
+                    out.push_str(eol_str);
+                    count += 1;
+                }
+                line_idx += 1;
+                true
+            });
+            (doc.title.clone(), doc.syntax_name.clone(), doc.buffer.line_ending(), out, count)
+        };
+        if count == 0 {
+            return Ok(outcome(self.active_document().map(|d| d.id), "No matching lines to extract"));
+        }
+        let id = self.alloc_id();
+        let mut buffer = TextBuffer::from_text(&extracted);
+        buffer.set_line_ending(eol);
+        let doc = Document {
+            id,
+            title: format!("{source_title} (matches)"),
+            path: None,
+            buffer,
+            encoding: TextEncoding::Utf8,
+            syntax_name,
+            read_only: false,
+            bookmarks: BTreeSet::new(),
+            folded_lines: BTreeSet::new(),
+            pending_load: false,
+            encoding_dirty: false,
+        };
+        self.documents.push(doc);
+        self.active_index = Some(self.documents.len().saturating_sub(1));
+        Ok(CommandOutcome {
+            active_document: Some(id),
+            summary: format!("Extracted {count} matching line(s) into new tab"),
+            replacements: Some(count),
+        })
+    }
+
+    fn cmd_filter_lines(&mut self, query: &str, options: &SearchOptions, keep_matching: bool) -> Result<CommandOutcome, EngineError> {
+        if query.is_empty() {
+            return Ok(outcome(self.active_document().map(|d| d.id), "Enter a search query first"));
+        }
+        let re = compile_pattern(query, options)?;
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let eol_str = doc.buffer.line_ending().as_str();
+        let mut kept_lines: Vec<String> = Vec::new();
+        let mut total_lines = 0usize;
+        doc.buffer.visit_lines(|_, line| {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let matches = re.is_match(trimmed);
+            if matches == keep_matching {
+                kept_lines.push(trimmed.to_owned());
+            }
+            total_lines += 1;
+            true
+        });
+        let kept_count = kept_lines.len();
+        let removed_count = total_lines.saturating_sub(kept_count);
+        let filtered = kept_lines.join(eol_str);
+        doc.buffer.replace_all_text(&filtered);
+        doc.clamp_line_markers();
+        let id = doc.id;
+        Ok(CommandOutcome {
+            active_document: Some(id),
+            summary: format!("Filtered lines: kept {kept_count}, removed {removed_count} (Ctrl+Z to undo)"),
+            replacements: Some(removed_count),
+        })
+    }
+
     fn active_document_mut(&mut self) -> Result<&mut Document, EngineError> {
         let idx = self.active_index.ok_or(EngineError::NoActiveDocument)?;
         self.documents.get_mut(idx).ok_or(EngineError::NoActiveDocument)
@@ -1001,5 +1129,31 @@ mod tests {
         restored.execute(Command::SwitchTab { index: 0 }).unwrap();
         assert!(!restored.documents()[0].pending_load);
         assert_eq!(restored.documents()[0].buffer.text(), "content one");
+    }
+
+    #[test]
+    fn bookmark_extract_and_filter_matching_lines_work() {
+        let mut engine = Engine::new();
+        engine.execute(Command::InsertText { char_idx: 0, text: "INFO start\nERROR disk full\nINFO retry\nERROR timeout\n".to_owned() }).unwrap();
+        let opts = SearchOptions { mode: SearchMode::Literal, case_sensitive: true, whole_word: false };
+
+        let bm = engine.execute(Command::BookmarkAllMatches { query: "ERROR".to_owned(), options: opts.clone() }).unwrap();
+        assert_eq!(bm.replacements, Some(2));
+        assert_eq!(engine.active_document().unwrap().bookmarks.iter().copied().collect::<Vec<_>>(), vec![1, 3]);
+
+        let ext =
+            engine.execute(Command::ExtractMatchingLines { query: "ERROR".to_owned(), options: opts.clone(), include_line_numbers: true }).unwrap();
+        assert_eq!(ext.replacements, Some(2));
+        assert_eq!(engine.documents().len(), 2);
+        let extracted_text = engine.active_document().unwrap().buffer.text();
+        assert!(extracted_text.contains("L2: ERROR disk full"));
+        assert!(extracted_text.contains("L4: ERROR timeout"));
+
+        // Switch back to original log tab and filter in place, then undo.
+        engine.execute(Command::SwitchTab { index: 0 }).unwrap();
+        engine.execute(Command::FilterLines { query: "ERROR".to_owned(), options: opts, keep_matching: true }).unwrap();
+        assert_eq!(engine.active_document().unwrap().buffer.text().replace("\r\n", "\n"), "ERROR disk full\nERROR timeout");
+        engine.execute(Command::Undo).unwrap();
+        assert!(engine.active_document().unwrap().buffer.text().contains("INFO start"));
     }
 }

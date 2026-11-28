@@ -52,6 +52,12 @@ pub enum FindReplaceEvent {
     ReplaceOne,
     /// Replace every match in the document.
     ReplaceAll,
+    /// Bookmark every line matching the current query.
+    BookmarkAll,
+    /// Extract all matching lines into a new tab.
+    ExtractLines,
+    /// Keep only matching lines in the active document (undoable).
+    FilterKeepMatching,
     /// Close the bar.
     Close,
 }
@@ -110,6 +116,22 @@ pub fn show_find_replace_bar(ui: &mut Ui, state: &mut FindReplaceState, read_onl
             }
 
             let _ = ToggleButton::new("Replace", Bind::bound(&mut state.show_replace)).tooltip("Show Replace controls").show(ui);
+            let has_query = !state.query.is_empty();
+            if Button::new("Mark All").variant(Variant::GHOST).enabled(has_query).tooltip("Bookmark all matching lines").show(ui).clicked() {
+                event = Some(FindReplaceEvent::BookmarkAll);
+            }
+            if Button::new("Extract").variant(Variant::GHOST).enabled(has_query).tooltip("Extract matching lines into a new tab").show(ui).clicked() {
+                event = Some(FindReplaceEvent::ExtractLines);
+            }
+            if Button::new("Filter")
+                .variant(Variant::GHOST)
+                .enabled(has_query && !read_only)
+                .tooltip("Keep only matching lines (undoable with Ctrl+Z)")
+                .show(ui)
+                .clicked()
+            {
+                event = Some(FindReplaceEvent::FilterKeepMatching);
+            }
 
             match (&state.error, state.matches.len(), state.active_match) {
                 (Some(err), _, _) => {

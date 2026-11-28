@@ -412,8 +412,10 @@ impl TextCraftApp {
         let is_save = matches!(command, Command::Save { .. } | Command::SaveAll);
         let is_open_or_save = is_save || matches!(command, Command::OpenFile { .. });
         let is_jump_bookmark = matches!(command, Command::JumpBookmark { .. });
-        let updates_active_pane =
-            matches!(command, Command::NewTab | Command::OpenFile { .. } | Command::SwitchTab { .. } | Command::CloseTab { .. });
+        let updates_active_pane = matches!(
+            command,
+            Command::NewTab | Command::OpenFile { .. } | Command::SwitchTab { .. } | Command::CloseTab { .. } | Command::ExtractMatchingLines { .. }
+        );
         if let Command::Save { path_override: Some(ref p) } = command {
             self.watcher.note_self_save(p);
         } else if is_save && let Some(path) = self.engine.active_document().and_then(|d| d.path.as_ref()) {
@@ -1802,6 +1804,21 @@ fn handle_find_replace_event(app: &mut TextCraftApp, event: FindReplaceEvent) {
             let replacement = app.find_replace.replacement.clone();
             let options = app.find_replace.options.clone();
             app.run_command(Command::ReplaceAll { query, replacement, options });
+        }
+        FindReplaceEvent::BookmarkAll => {
+            let query = app.find_replace.query.clone();
+            let options = app.find_replace.options.clone();
+            app.run_command(Command::BookmarkAllMatches { query, options });
+        }
+        FindReplaceEvent::ExtractLines => {
+            let query = app.find_replace.query.clone();
+            let options = app.find_replace.options.clone();
+            app.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers: true });
+        }
+        FindReplaceEvent::FilterKeepMatching => {
+            let query = app.find_replace.query.clone();
+            let options = app.find_replace.options.clone();
+            app.run_command(Command::FilterLines { query, options, keep_matching: true });
         }
         FindReplaceEvent::Close => {
             app.find_replace.open = false;
