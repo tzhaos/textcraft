@@ -5,9 +5,11 @@
 
 #[cfg(feature = "snapshot")]
 pub mod automation;
+pub mod command_palette;
 pub mod diagnostics;
 pub mod diff_view;
 pub mod editor_view;
+pub mod file_tree;
 pub mod fonts;
 pub mod palette;
 pub mod panels;
@@ -54,9 +56,11 @@ use textcraft_search::{
 use textcraft_syntax::available_languages;
 use web_time::Instant;
 
+use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_palette};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::editor_view::{EditorAction, EditorConfig};
+use crate::file_tree::{FileTreeEvent, FileTreeState, show_file_tree_sidebar};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_bar,
@@ -128,6 +132,7 @@ enum DialogReply {
     OpenFiles(Vec<PathBuf>),
     SaveAs(PathBuf),
     PickSearchFolder(PathBuf),
+    PickWorkspaceFolder(PathBuf),
 }
 
 enum MenuAction {
@@ -148,6 +153,8 @@ enum MenuAction {
     ToggleWhitespace,
     ToggleExpandTabs,
     ToggleWordWrap,
+    ToggleFileTree,
+    OpenCommandPalette,
     SplitPane(SplitDirection),
     ToggleSyncScroll,
     FocusNextPane,
@@ -185,6 +192,8 @@ pub struct TextCraftApp {
     editor_config: EditorConfig,
     split: SplitWorkspace,
     diff_session: Option<DiffSession>,
+    command_palette: CommandPaletteState,
+    file_tree: FileTreeState,
     find_replace: FindReplaceState,
     goto_line: GoToLineState,
     find_in_files: FindInFilesState,
@@ -258,6 +267,12 @@ impl TextCraftApp {
 
         let ipc_server = if options.no_session || options.new_window { None } else { SingleInstanceServer::start_default() };
         let initial_doc = engine.active_document().map_or(DocumentId(1), |d| d.id);
+        let initial_tree_root = engine
+            .active_document()
+            .and_then(|d| d.path.as_deref())
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let now = Instant::now();
         Self {
             env,
@@ -266,6 +281,8 @@ impl TextCraftApp {
             editor_config,
             split: SplitWorkspace::new(initial_doc),
             diff_session: None,
+            command_palette: CommandPaletteState::default(),
+            file_tree: FileTreeState::with_root(initial_tree_root),
             find_replace: FindReplaceState::default(),
             goto_line: GoToLineState::default(),
             find_in_files: FindInFilesState::default(),
@@ -337,6 +354,20 @@ impl TextCraftApp {
     /// Closes the built-in Diff viewer for automated testing.
     pub fn close_diff_for_automation(&mut self) {
         self.diff_session = None;
+    }
+
+    /// Opens or closes the collapsible Workspace File Tree sidebar for automated testing.
+    pub fn set_file_tree_for_automation(&mut self, open: bool, root: Option<PathBuf>) {
+        if let Some(dir) = root {
+            self.file_tree.set_root(dir);
+        }
+        self.file_tree.open = open;
+    }
+
+    /// Opens the Command Palette with `query` for automated visual testing.
+    pub fn open_command_palette_for_automation(&mut self, query: &str) {
+        self.command_palette.open_fresh();
+        self.command_palette.query = query.to_owned();
     }
 
     /// Returns all structured diagnostic log entries.
@@ -633,6 +664,18 @@ impl TextCraftApp {
         });
     }
 
+    fn spawn_pick_workspace_folder_dialog(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(dir) = rfd::FileDialog::new().set_title("Open Workspace Folder").pick_folder() {
+                let _ = tx.send(DialogReply::PickWorkspaceFolder(dir));
+                repaint_ctx.request_repaint();
+            }
+        });
+    }
+
     fn poll_ipc_requests(&mut self, ctx: &egui::Context) {
         let Some(server) = self.ipc_server.as_ref() else {
             return;
@@ -769,6 +812,11 @@ impl TextCraftApp {
                 self.dialog_rx = None;
                 self.find_in_files.directory = dir.display().to_string();
             }
+            Ok(DialogReply::PickWorkspaceFolder(dir)) => {
+                self.dialog_rx = None;
+                self.file_tree.set_root(dir);
+                self.file_tree.open = true;
+            }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.dialog_rx = None;
             }
@@ -798,6 +846,10 @@ impl TextCraftApp {
             let shift = m.shift;
             let alt = m.alt;
 
+            if key == Key::F1 && !cmd && !alt && !shift {
+                self.command_palette.open_fresh();
+                continue;
+            }
             if key == Key::F7 {
                 if let Some(session) = self.diff_session.as_mut() {
                     session.jump_hunk(!shift);
@@ -843,6 +895,8 @@ impl TextCraftApp {
                 continue;
             }
             match key {
+                Key::P if shift => self.command_palette.open_fresh(),
+                Key::B => self.file_tree.open = !self.file_tree.open,
                 Key::N => self.run_command(Command::NewTab),
                 Key::O => self.spawn_open_dialog(ctx),
                 Key::S if shift => self.spawn_save_as_dialog(ctx),
@@ -980,6 +1034,13 @@ impl TextCraftApp {
             MenuAction::ToggleWordWrap => {
                 self.editor_config.word_wrap = !self.editor_config.word_wrap;
                 self.settings_dirty = true;
+            }
+            MenuAction::ToggleFileTree => {
+                self.file_tree.open = !self.file_tree.open;
+                self.diagnostics.record(LogCategory::UiAction, "view.file_tree", format!("open={}", self.file_tree.open));
+            }
+            MenuAction::OpenCommandPalette => {
+                self.command_palette.open_fresh();
             }
             MenuAction::SplitPane(dir) => self.split_pane_in_direction(self.split.active_pane(), dir),
             MenuAction::ToggleSyncScroll => {
@@ -1122,6 +1183,64 @@ impl TextCraftApp {
         self.diff_session = Some(session);
     }
 
+    fn execute_palette_command(&mut self, ctx: &egui::Context, cmd: PaletteCommand) {
+        match cmd {
+            PaletteCommand::NewTab => self.apply_menu_action(ctx, MenuAction::Command(Command::NewTab)),
+            PaletteCommand::OpenFile => self.apply_menu_action(ctx, MenuAction::OpenDialog),
+            PaletteCommand::Save => self.apply_menu_action(ctx, MenuAction::SaveSmart),
+            PaletteCommand::SaveAs => self.apply_menu_action(ctx, MenuAction::SaveAsDialog),
+            PaletteCommand::SaveAll => self.apply_menu_action(ctx, MenuAction::Command(Command::SaveAll)),
+            PaletteCommand::CloseTab => self.apply_menu_action(ctx, MenuAction::CloseActiveTab),
+            PaletteCommand::Find => self.apply_menu_action(ctx, MenuAction::OpenFind { replace: false }),
+            PaletteCommand::Replace => self.apply_menu_action(ctx, MenuAction::OpenFind { replace: true }),
+            PaletteCommand::FindInFiles => self.apply_menu_action(ctx, MenuAction::OpenFindInFiles),
+            PaletteCommand::GoToLine => self.apply_menu_action(ctx, MenuAction::OpenGoToLine),
+            PaletteCommand::BookmarkAll => {
+                let query = self.find_replace.query.clone();
+                let options = self.find_replace.options.clone();
+                self.run_command(Command::BookmarkAllMatches { query, options });
+            }
+            PaletteCommand::ExtractMatchingLines => {
+                let query = self.find_replace.query.clone();
+                let options = self.find_replace.options.clone();
+                self.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers: true });
+            }
+            PaletteCommand::ToggleBookmark => self.apply_menu_action(ctx, MenuAction::ToggleBookmarkAtCaret),
+            PaletteCommand::NextBookmark => self.apply_menu_action(ctx, MenuAction::JumpBookmark { forward: true }),
+            PaletteCommand::PrevBookmark => self.apply_menu_action(ctx, MenuAction::JumpBookmark { forward: false }),
+            PaletteCommand::ClearBookmarks => self.apply_menu_action(ctx, MenuAction::Command(Command::ClearBookmarks)),
+            PaletteCommand::Split(dir) => self.apply_menu_action(ctx, MenuAction::SplitPane(dir)),
+            PaletteCommand::ToggleSyncScroll => self.apply_menu_action(ctx, MenuAction::ToggleSyncScroll),
+            PaletteCommand::FocusNextPane => self.apply_menu_action(ctx, MenuAction::FocusNextPane),
+            PaletteCommand::CloseActivePane => self.apply_menu_action(ctx, MenuAction::CloseActivePane),
+            PaletteCommand::ResetSinglePane => self.apply_menu_action(ctx, MenuAction::ResetSinglePane),
+            PaletteCommand::CompareWithDisk => self.apply_menu_action(ctx, MenuAction::CompareWithDisk),
+            PaletteCommand::CompareSplitPanes => self.apply_menu_action(ctx, MenuAction::CompareSplitPanes),
+            PaletteCommand::CloseDiff => self.apply_menu_action(ctx, MenuAction::CloseDiff),
+            PaletteCommand::ToggleFileTree => self.apply_menu_action(ctx, MenuAction::ToggleFileTree),
+            PaletteCommand::ToggleWordWrap => self.apply_menu_action(ctx, MenuAction::ToggleWordWrap),
+            PaletteCommand::ToggleLineNumbers => self.apply_menu_action(ctx, MenuAction::ToggleGutter),
+            PaletteCommand::ToggleWhitespace => self.apply_menu_action(ctx, MenuAction::ToggleWhitespace),
+            PaletteCommand::FoldAll => self.apply_menu_action(ctx, MenuAction::Command(Command::FoldAll)),
+            PaletteCommand::UnfoldAll => self.apply_menu_action(ctx, MenuAction::Command(Command::UnfoldAll)),
+            PaletteCommand::DuplicateLines => self.apply_menu_action(ctx, MenuAction::Command(Command::DuplicateLines)),
+            PaletteCommand::DeleteLines => self.apply_menu_action(ctx, MenuAction::Command(Command::DeleteLines)),
+            PaletteCommand::SortLinesAsc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: false })),
+            PaletteCommand::SortLinesDesc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: true })),
+            PaletteCommand::TrimTrailingWhitespace => self.apply_menu_action(ctx, MenuAction::Command(Command::TrimTrailingWhitespace)),
+            PaletteCommand::RemoveEmptyLines => self.apply_menu_action(ctx, MenuAction::Command(Command::RemoveEmptyLines)),
+            PaletteCommand::ToggleLineComment => self.apply_menu_action(ctx, MenuAction::Command(Command::ToggleLineComment)),
+            PaletteCommand::Uppercase => self.apply_menu_action(ctx, MenuAction::Command(Command::TransformCase { uppercase: true })),
+            PaletteCommand::Lowercase => self.apply_menu_action(ctx, MenuAction::Command(Command::TransformCase { uppercase: false })),
+            PaletteCommand::ZoomIn => self.apply_menu_action(ctx, MenuAction::ZoomIn),
+            PaletteCommand::ZoomOut => self.apply_menu_action(ctx, MenuAction::ZoomOut),
+            PaletteCommand::ZoomReset => self.apply_menu_action(ctx, MenuAction::ZoomReset),
+            PaletteCommand::ModeDark => self.apply_menu_action(ctx, MenuAction::SetMode(ModeChoice::Dark)),
+            PaletteCommand::ModeLight => self.apply_menu_action(ctx, MenuAction::SetMode(ModeChoice::Light)),
+            PaletteCommand::ToggleHighContrast => self.apply_menu_action(ctx, MenuAction::ToggleHighContrast),
+        }
+    }
+
     fn compare_split_panes(&mut self) {
         let Some(active_id) = self.split.active_doc_id() else {
             return;
@@ -1146,6 +1265,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let other_tabs: Vec<(DocumentId, String)> =
         app.engine.documents().iter().filter(|d| Some(d.id) != active_doc_id).map(|d| (d.id, d.title.clone())).collect();
     let diff_open = app.diff_session.is_some();
+    let tree_open = app.file_tree.open;
     let cfg = app.editor_config;
     let is_split = app.split.is_split();
     let sync_scroll = app.split.sync_scroll;
@@ -1299,6 +1419,13 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                     }
                 }),
                 MenuTitle::new("&View", move |ui| {
+                    if MenuItem::new("Command &Palette…").shortcut("Ctrl+Shift+P").show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::OpenCommandPalette);
+                    }
+                    if MenuItem::new("Workspace File &Tree").shortcut("Ctrl+B").check(tree_open).show(ui).ran {
+                        *p_view.borrow_mut() = Some(MenuAction::ToggleFileTree);
+                    }
+                    let _ = Divider::horizontal().show(ui);
                     if MenuItem::new("&Word Wrap").check(cfg.word_wrap).show(ui).ran {
                         *p_view.borrow_mut() = Some(MenuAction::ToggleWordWrap);
                     }
@@ -1548,6 +1675,21 @@ fn show_find_in_files_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftA
     let ctx = ui.ctx().clone();
     if let Some(ev) = show_find_in_files_panel(ui, &mut app.find_in_files) {
         handle_find_in_files_event(app, &ctx, ev);
+    }
+}
+
+fn show_file_tree_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+    let ctx = ui.ctx().clone();
+    let active_path = app.engine.active_document().and_then(|d| d.path.clone());
+    if let Some(ev) = show_file_tree_sidebar(ui, &mut app.file_tree, active_path.as_deref()) {
+        match ev {
+            FileTreeEvent::BrowseRoot => app.spawn_pick_workspace_folder_dialog(&ctx),
+            FileTreeEvent::OpenFile(path) => {
+                app.diff_session = None;
+                app.run_command(Command::OpenFile { path });
+            }
+            FileTreeEvent::Close => app.file_tree.open = false,
+        }
     }
 }
 
@@ -1876,17 +2018,30 @@ impl ShellApp for TextCraftApp {
         let window_title = self.window_title();
         let find_visible = self.find_replace.open || self.goto_line.open;
         let fif_visible = self.find_in_files.open;
+        let tree_visible = self.file_tree.open;
 
         let _ = AppShell::new(WindowKey::main())
             .window_title(window_title)
             .title_bar(|_| None, show_title_bar_slot)
             .top(Slot::new("tabs").size(SlotSize::TabBar).label("Documents"), |_| None, show_tabs_slot)
             .top(Slot::new("find").size(SlotSize::Content).visible(find_visible).label("Find and Replace"), |_| None, show_find_slot)
+            .start(
+                Slot::new("workspace_tree").size(SlotSize::Content).visible(tree_visible).label("Workspace Explorer"),
+                |_| None,
+                show_file_tree_slot,
+            )
             .bottom(Slot::new("find_in_files").size(SlotSize::Content).visible(fif_visible).label("Find in Files"), |_| None, show_find_in_files_slot)
             .status(true, |_| None, show_status_slot)
             .body_label("TextCraft Editor")
             .body(workbench_body)
             .show(ui, self);
+
+        if self.command_palette.open {
+            let palette = EditorPalette::resolve_from_env(&self.env, &ctx);
+            if let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette) {
+                self.execute_palette_command(&ctx, cmd);
+            }
+        }
     }
 }
 
