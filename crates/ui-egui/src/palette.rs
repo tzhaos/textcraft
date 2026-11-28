@@ -1,7 +1,7 @@
 //! Semantic color resolution from `craft-theme` tokens into `egui::Color32` and `egui::Visuals`.
 
-use craft_theme::{Appearance, Mode, Rgba, ThemeDef, ThemeId, builtins, ensure_contrast, resolve};
-use craft_ui::runtime::env::RootEnv;
+use craft_theme::{Appearance, Mode, Rgba, ThemeDef, ThemeId, Tokens, builtins, ensure_contrast, resolve};
+use craft_ui::runtime::env::{Env, RootEnv};
 use egui::{Color32, Stroke, Visuals};
 use textcraft_syntax::HighlightRole;
 
@@ -79,19 +79,34 @@ pub struct EditorPalette {
 }
 
 impl EditorPalette {
-    /// Resolves an [`EditorPalette`] from the current [`RootEnv`] and `egui::Context`.
+    /// Resolves an [`EditorPalette`] directly from the active frame's `craft-ui` [`Env`],
+    /// guaranteeing zero-frame tearing between window chrome and the editor canvas.
+    #[must_use]
+    pub fn resolve_from_ui(ui: &egui::Ui) -> Self {
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        let [r, g, b, _] = tokens.color.surface.sunken.0;
+        let is_dark = (u16::from(r) + u16::from(g) + u16::from(b)) < 384;
+        Self::from_tokens(tokens, is_dark)
+    }
+
+    /// Resolves an [`EditorPalette`] from a [`RootEnv`] and `egui::Context`.
     #[must_use]
     pub fn resolve_from_env(env: &RootEnv, ctx: &egui::Context) -> Self {
         let appearance: Appearance = env.appearance(ctx);
         let theme = theme_def_for_id(env.theme_id());
         let resolved = resolve(theme, appearance, None);
-        let c = &resolved.tokens.color;
+        Self::from_tokens(&resolved.tokens, appearance.mode == Mode::Dark)
+    }
+
+    fn from_tokens(tokens: &Tokens, is_dark: bool) -> Self {
+        let c = &tokens.color;
         let bg_rgba = c.surface.sunken;
 
         let ensure = |fg: Rgba| -> Color32 { to_color32(ensure_contrast(fg, bg_rgba, 4.5)) };
 
         Self {
-            is_dark: appearance.mode == Mode::Dark,
+            is_dark,
             editor_bg: to_color32(bg_rgba),
             gutter_bg: to_color32(c.surface.panel),
             gutter_divider: to_color32(c.line.divider),

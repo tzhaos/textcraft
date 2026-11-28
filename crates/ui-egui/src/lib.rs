@@ -664,19 +664,22 @@ impl TextCraftApp {
         }
     }
 
-    fn pick_suite_theme(&mut self, theme: &ThemeDef) {
+    fn pick_suite_theme(&mut self, ctx: &egui::Context, theme: &ThemeDef) {
         self.suite_theme.pick_theme(theme, &mut self.env);
         self.diagnostics.record(LogCategory::Theme, "theme.pick", theme.id.as_str());
+        ctx.request_repaint();
     }
 
-    fn set_suite_mode(&mut self, mode: ModeChoice) {
+    fn set_suite_mode(&mut self, ctx: &egui::Context, mode: ModeChoice) {
         self.suite_theme.set_mode(mode, &mut self.env);
         self.diagnostics.record(LogCategory::Theme, "mode.set", format!("{mode:?}"));
+        ctx.request_repaint();
     }
 
-    fn set_suite_contrast(&mut self, contrast: ContrastChoice) {
+    fn set_suite_contrast(&mut self, ctx: &egui::Context, contrast: ContrastChoice) {
         self.suite_theme.set_contrast(contrast, &mut self.env);
         self.diagnostics.record(LogCategory::Theme, "contrast.set", format!("{contrast:?}"));
+        ctx.request_repaint();
     }
 
     fn apply_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
@@ -750,14 +753,14 @@ impl TextCraftApp {
                 self.editor_config.font_size = 14.0;
                 self.settings_dirty = true;
             }
-            MenuAction::SetMode(mode) => self.set_suite_mode(mode),
+            MenuAction::SetMode(mode) => self.set_suite_mode(ctx, mode),
             MenuAction::ToggleHighContrast => {
                 let next = if self.env.contrast == ContrastChoice::High { ContrastChoice::Standard } else { ContrastChoice::High };
-                self.set_suite_contrast(next);
+                self.set_suite_contrast(ctx, next);
             }
             MenuAction::PickTheme(index) => {
                 if let Some(theme) = builtins().get(index) {
-                    self.pick_suite_theme(theme);
+                    self.pick_suite_theme(ctx, theme);
                 }
             }
         }
@@ -776,7 +779,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let active_theme_id = app.env.theme_id().clone();
     let managed_by = app.managed_by.clone();
     let recent_files = app.recent_files.clone();
-    let is_dark = EditorPalette::resolve_from_env(&app.env, &ctx).is_dark;
+    let is_dark = EditorPalette::resolve_from_ui(ui).is_dark;
 
     let out = TitleBar::new().show_fitted(
         ui,
@@ -991,7 +994,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     }
     if toggle_mode {
         let next = if is_dark { ModeChoice::Light } else { ModeChoice::Dark };
-        app.set_suite_mode(next);
+        app.set_suite_mode(&ctx, next);
     }
     if out.close_requested {
         app.persist_state_now();
@@ -1222,8 +1225,8 @@ fn show_external_change_banner(ui: &mut Ui, app: &mut TextCraftApp) {
 }
 
 fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
-    let ctx = ui.ctx().clone();
-    let palette = EditorPalette::resolve_from_env(&app.env, &ctx);
+    let palette = EditorPalette::resolve_from_ui(ui);
+    palette.apply_egui_visuals(ui.ctx());
 
     show_external_change_banner(ui, app);
 
@@ -1348,9 +1351,6 @@ impl ShellApp for TextCraftApp {
         self.poll_external_changes();
         self.handle_dropped_files(&ctx);
         self.handle_global_shortcuts(&ctx);
-
-        let palette = EditorPalette::resolve_from_env(&self.env, &ctx);
-        palette.apply_egui_visuals(&ctx);
 
         let window_title = self.window_title();
         let find_visible = self.find_replace.open || self.goto_line.open;
