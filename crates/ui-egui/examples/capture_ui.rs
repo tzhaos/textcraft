@@ -118,18 +118,31 @@ fn main() -> ExitCode {
         }
     };
 
+    // 6. Stage B: Built-in Side-by-Side Diff Viewer with inline character-level highlights.
+    let diff_left = "pub struct EngineConfig {\n    pub tab_width: usize,\n    pub large_file_mb: usize,\n    pub sync_scroll: bool,\n    pub theme: &'static str,\n}\n\nfn default_config() -> EngineConfig {\n    EngineConfig {\n        tab_width: 4,\n        large_file_mb: 16,\n        sync_scroll: false,\n        theme: \"craft.artcraft\",\n    }\n}\n";
+    let diff_right = "pub struct EngineConfig {\n    pub tab_width: usize,\n    pub large_file_mb: usize,\n    pub sync_scroll: bool,\n    pub word_wrap: bool,\n    pub theme: &'static str,\n}\n\nfn default_config() -> EngineConfig {\n    EngineConfig {\n        tab_width: 4,\n        large_file_mb: 16,\n        sync_scroll: true,\n        word_wrap: false,\n        theme: \"craft.pro\",\n    }\n}\n";
+    driver.app_mut().open_diff_for_automation("config.rs (Disk)", diff_left, "config.rs (Buffer)", diff_right);
+    let diff_report = match driver.capture_png(&out_dir.join("06_diff_side_by_side.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture diff view failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 5 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}",
+        "Captured 6 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
         hc_report.violations.len(),
         edit_report.violations.len(),
-        split_report.violations.len()
+        split_report.violations.len(),
+        diff_report.violations.len()
     );
 
     let combined = serde_json::json!({
-        "scenarios": [dark_report, light_report, hc_report, edit_report, split_report],
+        "scenarios": [dark_report, light_report, hc_report, edit_report, split_report, diff_report],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);

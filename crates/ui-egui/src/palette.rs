@@ -66,6 +66,18 @@ pub struct EditorPalette {
     pub warn_bg: Color32,
     /// Warning foreground (`status.warn.fg`).
     pub warn_fg: Color32,
+    /// Diff insertion row fill (`status.good.bg` blended softly over `editor_bg`).
+    pub diff_add_bg: Color32,
+    /// Diff inline inserted-span emphasis fill.
+    pub diff_add_emphasis: Color32,
+    /// Diff insertion foreground (`status.good.fg`).
+    pub diff_add_fg: Color32,
+    /// Diff deletion row fill (`status.bad.bg` blended softly over `editor_bg`).
+    pub diff_del_bg: Color32,
+    /// Diff inline deleted-span emphasis fill.
+    pub diff_del_emphasis: Color32,
+    /// Diff deletion foreground (`status.bad.fg`).
+    pub diff_del_fg: Color32,
     /// Resolved syntax highlight inks indexed by [`HighlightRole`].
     syntax_plain: Color32,
     syntax_comment: Color32,
@@ -104,6 +116,14 @@ impl EditorPalette {
         let bg_rgba = c.surface.sunken;
 
         let ensure = |fg: Rgba| -> Color32 { to_color32(ensure_contrast(fg, bg_rgba, 4.5)) };
+        let blend = |tint: Rgba, alpha: f32| -> Color32 {
+            let [tr, tg, tb, _] = tint.0;
+            let [br, bg, bb, _] = bg_rgba.0;
+            let mix = |a: u8, b: u8| -> u8 { (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8 };
+            Color32::from_rgb(mix(tr, br), mix(tg, bg), mix(tb, bb))
+        };
+        let row_alpha = if is_dark { 0.16 } else { 0.14 };
+        let emph_alpha = if is_dark { 0.34 } else { 0.30 };
 
         Self {
             is_dark,
@@ -128,6 +148,12 @@ impl EditorPalette {
             accent_soft: to_color32(c.accent.soft),
             warn_bg: to_color32(c.status.warn.bg),
             warn_fg: to_color32(c.status.warn.fg),
+            diff_add_bg: blend(c.status.good.fg, row_alpha),
+            diff_add_emphasis: blend(c.status.good.fg, emph_alpha),
+            diff_add_fg: ensure(c.status.good.fg),
+            diff_del_bg: blend(c.status.bad.fg, row_alpha),
+            diff_del_emphasis: blend(c.status.bad.fg, emph_alpha),
+            diff_del_fg: ensure(c.status.bad.fg),
             syntax_plain: to_color32(c.text.normal),
             syntax_comment: to_color32(c.text.muted),
             syntax_keyword: ensure(c.accent.text),

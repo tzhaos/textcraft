@@ -6,6 +6,7 @@
 #[cfg(feature = "snapshot")]
 pub mod automation;
 pub mod diagnostics;
+pub mod diff_view;
 pub mod editor_view;
 pub mod fonts;
 pub mod palette;
@@ -42,13 +43,14 @@ use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
 use craft_ui::tabs::{DocumentTabLook, Tab, TabStrip};
 use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
-use textcraft_encoding::TextEncoding;
+use textcraft_encoding::{TextEncoding, read_file_auto};
 use textcraft_engine::{Command, DocumentId, Engine};
 use textcraft_search::{DirectorySearchOptions, find_all, find_streaming_lines, is_single_line_query, search_directory};
 use textcraft_syntax::available_languages;
 use web_time::Instant;
 
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
+use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::palette::EditorPalette;
 use crate::panels::{
@@ -146,6 +148,11 @@ enum MenuAction {
     FocusNextPane,
     CloseActivePane,
     ResetSinglePane,
+    CompareWithDisk,
+    CompareWithTab(DocumentId),
+    CompareSplitPanes,
+    JumpDiffHunk { forward: bool },
+    CloseDiff,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -172,6 +179,7 @@ pub struct TextCraftApp {
     engine: Engine,
     editor_config: EditorConfig,
     split: SplitWorkspace,
+    diff_session: Option<DiffSession>,
     find_replace: FindReplaceState,
     goto_line: GoToLineState,
     find_in_files: FindInFilesState,
@@ -250,6 +258,7 @@ impl TextCraftApp {
             engine,
             editor_config,
             split: SplitWorkspace::new(initial_doc),
+            diff_session: None,
             find_replace: FindReplaceState::default(),
             goto_line: GoToLineState::default(),
             find_in_files: FindInFilesState::default(),
@@ -303,6 +312,22 @@ impl TextCraftApp {
     pub fn set_sync_scroll_for_automation(&mut self, enabled: bool) {
         self.split.sync_scroll = enabled;
         self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={enabled}"));
+    }
+
+    /// Opens the built-in Side-by-Side Diff viewer for automated visual testing.
+    pub fn open_diff_for_automation(&mut self, left_title: &str, left_text: &str, right_title: &str, right_text: &str) {
+        let session = DiffSession::new(left_title.to_owned(), left_text.to_owned(), right_title.to_owned(), right_text.to_owned());
+        self.diagnostics.record(
+            LogCategory::UiAction,
+            "diff.open",
+            format!("+{} -{} hunks={}", session.side_by_side.insertions, session.side_by_side.deletions, session.hunk_count()),
+        );
+        self.diff_session = Some(session);
+    }
+
+    /// Closes the built-in Diff viewer for automated testing.
+    pub fn close_diff_for_automation(&mut self) {
+        self.diff_session = None;
     }
 
     /// Returns all structured diagnostic log entries.
@@ -680,6 +705,17 @@ impl TextCraftApp {
             let shift = m.shift;
             let alt = m.alt;
 
+            if key == Key::F7 {
+                if let Some(session) = self.diff_session.as_mut() {
+                    session.jump_hunk(!shift);
+                }
+                continue;
+            }
+            if key == Key::Escape && !cmd && !alt && !shift && !self.find_replace.open && !self.goto_line.open && self.diff_session.is_some() {
+                self.diff_session = None;
+                self.status_note = String::from("Closed diff viewer");
+                continue;
+            }
             if key == Key::F6 {
                 self.focus_next_pane(!shift);
                 continue;
@@ -868,6 +904,18 @@ impl TextCraftApp {
                     self.diagnostics.record(LogCategory::UiAction, "split.reset", "single_pane");
                 }
             }
+            MenuAction::CompareWithDisk => self.compare_active_with_disk(),
+            MenuAction::CompareWithTab(other_id) => self.compare_active_with_tab(other_id),
+            MenuAction::CompareSplitPanes => self.compare_split_panes(),
+            MenuAction::JumpDiffHunk { forward } => {
+                if let Some(session) = self.diff_session.as_mut() {
+                    session.jump_hunk(forward);
+                }
+            }
+            MenuAction::CloseDiff => {
+                self.diff_session = None;
+                self.status_note = String::from("Closed diff viewer");
+            }
             MenuAction::ZoomIn => {
                 self.editor_config.font_size = (self.editor_config.font_size + 1.0).min(32.0);
                 self.settings_dirty = true;
@@ -928,6 +976,70 @@ impl TextCraftApp {
             }
         }
     }
+
+    fn compare_active_with_disk(&mut self) {
+        let Some(doc) = self.engine.active_document() else {
+            return;
+        };
+        let Some(path) = doc.path.clone() else {
+            self.status_note = String::from("Save the file first to compare with disk");
+            return;
+        };
+        let title = doc.title.clone();
+        let current = doc.buffer.text();
+        match read_file_auto(&path) {
+            Ok(disk) => {
+                let session = DiffSession::new(format!("{title} (Disk)"), disk.text, format!("{title} (Buffer)"), current);
+                self.status_note = format!("Diff: +{} -{} lines", session.side_by_side.insertions, session.side_by_side.deletions);
+                self.diagnostics.record(LogCategory::UiAction, "diff.disk", self.status_note.clone());
+                self.diff_session = Some(session);
+            }
+            Err(err) => {
+                self.status_note = format!("Compare failed: {err}");
+            }
+        }
+    }
+
+    fn compare_active_with_tab(&mut self, other_id: DocumentId) {
+        let Some(active_id) = self.engine.active_document().map(|d| d.id) else {
+            return;
+        };
+        if active_id == other_id {
+            return;
+        }
+        // Hydrate the target tab if it is still lazy-loaded, then restore active tab focus.
+        let prev_idx = self.engine.active_index();
+        if let Some(other_idx) = self.doc_index(other_id)
+            && self.engine.documents().get(other_idx).is_some_and(|d| d.pending_load)
+        {
+            let _ = self.engine.execute(Command::SwitchTab { index: other_idx });
+            if let Some(prev) = prev_idx {
+                let _ = self.engine.execute(Command::SwitchTab { index: prev });
+            }
+        }
+        let Some(left) = self.engine.documents().iter().find(|d| d.id == active_id) else {
+            return;
+        };
+        let Some(right) = self.engine.documents().iter().find(|d| d.id == other_id) else {
+            return;
+        };
+        let session = DiffSession::new(left.title.clone(), left.buffer.text(), right.title.clone(), right.buffer.text());
+        self.status_note = format!("Diff: +{} -{} lines", session.side_by_side.insertions, session.side_by_side.deletions);
+        self.diagnostics.record(LogCategory::UiAction, "diff.tabs", self.status_note.clone());
+        self.diff_session = Some(session);
+    }
+
+    fn compare_split_panes(&mut self) {
+        let Some(active_id) = self.split.active_doc_id() else {
+            return;
+        };
+        if let Some(other) = self.engine.documents().iter().find(|d| d.id != active_id && self.split.doc_view_count(d.id) > 0) {
+            let other_id = other.id;
+            self.compare_active_with_tab(other_id);
+        } else {
+            self.status_note = String::from("Open two different files in split panes to compare them");
+        }
+    }
 }
 
 fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
@@ -936,6 +1048,11 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let mut toggle_mode = false;
 
     let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
+    let active_has_path = app.engine.active_document().is_some_and(|d| d.path.is_some());
+    let active_doc_id = app.engine.active_document().map(|d| d.id);
+    let other_tabs: Vec<(DocumentId, String)> =
+        app.engine.documents().iter().filter(|d| Some(d.id) != active_doc_id).map(|d| (d.id, d.title.clone())).collect();
+    let diff_open = app.diff_session.is_some();
     let cfg = app.editor_config;
     let is_split = app.split.is_split();
     let sync_scroll = app.split.sync_scroll;
@@ -956,6 +1073,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             let p_theme = Rc::clone(&pending);
             let theme_id_snap = active_theme_id.clone();
             let recent_snap = recent_files.clone();
+            let other_tabs_snap = other_tabs.clone();
 
             let titles = vec![
                 MenuTitle::new("&File", move |ui| {
@@ -1126,6 +1244,31 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                         }
                         if MenuItem::new("Reset to Single Pane").enabled(is_split).show(ui).ran {
                             *p_view.borrow_mut() = Some(MenuAction::ResetSinglePane);
+                        }
+                    });
+                    let _ = Menu::submenu_row(ui, "Compare (Diff)", |ui, _| {
+                        if MenuItem::new("Compare with Disk (Unsaved Changes)").enabled(active_has_path).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::CompareWithDisk);
+                        }
+                        let _ = Menu::submenu_row_enabled(ui, "Compare with Tab", !other_tabs_snap.is_empty(), |ui, _| {
+                            for (tab_id, tab_title) in &other_tabs_snap {
+                                if MenuItem::new(tab_title.clone()).show(ui).ran {
+                                    *p_view.borrow_mut() = Some(MenuAction::CompareWithTab(*tab_id));
+                                }
+                            }
+                        });
+                        if MenuItem::new("Compare Split Panes").enabled(is_split).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::CompareSplitPanes);
+                        }
+                        let _ = Divider::horizontal().show(ui);
+                        if MenuItem::new("Next Diff Hunk").shortcut("F7").enabled(diff_open).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::JumpDiffHunk { forward: true });
+                        }
+                        if MenuItem::new("Previous Diff Hunk").shortcut("Shift+F7").enabled(diff_open).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::JumpDiffHunk { forward: false });
+                        }
+                        if MenuItem::new("Close Diff View").shortcut("Esc").enabled(diff_open).show(ui).ran {
+                            *p_view.borrow_mut() = Some(MenuAction::CloseDiff);
                         }
                     });
                     let _ = Divider::horizontal().show(ui);
@@ -1476,6 +1619,14 @@ fn show_external_change_banner(ui: &mut Ui, app: &mut TextCraftApp) {
 fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let palette = EditorPalette::resolve_from_ui(ui);
     palette.apply_egui_visuals(ui.ctx());
+
+    if let Some(session) = app.diff_session.as_mut() {
+        if show_diff_viewer(ui, session, app.editor_config.font_size, &palette) == Some(DiffUiEvent::Close) {
+            app.diff_session = None;
+            app.status_note = String::from("Closed diff viewer");
+        }
+        return;
+    }
 
     show_external_change_banner(ui, app);
 

@@ -10,7 +10,7 @@ use regex::{NoExpand, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use crate::diff::{DiffLine, DiffReport, DiffTag, diff_texts, unified_diff};
+pub use crate::diff::{DiffLine, DiffReport, DiffTag, InlineSegment, SideBySideDiff, SideBySideRow, diff_texts, side_by_side_diff, unified_diff};
 pub use crate::files::{DirectorySearchOptions, DirectorySearchReport, FileMatch, search_directory};
 
 /// Matching interpretation mode for a search query.
