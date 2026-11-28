@@ -68,8 +68,12 @@ impl UiDriver {
         let mut frames = Frames::new();
         frames.screen(Vec2::new(width, height));
         frames.record_paint();
-        let app =
-            TextCraftApp::open_with_options(LaunchOptions { initial_files, no_session: true, managed_by: Some("ArtCraft Launcher".to_owned()) });
+        let app = TextCraftApp::open_with_options(LaunchOptions {
+            initial_files,
+            no_session: true,
+            new_window: true,
+            managed_by: Some("ArtCraft Launcher".to_owned()),
+        });
         let mut driver = Self { frames, renderer: Renderer::new(), app };
         driver.settle(3);
         driver

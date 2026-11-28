@@ -36,6 +36,9 @@ textcraft-search = { workspace = true }
 textcraft-syntax = { workspace = true }
 web-time = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [[example]]
 name = "capture_ui"
 required-features = ["snapshot"]

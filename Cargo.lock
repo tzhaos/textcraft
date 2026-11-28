@@ -4919,6 +4919,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "tempfile",
  "textcraft-buffer",
  "textcraft-encoding",
  "textcraft-engine",

@@ -10,6 +10,7 @@ pub mod editor_view;
 pub mod fonts;
 pub mod palette;
 pub mod panels;
+pub mod single_instance;
 pub mod storage;
 pub mod watcher;
 
@@ -53,6 +54,7 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_bar,
     show_goto_line_bar,
 };
+use crate::single_instance::SingleInstanceServer;
 use crate::storage::{
     SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file, save_persisted_settings,
 };
@@ -107,6 +109,8 @@ pub struct LaunchOptions {
     pub initial_files: Vec<PathBuf>,
     /// Skip loading/saving the user's previous session snapshot (`--no-session`).
     pub no_session: bool,
+    /// Open an isolated window without registering single-instance IPC (`--new-window`).
+    pub new_window: bool,
     /// Value of `TEXTCRAFT_MANAGED_BY` when launched/managed by ArtCraft Launcher.
     pub managed_by: Option<String>,
 }
@@ -176,6 +180,7 @@ pub struct TextCraftApp {
     session_dirty: bool,
     settings_dirty: bool,
     recent_files: Vec<PathBuf>,
+    ipc_server: Option<SingleInstanceServer>,
     diagnostics: DiagnosticLog,
 }
 
@@ -229,6 +234,7 @@ impl TextCraftApp {
             let _ = engine.execute(Command::CloseTab { index: 0 });
         }
 
+        let ipc_server = if options.no_session || options.new_window { None } else { SingleInstanceServer::start_default() };
         let now = Instant::now();
         Self {
             env,
@@ -251,6 +257,7 @@ impl TextCraftApp {
             session_dirty: false,
             settings_dirty: opened_cli_files,
             recent_files,
+            ipc_server,
             diagnostics: DiagnosticLog::default(),
         }
     }
@@ -327,7 +334,7 @@ impl TextCraftApp {
     #[must_use]
     pub fn open(initial_files: Vec<PathBuf>) -> Self {
         let managed_by = std::env::var(MANAGED_BY_ENV).ok().filter(|v| !v.trim().is_empty());
-        Self::open_with_options(LaunchOptions { initial_files, no_session: false, managed_by })
+        Self::open_with_options(LaunchOptions { initial_files, no_session: false, new_window: false, managed_by })
     }
 
     fn window_title(&self) -> String {
@@ -551,6 +558,41 @@ impl TextCraftApp {
                 repaint_ctx.request_repaint();
             }
         });
+    }
+
+    fn poll_ipc_requests(&mut self, ctx: &egui::Context) {
+        let Some(server) = self.ipc_server.as_ref() else {
+            return;
+        };
+        server.bind_context(ctx);
+        let batches = server.drain_requests();
+        if batches.is_empty() {
+            return;
+        }
+        for batch in batches {
+            let count = batch.len();
+            for (idx, path) in batch.into_iter().enumerate() {
+                let target_canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if let Some(existing_idx) = self
+                    .engine
+                    .documents()
+                    .iter()
+                    .position(|d| d.path.as_ref().is_some_and(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == target_canon))
+                {
+                    if idx + 1 == count {
+                        self.run_command(Command::SwitchTab { index: existing_idx });
+                    }
+                    continue;
+                }
+                if idx + 1 < count {
+                    self.run_command(Command::OpenFileLazy { path });
+                } else {
+                    self.run_command(Command::OpenFile { path });
+                }
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     fn poll_dialogs(&mut self) {
@@ -1427,6 +1469,7 @@ impl ShellApp for TextCraftApp {
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         fonts::ensure_os_fonts_installed(&ctx);
+        self.poll_ipc_requests(&ctx);
         self.poll_dialogs();
         self.poll_external_changes();
         self.handle_dropped_files(&ctx);
