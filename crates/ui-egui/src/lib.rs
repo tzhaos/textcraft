@@ -25,7 +25,7 @@ use craft_behavior::placement::Defaults;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{BodyCx, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{BodyCx, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
@@ -179,6 +179,7 @@ impl TextCraftApp {
     #[must_use]
     pub fn open_with_options(options: LaunchOptions) -> Self {
         let mut env = RootEnv::default();
+        env.values.set(MoveBandCursor::Arrow);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
 

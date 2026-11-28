@@ -111,6 +111,14 @@ impl UiDriver {
         self.settle(2);
     }
 
+    /// Moves the pointer to logical coordinates `(x, y)` and returns the resulting resolved cursor icon.
+    pub fn hover_at(&mut self, x: f32, y: f32) -> egui::CursorIcon {
+        let pos = Pos2::new(x, y);
+        self.step(vec![Event::PointerMoved(pos)]);
+        self.step(vec![Event::PointerMoved(pos)]);
+        self.frames.cursor_icon()
+    }
+
     /// Clicks at logical screen coordinates `(x, y)`.
     pub fn click_at(&mut self, x: f32, y: f32) {
         self.app.record_diagnostic(LogCategory::UiAction, "automation.click", format!("({x:.1}, {y:.1})"));
@@ -196,6 +204,11 @@ mod tests {
 
         // Initial auto-focus allows direct text input without manually clicking canvas.
         driver.send_text("Hello TextCraft 中文");
+
+        // Verify authentic OS cursors: arrow over top title/menu bar, I-beam over text body.
+        assert_eq!(driver.hover_at(20.0, 14.0), egui::CursorIcon::Default);
+        assert_eq!(driver.hover_at(320.0, 200.0), egui::CursorIcon::Text);
+
         driver.execute_command(Command::NewTab);
         assert_eq!(driver.app().tab_count(), 2);
 

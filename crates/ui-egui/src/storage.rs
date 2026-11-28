@@ -137,9 +137,10 @@ impl SuiteThemeBridge {
         let dir = if isolated { SuiteDir::memory() } else { SuiteDir::resolve(false) };
         let mut store = Store::open(&dir, StoreOptions::new(format!("textcraft {}", env!("CARGO_PKG_VERSION"))));
         let _ = store.load_selection();
+        let default_theme = ThemeId::parse("craft.pro").unwrap_or_else(|_| ThemeId::suite_default());
         let defaults = AppDefaults {
-            theme: ThemePair::same(ThemeId::suite_default()),
-            mode: ModeChoice::System,
+            theme: ThemePair::same(default_theme),
+            mode: ModeChoice::Dark,
             size: Size::Compact,
             sizes: Default::default(),
             set: ComponentSet::Productivity,

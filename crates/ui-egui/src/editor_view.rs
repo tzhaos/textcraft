@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use egui::text::LayoutJob;
 use egui::{Align2, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
 use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
@@ -373,6 +374,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             total_lines: total_buffer_lines,
         };
         handle_pointer_input(ui, &response, &geometry, frame.buffer, primary_sel, &rows, &mut actions);
+        update_editor_cursor(ui, &response, &geometry, &rows);
 
         if response.has_focus() {
             handle_keyboard_and_ime(ui, frame, primary_sel, visible_rows, state, &mut actions);
@@ -380,6 +382,23 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     });
 
     actions
+}
+
+fn update_editor_cursor(ui: &Ui, response: &egui::Response, geom: &CanvasGeometry, rows: &[VisibleRow]) {
+    if !response.hovered() {
+        return;
+    }
+    let Some(hover_pos) = ui.ctx().pointer_hover_pos() else {
+        return;
+    };
+    let icon = if geom.show_gutter && hover_pos.x <= geom.gutter_rect.max.x {
+        let over_fold = hover_pos.x >= geom.gutter_rect.max.x - FOLD_ZONE_WIDTH - 2.0
+            && rows.iter().any(|r| r.foldable && hover_pos.y >= r.line_y && hover_pos.y < r.line_y + r.line_height);
+        if over_fold { CursorIcon::PointingHand } else { CursorIcon::Default }
+    } else {
+        CursorIcon::Text
+    };
+    craft_ui::runtime::cursor::request(ui.ctx(), Cursor::System(icon), CursorPriority::Hover);
 }
 
 fn paint_fold_chevron(painter: &egui::Painter, center: Pos2, folded: bool, color: egui::Color32) {

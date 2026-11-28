@@ -32,8 +32,8 @@ fn main() -> ExitCode {
 
     let mut driver = UiDriver::new(initial, 1280.0, 800.0);
 
-    // 1. Dark theme (ArtCraft default) with Rust code open + multi-tab.
-    driver.set_appearance(ThemeId::parse("craft.artcraft").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+    // 1. Dark theme (ArtCraft Pro default) with Rust code open + multi-tab.
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
     let dark_report = match driver.capture_png(&out_dir.join("01_dark_rust.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         }
     };
 
-    // 2. Light theme with Find & Replace bar open + CJK sample tab.
+    // 2. Light theme (Pro Light) with Find & Replace bar open + CJK sample tab.
     driver.execute_command(Command::NewTab);
     driver.execute_command(Command::InsertText {
         char_idx: 0,
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
     });
     driver.execute_command(Command::SetLanguage { language: "Rust".to_owned() });
     driver.app_mut().open_find_for_automation("TextCraft", true);
-    driver.set_appearance(ThemeId::parse("craft.artcraft").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     let light_report = match driver.capture_png(&out_dir.join("02_light_find_cjk.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -60,14 +60,14 @@ fn main() -> ExitCode {
         }
     };
 
-    // 3. High-contrast Dark theme with Word Wrap enabled and long paragraph.
+    // 3. High-contrast Dark theme (Pro High Contrast) with Word Wrap enabled and long paragraph.
     driver.app_mut().close_find_for_automation();
     driver.app_mut().set_word_wrap_for_automation(true);
     driver.execute_command(Command::InsertText {
         char_idx: 0,
         text: "// High-Contrast + Word Wrap verification line: TextCraft renders long UTF-8 & 中文 lines smoothly inside authentic craft-ui AppShell slots without clipping or horizontal overflow.\n\n".to_owned(),
     });
-    driver.set_appearance(ThemeId::parse("craft.artcraft").ok(), ModeChoice::Dark, ContrastChoice::High);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::High);
     let hc_report = match driver.capture_png(&out_dir.join("03_high_contrast_wrap.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -93,7 +93,7 @@ fn main() -> ExitCode {
     driver.execute_command(Command::SetSelection { selection: textcraft_buffer::Selection::caret(alpha_paren_offset) });
     driver.execute_command(Command::AddCursorVertical { up: false });
     driver.execute_command(Command::AddCursorVertical { up: false });
-    driver.set_appearance(ThemeId::parse("craft.artcraft").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
     let edit_report = match driver.capture_png(&out_dir.join("04_editing_features.png")) {
         Ok(r) => r,
         Err(err) => {
