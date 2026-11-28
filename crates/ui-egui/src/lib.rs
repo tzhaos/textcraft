@@ -25,8 +25,9 @@ use craft_behavior::placement::Defaults;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{BodyCx, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
@@ -1086,97 +1087,107 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let zoom = ((app.editor_config.font_size / 14.0) * 100.0).round() as u32;
     let status_note = app.status_note.clone();
 
-    let mut pending_cmd: Option<Command> = None;
-    let mut toggle_wrap = false;
+    let pending_cmd: Rc<RefCell<Option<Command>>> = Rc::new(RefCell::new(None));
+    let toggle_wrap: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+    let cmd_trailing = Rc::clone(&pending_cmd);
+    let wrap_trailing = Rc::clone(&toggle_wrap);
 
-    let _ = Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
-        let caret_label = if cursor_count > 1 {
-            format!("{cursor_count} cursors · Ln {}, Col {}", pos.line + 1, pos.col + 1)
-        } else if sel.is_empty() {
-            format!("Ln {}, Col {}", pos.line + 1, pos.col + 1)
-        } else {
-            format!("Ln {}, Col {} ({} sel)", pos.line + 1, pos.col + 1, sel.len())
-        };
-        let _ = Text::new(caret_label).show(ui);
-        if bookmark_count > 0 {
-            let _ = Divider::vertical().show(ui);
-            let _ = Text::new(format!("{bookmark_count} bm")).shade(Shade::Muted).show(ui);
-        }
-        let _ = Divider::vertical().show(ui);
-        let _ = Text::new(format!("{lines} lines · {chars} chars")).shade(Shade::Muted).show(ui);
-        let _ = Divider::vertical().show(ui);
+    let caret_label = if cursor_count > 1 {
+        format!("{cursor_count} cursors · Ln {}, Col {}", pos.line + 1, pos.col + 1)
+    } else if sel.is_empty() {
+        format!("Ln {}, Col {}", pos.line + 1, pos.col + 1)
+    } else {
+        format!("Ln {}, Col {} ({} sel)", pos.line + 1, pos.col + 1, sel.len())
+    };
+    let stats_label = format!("{lines} lines · {chars} chars");
+    let zoom_label = format!("{zoom}%");
 
-        let enc_btn = Button::new(enc.label()).variant(Variant::GHOST).tooltip("File Encoding").show(ui);
-        let _ = Menu::new("Encoding").values().opened_by(&enc_btn.response, Trigger::Press).show(ui, |ui, _| {
-            let _ = MenuItem::heading("Save with Encoding").show(ui);
-            for &candidate in TextEncoding::ALL {
-                if MenuItem::new(candidate.label()).radio_mark(candidate == enc).show(ui).ran {
-                    pending_cmd = Some(Command::SetEncoding { encoding: candidate });
-                }
-            }
-            if has_path {
-                let _ = Divider::horizontal().show(ui);
-                let _ = MenuItem::heading("Reopen with Encoding").show(ui);
-                for &candidate in REOPEN_ENCODINGS {
-                    if MenuItem::new(format!("Reopen as {}", candidate.label())).show(ui).ran {
-                        pending_cmd = Some(Command::ReopenWithEncoding { encoding: candidate });
+    let _ = Bar::new("Status", BarKind::Status)
+        .trailing(move |ui, _| {
+            let _ = Row::new().gap(Gap::Section).show(ui, |ui, _| {
+                // Caret/selection readout sits leftmost inside the right-anchored trailing group:
+                // width changes expand leftward into empty middle space so nothing to its right jitters.
+                let _ = Text::new(caret_label.clone()).show(ui);
+                let _ = Divider::vertical().show(ui);
+                let _ = Text::new(stats_label.clone()).shade(Shade::Muted).show(ui);
+                let _ = Divider::vertical().show(ui);
+
+                let enc_btn = Button::new(enc.label()).variant(Variant::GHOST).tooltip("File Encoding").show(ui);
+                let _ = Menu::new("Encoding").values().opened_by(&enc_btn.response, Trigger::Press).show(ui, |ui, _| {
+                    let _ = MenuItem::heading("Save with Encoding").show(ui);
+                    for &candidate in TextEncoding::ALL {
+                        if MenuItem::new(candidate.label()).radio_mark(candidate == enc).show(ui).ran {
+                            *cmd_trailing.borrow_mut() = Some(Command::SetEncoding { encoding: candidate });
+                        }
                     }
-                }
-            }
-        });
-
-        let _ = Divider::vertical().show(ui);
-
-        let eol_btn = Button::new(eol.label()).variant(Variant::GHOST).tooltip("Line Ending").show(ui);
-        let _ = Menu::new("Line Ending").values().opened_by(&eol_btn.response, Trigger::Press).show(ui, |ui, _| {
-            for target in [LineEnding::Lf, LineEnding::CrLf, LineEnding::Cr] {
-                if MenuItem::new(target.label()).radio_mark(target == eol).show(ui).ran {
-                    pending_cmd = Some(Command::ConvertLineEnding { line_ending: target });
-                }
-            }
-        });
-
-        let _ = Divider::vertical().show(ui);
-
-        let lang_btn = Button::new(lang.clone()).variant(Variant::GHOST).tooltip("Syntax Language").show(ui);
-        let _ = Menu::new("Syntax Language").values().opened_by(&lang_btn.response, Trigger::Press).show(ui, |ui, _| {
-            for &popular in POPULAR_LANGUAGES {
-                if MenuItem::new(popular).radio_mark(lang == popular).show(ui).ran {
-                    pending_cmd = Some(Command::SetLanguage { language: popular.to_owned() });
-                }
-            }
-            let _ = Divider::horizontal().show(ui);
-            let _ = Menu::submenu_row(ui, "All Languages", |ui, _| {
-                for name in available_languages() {
-                    if MenuItem::new(name).radio_mark(lang == name).show(ui).ran {
-                        pending_cmd = Some(Command::SetLanguage { language: name.to_owned() });
+                    if has_path {
+                        let _ = Divider::horizontal().show(ui);
+                        let _ = MenuItem::heading("Reopen with Encoding").show(ui);
+                        for &candidate in REOPEN_ENCODINGS {
+                            if MenuItem::new(format!("Reopen as {}", candidate.label())).show(ui).ran {
+                                *cmd_trailing.borrow_mut() = Some(Command::ReopenWithEncoding { encoding: candidate });
+                            }
+                        }
                     }
+                });
+
+                let _ = Divider::vertical().show(ui);
+
+                let eol_btn = Button::new(eol.label()).variant(Variant::GHOST).tooltip("Line Ending").show(ui);
+                let _ = Menu::new("Line Ending").values().opened_by(&eol_btn.response, Trigger::Press).show(ui, |ui, _| {
+                    for target in [LineEnding::Lf, LineEnding::CrLf, LineEnding::Cr] {
+                        if MenuItem::new(target.label()).radio_mark(target == eol).show(ui).ran {
+                            *cmd_trailing.borrow_mut() = Some(Command::ConvertLineEnding { line_ending: target });
+                        }
+                    }
+                });
+
+                let _ = Divider::vertical().show(ui);
+
+                let lang_btn = Button::new(lang.clone()).variant(Variant::GHOST).tooltip("Syntax Language").show(ui);
+                let _ = Menu::new("Syntax Language").values().opened_by(&lang_btn.response, Trigger::Press).show(ui, |ui, _| {
+                    for &popular in POPULAR_LANGUAGES {
+                        if MenuItem::new(popular).radio_mark(lang == popular).show(ui).ran {
+                            *cmd_trailing.borrow_mut() = Some(Command::SetLanguage { language: popular.to_owned() });
+                        }
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    let _ = Menu::submenu_row(ui, "All Languages", |ui, _| {
+                        for name in available_languages() {
+                            if MenuItem::new(name).radio_mark(lang == name).show(ui).ran {
+                                *cmd_trailing.borrow_mut() = Some(Command::SetLanguage { language: name.to_owned() });
+                            }
+                        }
+                    });
+                });
+
+                let _ = Divider::vertical().show(ui);
+
+                let wrap_label = if word_wrap { "Wrap: On" } else { "Wrap: Off" };
+                if Button::new(wrap_label).room_for("Wrap: Off").variant(Variant::GHOST).tooltip("Toggle Word Wrap").show(ui).clicked() {
+                    *wrap_trailing.borrow_mut() = true;
                 }
+
+                let _ = Divider::vertical().show(ui);
+                let _ = Text::new(zoom_label.clone()).sample("100%").shade(Shade::Muted).show(ui);
             });
+        })
+        .show(ui, |ui, _| {
+            if read_only {
+                let _ = Badge::new("RO").show(ui);
+                let _ = Divider::vertical().show(ui);
+            }
+            if bookmark_count > 0 {
+                let _ = Text::new(format!("{bookmark_count} bm")).shade(Shade::Muted).show(ui);
+                let _ = Divider::vertical().show(ui);
+            }
+            let _ = Text::new(status_note.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
         });
 
-        let _ = Divider::vertical().show(ui);
-
-        let wrap_label = if word_wrap { "Wrap: On" } else { "Wrap: Off" };
-        if Button::new(wrap_label).variant(Variant::GHOST).tooltip("Toggle Word Wrap").show(ui).clicked() {
-            toggle_wrap = true;
-        }
-
-        if read_only {
-            let _ = Divider::vertical().show(ui);
-            let _ = Badge::new("RO").show(ui);
-        }
-
-        let _ = Divider::vertical().show(ui);
-        let _ = Text::new(format!("{zoom}%")).shade(Shade::Muted).show(ui);
-        let _ = Divider::vertical().show(ui);
-        let _ = Text::new(status_note.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
-    });
-
-    if let Some(cmd) = pending_cmd {
+    if let Some(cmd) = pending_cmd.borrow_mut().take() {
         app.run_command(cmd);
     }
-    if toggle_wrap {
+    if *toggle_wrap.borrow() {
         app.editor_config.word_wrap = !app.editor_config.word_wrap;
         app.settings_dirty = true;
         app.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", app.editor_config.word_wrap));
