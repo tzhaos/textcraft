@@ -42,6 +42,8 @@ pub struct Document {
     pub bookmarks: BTreeSet<usize>,
     /// Zero-based starting line indices of currently folded code blocks.
     pub folded_lines: BTreeSet<usize>,
+    /// `true` when this background tab has not yet read its backing file from disk.
+    pub pending_load: bool,
     /// `true` if encoding metadata changed since the last save.
     encoding_dirty: bool,
 }
@@ -50,7 +52,7 @@ impl Document {
     /// Returns `true` when the document has unsaved text or encoding changes.
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
-        self.buffer.is_dirty() || self.encoding_dirty
+        !self.pending_load && (self.buffer.is_dirty() || self.encoding_dirty)
     }
 
     fn clamp_line_markers(&mut self) {
@@ -71,6 +73,8 @@ pub enum Command {
     SwitchTab { index: usize },
     /// Opens a file from disk into a new tab with automatic encoding detection.
     OpenFile { path: PathBuf },
+    /// Registers a file tab lazily without reading disk until the tab is activated.
+    OpenFileLazy { path: PathBuf },
     /// Re-reads the active file from disk using an explicit `encoding`.
     ReopenWithEncoding { encoding: TextEncoding },
     /// Inserts text into the active document at `char_idx`.
@@ -241,7 +245,13 @@ impl Engine {
             .documents
             .iter()
             .map(|doc| {
-                let draft_text = if doc.path.is_none() || doc.is_dirty() { Some(doc.buffer.text()) } else { None };
+                let draft_text = if doc.pending_load {
+                    None
+                } else if doc.path.is_none() || doc.is_dirty() {
+                    Some(doc.buffer.text())
+                } else {
+                    None
+                };
                 SavedTab {
                     title: doc.title.clone(),
                     path: doc.path.clone(),
@@ -262,20 +272,32 @@ impl Engine {
     pub fn from_snapshot(snapshot: SessionSnapshot) -> Self {
         let mut engine = Self { next_id: 1, untitled_counter: 0, documents: Vec::new(), active_index: None };
 
-        for tab in snapshot.tabs {
-            let (mut buffer, dirty) = match (&tab.draft_text, &tab.path) {
+        let active_target = snapshot.active_index.unwrap_or(0).min(snapshot.tabs.len().saturating_sub(1));
+        for (idx, tab) in snapshot.tabs.into_iter().enumerate() {
+            let is_active = idx == active_target;
+            let (mut buffer, dirty, pending_load) = match (&tab.draft_text, &tab.path) {
                 (Some(draft), _) => {
                     let mut buf = TextBuffer::from_text(draft);
                     buf.set_line_ending(tab.line_ending);
-                    (buf, tab.path.is_some() || !draft.is_empty())
+                    (buf, tab.path.is_some() || !draft.is_empty(), false)
+                }
+                (None, Some(path)) if !is_active => {
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let mut buf = TextBuffer::new();
+                    buf.set_line_ending(tab.line_ending);
+                    (buf, false, true)
                 }
                 (None, Some(path)) => match read_file_with(path, tab.encoding) {
-                    Ok(decoded) => (TextBuffer::from_text(&decoded.text), false),
+                    Ok(decoded) => (TextBuffer::from_text(&decoded.text), false, false),
                     Err(_) => continue,
                 },
-                (None, None) => (TextBuffer::new(), false),
+                (None, None) => (TextBuffer::new(), false, false),
             };
-            buffer.set_primary_selection(tab.primary_selection);
+            if !pending_load {
+                buffer.set_primary_selection(tab.primary_selection);
+            }
             if !dirty {
                 buffer.mark_saved();
             }
@@ -290,6 +312,7 @@ impl Engine {
                 read_only: tab.read_only,
                 bookmarks: BTreeSet::new(),
                 folded_lines: BTreeSet::new(),
+                pending_load,
                 encoding_dirty: dirty,
             });
         }
@@ -299,6 +322,7 @@ impl Engine {
         } else {
             let clamped = snapshot.active_index.unwrap_or(0).min(engine.documents.len().saturating_sub(1));
             engine.active_index = Some(clamped);
+            let _ = engine.hydrate_index(clamped);
         }
         engine
     }
@@ -324,6 +348,7 @@ impl Engine {
             Command::CloseTab { index } => self.cmd_close_tab(index),
             Command::SwitchTab { index } => self.cmd_switch_tab(index),
             Command::OpenFile { path } => self.cmd_open_file(path),
+            Command::OpenFileLazy { path } => self.cmd_open_file_lazy(path),
             Command::ReopenWithEncoding { encoding } => self.cmd_reopen_with_encoding(encoding),
             Command::InsertText { char_idx, text } => self.cmd_edit(|doc| doc.buffer.insert(char_idx, &text), "Inserted text"),
             Command::DeleteRange { start, end } => self.cmd_edit(|doc| doc.buffer.remove(start, end), "Deleted range"),
@@ -386,8 +411,31 @@ impl Engine {
         if !self.set_active_index(index) {
             return Err(EngineError::InvalidTabIndex { index });
         }
+        self.hydrate_index(index)?;
         let id = self.active_document().map(|d| d.id);
         Ok(outcome(id, "Switched active tab"))
+    }
+
+    fn hydrate_index(&mut self, index: usize) -> Result<(), EngineError> {
+        let Some(doc) = self.documents.get_mut(index) else {
+            return Ok(());
+        };
+        if !doc.pending_load {
+            return Ok(());
+        }
+        let Some(path) = doc.path.clone() else {
+            doc.pending_load = false;
+            return Ok(());
+        };
+        let decoded = read_file_auto(&path)?;
+        let mut buffer = TextBuffer::from_text(&decoded.text);
+        buffer.mark_saved();
+        doc.buffer = buffer;
+        doc.encoding = decoded.encoding;
+        doc.read_only = doc.read_only || decoded.is_binary;
+        doc.pending_load = false;
+        doc.encoding_dirty = false;
+        Ok(())
     }
 
     fn cmd_open_file(&mut self, path: PathBuf) -> Result<CommandOutcome, EngineError> {
@@ -407,11 +455,35 @@ impl Engine {
             read_only: decoded.is_binary,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
+            pending_load: false,
             encoding_dirty: false,
         };
         self.documents.push(doc);
         self.active_index = Some(self.documents.len().saturating_sub(1));
         Ok(outcome(Some(id), "Opened file"))
+    }
+
+    fn cmd_open_file_lazy(&mut self, path: PathBuf) -> Result<CommandOutcome, EngineError> {
+        let title = file_title(&path);
+        let syntax_name = detect_syntax_name(&path);
+        let id = self.alloc_id();
+        let mut buffer = TextBuffer::new();
+        buffer.mark_saved();
+        let doc = Document {
+            id,
+            title,
+            path: Some(path),
+            buffer,
+            encoding: TextEncoding::Utf8,
+            syntax_name,
+            read_only: false,
+            bookmarks: BTreeSet::new(),
+            folded_lines: BTreeSet::new(),
+            pending_load: true,
+            encoding_dirty: false,
+        };
+        self.documents.push(doc);
+        Ok(outcome(Some(id), "Queued background tab"))
     }
 
     fn cmd_reopen_with_encoding(&mut self, encoding: TextEncoding) -> Result<CommandOutcome, EngineError> {
@@ -774,6 +846,7 @@ impl Engine {
             read_only: false,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
+            pending_load: false,
             encoding_dirty: false,
         };
         self.documents.push(doc);
@@ -900,5 +973,33 @@ mod tests {
         engine.execute(Command::SetSelection { selection: textcraft_buffer::Selection::caret(0) }).unwrap();
         engine.execute(Command::ToggleLineComment).unwrap();
         assert!(engine.active_document().unwrap().buffer.line_without_eol(0).unwrap().starts_with("// "));
+    }
+
+    #[test]
+    fn lazy_session_restore_hydrates_only_on_tab_switch() {
+        let dir = tempdir().unwrap();
+        let f1 = dir.path().join("first.txt");
+        let f2 = dir.path().join("second.txt");
+        let session_file = dir.path().join("session.json");
+        std::fs::write(&f1, "content one").unwrap();
+        std::fs::write(&f2, "content two").unwrap();
+
+        let mut engine = Engine::new();
+        engine.execute(Command::OpenFile { path: f1 }).unwrap();
+        engine.execute(Command::OpenFile { path: f2 }).unwrap();
+        engine.execute(Command::CloseTab { index: 0 }).unwrap(); // close Untitled
+        engine.save_session(&session_file).unwrap();
+
+        let mut restored = Engine::load_session(&session_file).unwrap();
+        assert_eq!(restored.documents().len(), 2);
+        // Active tab (index 1) hydrated immediately; background tab (index 0) stays lazy.
+        assert!(restored.documents()[0].pending_load);
+        assert!(restored.documents()[0].buffer.is_empty());
+        assert!(!restored.documents()[1].pending_load);
+        assert_eq!(restored.documents()[1].buffer.text(), "content two");
+
+        restored.execute(Command::SwitchTab { index: 0 }).unwrap();
+        assert!(!restored.documents()[0].pending_load);
+        assert_eq!(restored.documents()[0].buffer.text(), "content one");
     }
 }

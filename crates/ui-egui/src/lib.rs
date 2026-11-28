@@ -207,8 +207,10 @@ impl TextCraftApp {
         }
 
         let mut opened_cli_files = false;
-        for path in options.initial_files {
-            match engine.execute(Command::OpenFile { path: path.clone() }) {
+        let file_count = options.initial_files.len();
+        for (idx, path) in options.initial_files.into_iter().enumerate() {
+            let cmd = if idx + 1 < file_count { Command::OpenFileLazy { path: path.clone() } } else { Command::OpenFile { path: path.clone() } };
+            match engine.execute(cmd) {
                 Ok(outcome) => {
                     watcher.watch_file(&path);
                     record_recent_file(&mut recent_files, path);
