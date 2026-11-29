@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod icon;
+
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -126,8 +128,15 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        "icon" => {
+            if icon::run_icon_build() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         other => {
-            eprintln!("unknown xtask command `{other}` (supported: check, audit, screenshot, bench)");
+            eprintln!("unknown xtask command `{other}` (supported: check, audit, screenshot, bench, icon)");
             ExitCode::FAILURE
         }
     }

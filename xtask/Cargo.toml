@@ -10,3 +10,8 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+png = { workspace = true }
+resvg = { workspace = true }
+tiny-skia = { workspace = true }

@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="tile">
+      <rect width="512" height="512" rx="112"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <!-- ArtCraft Office Suite geometric stationery field (TextCraft Teal) -->
+    <rect width="512" height="512" fill="#0E8A8A"/>
+
+    <!-- Tilted spiral notebook -->
+    <g transform="rotate(-5 234 258)">
+      <!-- Hard graphic offset shadow -->
+      <rect x="116" y="88" width="268" height="352" rx="28" fill="#0b0b0c"/>
+
+      <!-- Notebook paper body -->
+      <rect x="102" y="74" width="268" height="352" rx="28"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="15" stroke-linejoin="round"/>
+
+      <!-- Left binding margin rule -->
+      <line x1="154" y1="81" x2="154" y2="419"
+            stroke="#0b0b0c" stroke-width="13"/>
+
+      <!-- Four bold spiral binder rings -->
+      <rect x="74" y="118" width="56" height="22" rx="11"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
+      <rect x="74" y="190" width="56" height="22" rx="11"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
+      <rect x="74" y="262" width="56" height="22" rx="11"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
+      <rect x="74" y="334" width="56" height="22" rx="11"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
+
+      <!-- Heading bar + ruled text lines -->
+      <rect x="184" y="120" width="144" height="28" rx="14"
+            fill="#0E8A8A" stroke="#0b0b0c" stroke-width="11"/>
+      <line x1="188" y1="194" x2="332" y2="194"
+            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
+      <line x1="188" y1="248" x2="314" y2="248"
+            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
+      <line x1="188" y1="302" x2="264" y2="302"
+            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
+      <line x1="188" y1="356" x2="226" y2="356"
+            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
+    </g>
+
+    <!-- Diagonal geometric pencil (overlapping lower-right foreground) -->
+    <g transform="translate(352 288) rotate(36)">
+      <!-- Uniform hard graphic offset shadow -->
+      <g transform="translate(10 12)">
+        <path d="M-31 -126 C-31 -141 -18 -150 0 -150 C18 -150 31 -141 31 -126 L31 66 L0 138 L-31 66 Z"
+              fill="#0b0b0c" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+      </g>
+
+      <!-- Main pencil barrel (TextCraft Teal) -->
+      <rect x="-31" y="-82" width="62" height="148"
+            fill="#0E8A8A" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+
+      <!-- Center hexagonal facet ridge -->
+      <line x1="0" y1="-82" x2="0" y2="66"
+            stroke="#0b0b0c" stroke-width="11"/>
+
+      <!-- Eraser cap -->
+      <path d="M-31 -108 L-31 -126 C-31 -141 -18 -150 0 -150 C18 -150 31 -141 31 -126 L31 -108 Z"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+
+      <!-- Metal ferrule band -->
+      <rect x="-31" y="-110" width="62" height="30"
+            fill="#efe9dc" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+
+      <!-- Sharpened wood cone -->
+      <polygon points="-31,66 31,66 0,138"
+               fill="#efe9dc" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+
+      <!-- Graphite tip -->
+      <polygon points="-13,108 13,108 0,138"
+               fill="#0b0b0c" stroke="#0b0b0c" stroke-width="6" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

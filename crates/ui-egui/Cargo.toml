@@ -26,6 +26,7 @@ craft-window = { workspace = true }
 dirs = { workspace = true }
 egui = { workspace = true }
 notify = { workspace = true }
+png = { workspace = true }
 rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod app_icon;
 #[cfg(feature = "snapshot")]
 pub mod automation;
 pub mod command_palette;
@@ -2107,6 +2108,7 @@ impl ShellApp for TextCraftApp {
 
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        app_icon::ensure_window_icon_installed(&ctx);
         fonts::ensure_os_fonts_installed(&ctx);
         let warmup_ctx = ctx.clone();
         warm_up_background(move || warmup_ctx.request_repaint());

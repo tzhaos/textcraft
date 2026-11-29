@@ -38,7 +38,7 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 
 ## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity
 > *True drop-in Windows Notepad replacement.*
-- [ ] **ArtCraft 3-Color Engraving SVG App Icon** (`512x512`, `rx=112`, `#0b0b0c` ink + `#efe9dc` paper + TextCraft field color) + Windows `.ico` resource embedding
+- [x] **ArtCraft 3-Color Geometric Stationery SVG App Icon** (notebook & pencil, `512x512`, `rx=112`, `#0b0b0c` ink + `#efe9dc` paper + `#0E8A8A` TextCraft teal) + pure-Rust Windows `.ico` resource embedding (`xtask icon` + `apps/textcraft/build.rs`)
 - [ ] **Windows File Associations & Explorer Context Menu**: zero-admin user-scope (`HKCU`) ProgID & right-click "Edit with TextCraft" registration, plus MSIX/WiX packaging hook for Windows 11 top-level context menu
 - [ ] **Optional Warm-Tray Mode** (off by default): opt-in minimize-to-tray for instant wakeup without imposing background residency
 
