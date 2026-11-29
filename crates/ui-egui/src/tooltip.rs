@@ -5,7 +5,8 @@
 
 use std::time::Duration;
 
-use egui::{Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, Response, Shadow, Stroke, StrokeKind, Ui, Vec2};
+use egui::epaint::PathShape;
+use egui::{Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, Response, Shadow, Stroke, Ui, Vec2};
 
 use crate::palette::EditorPalette;
 
@@ -108,6 +109,35 @@ pub fn show_codex_tooltip_rect(
     paint_tooltip_pill(ctx, anchor_id, anchor_rect, label, shortcut, placement, palette);
 }
 
+/// Paints a high-resolution anti-aliased rounded rectangle (16 arc segments per corner, <0.02px
+/// chord deviation) to eliminate the polygonal faceting of `egui`'s default coarse corner tessellation.
+pub fn paint_smooth_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32, stroke: Stroke) {
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    if r <= 0.5 {
+        painter.rect_filled(rect, 0.0, fill);
+        if stroke.width > 0.0 {
+            painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+        }
+        return;
+    }
+    const SEGMENTS_PER_CORNER: usize = 16;
+    let mut pts = Vec::with_capacity((SEGMENTS_PER_CORNER + 1) * 4);
+    let corners = [
+        (Pos2::new(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, std::f32::consts::PI + std::f32::consts::FRAC_PI_2),
+    ];
+    for (center, start_angle, end_angle) in corners {
+        for i in 0..=SEGMENTS_PER_CORNER {
+            let t = i as f32 / SEGMENTS_PER_CORNER as f32;
+            let angle = start_angle + (end_angle - start_angle) * t;
+            pts.push(Pos2::new(center.x + r * angle.cos(), center.y + r * angle.sin()));
+        }
+    }
+    painter.add(PathShape::convex_polygon(pts, fill, stroke));
+}
+
 fn paint_tooltip_pill(
     ctx: &egui::Context,
     anchor_id: Id,
@@ -145,9 +175,9 @@ fn paint_tooltip_pill(
     let pos = compute_clamped_position(anchor, pill_size, screen, placement);
 
     let bg = if palette.is_dark { Color32::from_rgb(38, 41, 49) } else { Color32::from_rgb(25, 26, 30) };
-    let border = if palette.is_dark { Color32::from_rgb(66, 70, 82) } else { Color32::from_rgb(44, 46, 52) };
+    let border = if palette.is_dark { Stroke::new(1.0, Color32::from_rgb(66, 70, 82)) } else { Stroke::NONE };
     let key_bg = Color32::from_rgba_unmultiplied(255, 255, 255, if palette.is_dark { 34 } else { 38 });
-    let shadow_alpha = if palette.is_dark { 130 } else { 52 };
+    let shadow_alpha = if palette.is_dark { 130 } else { 44 };
 
     let area = Area::new(Id::NULL.with(("textcraft_codex_tooltip", anchor_id)))
         .order(Order::Tooltip)
@@ -157,11 +187,9 @@ fn paint_tooltip_pill(
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(pill_size, egui::Sense::hover());
             let painter = ui.painter();
-            let radius = CornerRadius::same(10);
             let shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(shadow_alpha) };
-            painter.add(shadow.as_shape(rect, radius));
-            painter.rect_filled(rect, radius, bg);
-            painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+            painter.add(shadow.as_shape(rect, CornerRadius::same(10)));
+            paint_smooth_rounded_rect(painter, rect, 10.0, bg, border);
 
             let label_pos = Pos2::new(rect.min.x + pad_l, rect.center().y - label_galley.size().y * 0.5);
             painter.galley(label_pos, label_galley, label_color);
@@ -169,7 +197,7 @@ fn paint_tooltip_pill(
             if let (Some(kg), Some(ks)) = (key_galley, key_size) {
                 let key_x = rect.max.x - pad_r - ks.x;
                 let key_rect = Rect::from_min_size(Pos2::new(key_x, rect.center().y - ks.y * 0.5), ks);
-                painter.rect_filled(key_rect, CornerRadius::same(6), key_bg);
+                paint_smooth_rounded_rect(painter, key_rect, 6.0, key_bg, Stroke::NONE);
                 painter.text(key_rect.center(), Align2::CENTER_CENTER, kg.text(), FontId::proportional(12.0), key_color);
             }
         });

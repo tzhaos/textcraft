@@ -83,7 +83,7 @@ use crate::storage::{
     PersistedSettings, SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file,
     save_persisted_settings,
 };
-use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
+use crate::tooltip::{TooltipPlacement, paint_smooth_rounded_rect, show_codex_tooltip_placed};
 use crate::watcher::FileWatcher;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
@@ -1689,11 +1689,15 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let palette = EditorPalette::resolve_from_ui(ui);
     let is_dark = palette.is_dark;
     let menus = build_top_menus(app);
+    // TitleBar spans `title_slot_rect` (34px) with a 1px bottom divider; centering on its
+    // exact midpoint guarantees equal top & bottom outer spacing (4px top / 4px bottom).
+    let title_slot_rect = ui.available_rect_before_wrap();
+    let bar_center_y = title_slot_rect.center().y;
 
     let out = TitleBar::new().show_fitted(
         ui,
         |ui, _| {
-            if let Some(action) = show_unified_menu_bar(ui, &menus, &palette) {
+            if let Some(action) = show_unified_menu_bar(ui, &menus, bar_center_y, &palette) {
                 chosen_action = Some(action);
             }
         },
@@ -1804,7 +1808,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(7), chrome_bar_hover_bg(&palette));
+            paint_smooth_rounded_rect(ui.painter(), rect, 7.0, chrome_bar_hover_bg(&palette), egui::Stroke::NONE);
         }
         let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, palette.text_normal);

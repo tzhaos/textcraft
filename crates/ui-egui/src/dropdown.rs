@@ -10,6 +10,7 @@ use egui::{
 
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
+use crate::tooltip::paint_smooth_rounded_rect;
 
 const CARD_RADIUS: u8 = 12;
 const ROW_RADIUS: u8 = 8;
@@ -531,7 +532,7 @@ pub struct TopMenu<T> {
 /// Renders TextCraft's unified modern rounded MenuBar so top menus, submenus, Settings dropdowns,
 /// and Status Bar pickers all share the exact same 12px card, 8px inset rounded-rectangle hover,
 /// crisp right-aligned checkmarks, and uniform 13px typography.
-pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palette: &EditorPalette) -> Option<T> {
+pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_center_y: f32, palette: &EditorPalette) -> Option<T> {
     let ctx = ui.ctx().clone();
     let is_sizing = ui.is_sizing_pass();
     let current_pass = ctx.cumulative_pass_nr();
@@ -544,18 +545,17 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let slot_h = ui.available_height().clamp(30.0, 44.0);
         let btn_h = 24.0;
         let font = FontId::proportional(13.5);
         for (idx, menu) in menus.iter().enumerate() {
             let label = clean_menu_label(&menu.title);
             let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal));
             let w = (galley.size().x + 20.0).max(46.0);
-            let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(w, slot_h), Sense::hover());
+            let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(w, btn_h), Sense::hover());
             if is_sizing {
                 continue;
             }
-            let rect = Rect::from_center_size(slot_rect.center(), Vec2::new(w, btn_h));
+            let rect = Rect::from_center_size(Pos2::new(slot_rect.center().x, bar_center_y.round()), Vec2::new(w, btn_h));
             let resp = ui.interact(rect, ui.make_persistent_id(("textcraft_menubar_title", idx)), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_str()));
             if resp.hovered() {
@@ -564,8 +564,7 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
 
             let is_open = open_idx == Some(idx);
             if is_open || resp.hovered() {
-                let bg = chrome_bar_hover_bg(palette);
-                ui.painter().rect_filled(rect, CornerRadius::same(ROW_RADIUS), bg);
+                paint_smooth_rounded_rect(ui.painter(), rect, f32::from(ROW_RADIUS), chrome_bar_hover_bg(palette), Stroke::NONE);
             }
             let text_pos = Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
             ui.painter().galley(text_pos, galley, palette.text_normal);
