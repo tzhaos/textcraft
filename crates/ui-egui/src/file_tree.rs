@@ -14,6 +14,8 @@ use craft_ui::text::TextField;
 use egui::{ScrollArea, Ui};
 
 use crate::i18n::tr;
+use crate::palette::EditorPalette;
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules", ".idea", ".vscode", "dist", "build"];
 const MAX_ENTRIES_PER_DIR: usize = 300;
@@ -134,15 +136,22 @@ pub fn show_file_tree_sidebar(ui: &mut Ui, state: &mut FileTreeState, active_pat
 
     ui.vertical(|ui| {
         ui.add_space(4.0);
+        let tree_palette = EditorPalette::resolve_from_ui(ui);
         let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
             let _ = Text::new(tr("Explorer")).show(ui);
-            if Button::new(tr("Folder…")).variant(Variant::GHOST).tooltip(tr("Open Workspace Folder")).show(ui).clicked() {
+            let folder_btn = Button::new(tr("Folder…")).variant(Variant::GHOST).show(ui);
+            show_codex_tooltip_placed(ui, &folder_btn.response, tr("Open Workspace Folder"), None, TooltipPlacement::Below, &tree_palette);
+            if folder_btn.clicked() {
                 event = Some(FileTreeEvent::BrowseRoot);
             }
-            if Button::new(tr("Reload")).variant(Variant::GHOST).tooltip(tr("Refresh Workspace Tree")).show(ui).clicked() {
+            let reload_btn = Button::new(tr("Reload")).variant(Variant::GHOST).show(ui);
+            show_codex_tooltip_placed(ui, &reload_btn.response, tr("Refresh Workspace Tree"), None, TooltipPlacement::Below, &tree_palette);
+            if reload_btn.clicked() {
                 state.refresh();
             }
-            if IconButton::new(IconId::new("close")).label(tr("Close")).tooltip(tr("Hide Sidebar (Ctrl+B)")).show(ui).clicked() {
+            let close_btn = IconButton::new(IconId::new("close")).label(tr("Close")).show(ui);
+            show_codex_tooltip_placed(ui, &close_btn.response, tr("Hide Sidebar"), Some("Ctrl+B"), TooltipPlacement::Below, &tree_palette);
+            if close_btn.clicked() {
                 event = Some(FileTreeEvent::Close);
             }
         });

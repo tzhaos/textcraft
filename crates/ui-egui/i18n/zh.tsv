@@ -171,19 +171,23 @@
 	No results	无结果
 	Invalid	语法无效
 	Toggle Replace (Ctrl+H)	展开 / 收起替换栏 (Ctrl+H)
+	Toggle Replace	展开 / 收起替换栏
 	Match Case	区分大小写
 	Match Whole Word	全词匹配
 	Use Regular Expression (click cycles Regex / Extended \n / Literal)	使用正则表达式（点击切换 正则 / 转义 \n / 纯文本）
 	Regular Expression Active (click for Extended \n)	已启用正则表达式（点击切换为转义 \n）
 	Extended Escapes (\n, \t) Active (click for Literal)	已启用转义字符 (\n, \t)（点击切换为纯文本）
 	Previous Match (Shift+Enter)	上一个匹配项 (Shift+Enter)
+	Previous Match	上一个匹配项
 	Next Match (Enter)	下一个匹配项 (Enter)
+	Next Match	下一个匹配项
 	Line Actions (Mark / Extract / Filter)	行批量操作（书签 / 提取 / 过滤）
 	Bookmark All Matching Lines	为所有匹配行添加书签
 	Extract Matching Lines to New Tab	提取匹配行到新标签页
 	Filter: Keep Matching Lines	过滤：仅保留匹配行
 	Close (Esc)	关闭 (Esc)
 	Replace (Enter)	替换当前项 (Enter)
+	Replace Current	替换当前项
 	Replace All	全部替换
 	Line (1..={max})	行号 (1..={max})
 	Go	跳转
@@ -211,6 +215,7 @@
 	Reload	刷新
 	Refresh Workspace Tree	刷新工作区文件树
 	Hide Sidebar (Ctrl+B)	隐藏侧边栏 (Ctrl+B)
+	Hide Sidebar	隐藏侧边栏
 	Filter files…	筛选文件名…
 
 # Diff Viewer
@@ -220,7 +225,9 @@
 	Prev	上一处
 	Next	下一处
 	Previous Hunk (Shift+F7)	上一处差异 (Shift+F7)
+	Previous Hunk	上一处差异
 	Next Hunk (F7)	下一处差异 (F7)
+	Next Hunk	下一处差异
 	Swap	互换左右
 	Swap Left and Right	互换左右两侧文本
 	Close Diff View (Esc)	关闭对比视图 (Esc)

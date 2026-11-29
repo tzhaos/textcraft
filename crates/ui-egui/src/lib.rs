@@ -21,6 +21,7 @@ pub mod settings_view;
 pub mod single_instance;
 pub mod split;
 pub mod storage;
+pub mod tooltip;
 pub mod watcher;
 
 use std::cell::RefCell;
@@ -85,6 +86,7 @@ use crate::storage::{
     PersistedSettings, SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file,
     save_persisted_settings,
 };
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::watcher::FileWatcher;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
@@ -1749,7 +1751,9 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             }
             let icon = if is_dark { IconId::new("sun") } else { IconId::new("moon") };
             let tip = if is_dark { tr("Switch to Light Mode") } else { tr("Switch to Dark Mode") };
-            if IconButton::new(icon).label(tip).tooltip(tip).show(ui).clicked() {
+            let theme_btn = IconButton::new(icon).label(tip).show(ui);
+            show_codex_tooltip_placed(ui, &theme_btn.response, tip, None, TooltipPlacement::Below, &palette);
+            if theme_btn.clicked() {
                 toggle_mode = true;
             }
         },
@@ -1842,7 +1846,10 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 let _ = Text::new(stats_label.clone()).shade(Shade::Muted).show(ui);
                 let _ = Divider::vertical().show(ui);
 
-                let enc_btn = Button::new(enc.label()).variant(Variant::GHOST).tooltip(tr("File Encoding")).show(ui);
+                let enc_btn = Button::new(enc.label()).variant(Variant::GHOST).show(ui);
+                if !is_dropdown_open(ui.ctx(), "status_encoding") {
+                    show_codex_tooltip_placed(ui, &enc_btn.response, tr("File Encoding"), None, TooltipPlacement::Above, &palette);
+                }
                 if enc_btn.clicked() {
                     toggle_dropdown(ui.ctx(), "status_encoding");
                 }
@@ -1883,7 +1890,10 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 
                 let _ = Divider::vertical().show(ui);
 
-                let eol_btn = Button::new(eol.label()).variant(Variant::GHOST).tooltip(tr("Line Ending")).show(ui);
+                let eol_btn = Button::new(eol.label()).variant(Variant::GHOST).show(ui);
+                if !is_dropdown_open(ui.ctx(), "status_line_ending") {
+                    show_codex_tooltip_placed(ui, &eol_btn.response, tr("Line Ending"), None, TooltipPlacement::Above, &palette);
+                }
                 if eol_btn.clicked() {
                     toggle_dropdown(ui.ctx(), "status_line_ending");
                 }
@@ -1912,7 +1922,10 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 
                 let _ = Divider::vertical().show(ui);
 
-                let lang_btn = Button::new(lang.clone()).variant(Variant::GHOST).tooltip(tr("Syntax Language")).show(ui);
+                let lang_btn = Button::new(lang.clone()).variant(Variant::GHOST).show(ui);
+                if !is_dropdown_open(ui.ctx(), "status_syntax_language") {
+                    show_codex_tooltip_placed(ui, &lang_btn.response, tr("Syntax Language"), None, TooltipPlacement::Above, &palette);
+                }
                 if lang_btn.clicked() {
                     toggle_dropdown(ui.ctx(), "status_syntax_language");
                 }
@@ -1955,7 +1968,9 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 let _ = Divider::vertical().show(ui);
 
                 let wrap_label = if word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
-                if Button::new(wrap_label).room_for(tr("Wrap: Off")).variant(Variant::GHOST).tooltip(tr("Toggle Word Wrap")).show(ui).clicked() {
+                let wrap_btn = Button::new(wrap_label).room_for(tr("Wrap: Off")).variant(Variant::GHOST).show(ui);
+                show_codex_tooltip_placed(ui, &wrap_btn.response, tr("Toggle Word Wrap"), Some("Alt+Z"), TooltipPlacement::Above, &palette);
+                if wrap_btn.clicked() {
                     *wrap_trailing.borrow_mut() = true;
                 }
 
@@ -1966,20 +1981,23 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         .show(ui, |ui, _| {
             let mut has_leading = false;
             if read_only {
-                let _ = Badge::new(tr("Read-Only"))
-                    .variant(Variant::look(Emphasis::Soft, Tone::Warn))
-                    .tooltip(tr("Document is Read-Only (toggle via Edit -> Read-Only Mode)"))
-                    .show(ui);
+                let badge = Badge::new(tr("Read-Only")).variant(Variant::look(Emphasis::Soft, Tone::Warn)).show(ui);
+                show_codex_tooltip_placed(
+                    ui,
+                    &badge,
+                    tr("Document is Read-Only (toggle via Edit -> Read-Only Mode)"),
+                    None,
+                    TooltipPlacement::Above,
+                    &palette,
+                );
                 has_leading = true;
             }
             if large_file {
                 if has_leading {
                     let _ = Divider::vertical().show(ui);
                 }
-                let _ = Badge::new(tr("Large File"))
-                    .variant(Variant::look(Emphasis::Soft, Tone::Info))
-                    .tooltip(tr("Large File Protection Mode active (>16 MiB)"))
-                    .show(ui);
+                let badge = Badge::new(tr("Large File")).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
+                show_codex_tooltip_placed(ui, &badge, tr("Large File Protection Mode active (>16 MiB)"), None, TooltipPlacement::Above, &palette);
                 has_leading = true;
             }
             if bookmark_count > 0 {

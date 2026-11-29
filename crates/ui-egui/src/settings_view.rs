@@ -18,6 +18,7 @@ use crate::editor_view::EditorConfig;
 use crate::fonts::available_mono_fonts;
 use crate::i18n::{LanguagePref, tr, tr_fmt};
 use crate::palette::EditorPalette;
+use crate::tooltip::show_codex_tooltip;
 
 /// Reserved virtual [`DocumentId`] representing the built-in Settings tab inside any tab strip.
 pub const SETTINGS_DOC_ID: DocumentId = DocumentId(u64::MAX);
@@ -655,14 +656,20 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
             if matches_filter(filter, &["font size", "zoom", "typography", "editor", "字号", "缩放"]) {
                 card_setting_row(ui, &mut first, palette, tr("Font Size"), tr("Editor monospace typography size (9–32 pt)."), |ui| {
                     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                        if Button::new("-").variant(FILLED).tooltip(tr("Decrease Font Size")).show(ui).clicked() {
+                        let dec_btn = Button::new("-").variant(FILLED).show(ui);
+                        show_codex_tooltip(ui, &dec_btn.response, tr("Decrease Font Size"), Some("Ctrl+-"), palette);
+                        if dec_btn.clicked() {
                             actions.push(SettingsAction::SetFontSize((snap.editor.font_size - 1.0).max(9.0)));
                         }
                         let _ = Text::new(format!("{:.0} pt", snap.editor.font_size)).sample("14 pt").show(ui);
-                        if Button::new("+").variant(FILLED).tooltip(tr("Increase Font Size")).show(ui).clicked() {
+                        let inc_btn = Button::new("+").variant(FILLED).show(ui);
+                        show_codex_tooltip(ui, &inc_btn.response, tr("Increase Font Size"), Some("Ctrl++"), palette);
+                        if inc_btn.clicked() {
                             actions.push(SettingsAction::SetFontSize((snap.editor.font_size + 1.0).min(32.0)));
                         }
-                        if Button::new(tr("Reset")).variant(Variant::GHOST).tooltip(tr("Reset to 14 pt")).show(ui).clicked() {
+                        let reset_btn = Button::new(tr("Reset")).variant(Variant::GHOST).show(ui);
+                        show_codex_tooltip(ui, &reset_btn.response, tr("Reset to 14 pt"), Some("Ctrl+0"), palette);
+                        if reset_btn.clicked() {
                             actions.push(SettingsAction::SetFontSize(14.0));
                         }
                     });

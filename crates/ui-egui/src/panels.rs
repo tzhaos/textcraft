@@ -20,6 +20,7 @@ use textcraft_search::{DirectorySearchSummary, FileMatch, MatchSpan, SearchMode,
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt};
 use crate::palette::EditorPalette;
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip, show_codex_tooltip_placed};
 
 /// State for the floating Find & Replace overlay.
 #[derive(Default)]
@@ -142,16 +143,16 @@ pub fn show_find_replace_overlay(
                             show_match_counter(ui, state, palette);
 
                             let has_matches = !state.matches.is_empty();
-                            if find_icon_button(ui, FindGlyph::ArrowUp, tr("Previous Match (Shift+Enter)"), has_matches, palette).clicked() {
+                            if find_icon_button(ui, FindGlyph::ArrowUp, tr("Previous Match"), Some("Shift+Enter"), has_matches, palette).clicked() {
                                 event = Some(FindReplaceEvent::Prev);
                             }
-                            if find_icon_button(ui, FindGlyph::ArrowDown, tr("Next Match (Enter)"), has_matches, palette).clicked() {
+                            if find_icon_button(ui, FindGlyph::ArrowDown, tr("Next Match"), Some("Enter"), has_matches, palette).clicked() {
                                 event = Some(FindReplaceEvent::Next);
                             }
 
                             let has_query = !state.query.is_empty();
                             let actions_resp =
-                                find_icon_button(ui, FindGlyph::LineActions, tr("Line Actions (Mark / Extract / Filter)"), has_query, palette);
+                                find_icon_button(ui, FindGlyph::LineActions, tr("Line Actions (Mark / Extract / Filter)"), None, has_query, palette);
                             if actions_resp.clicked() {
                                 toggle_dropdown(ui.ctx(), FIND_ACTIONS_MENU_ID);
                             }
@@ -189,7 +190,7 @@ pub fn show_find_replace_overlay(
                                 }
                             }
 
-                            if find_icon_button(ui, FindGlyph::Close, tr("Close (Esc)"), true, palette).clicked()
+                            if find_icon_button(ui, FindGlyph::Close, tr("Close"), Some("Esc"), true, palette).clicked()
                                 || ui.input(|i| i.key_pressed(Key::Escape))
                             {
                                 event = Some(FindReplaceEvent::Close);
@@ -205,10 +206,10 @@ pub fn show_find_replace_overlay(
                                 }
                                 ui.add_space(2.0);
                                 let can_replace = !read_only && !state.query.is_empty();
-                                if find_icon_button(ui, FindGlyph::ReplaceOne, tr("Replace (Enter)"), can_replace, palette).clicked() {
+                                if find_icon_button(ui, FindGlyph::ReplaceOne, tr("Replace Current"), Some("Enter"), can_replace, palette).clicked() {
                                     event = Some(FindReplaceEvent::ReplaceOne);
                                 }
-                                if find_icon_button(ui, FindGlyph::ReplaceAll, tr("Replace All"), can_replace, palette).clicked() {
+                                if find_icon_button(ui, FindGlyph::ReplaceAll, tr("Replace All"), None, can_replace, palette).clicked() {
                                     event = Some(FindReplaceEvent::ReplaceAll);
                                 }
                             });
@@ -230,9 +231,8 @@ fn find_chevron_toggle(ui: &mut Ui, height: f32, glyph: FindGlyph, palette: &Edi
         ui.painter().rect_filled(rect, CornerRadius::same(5), palette.hover_bg);
     }
     paint_find_glyph(ui.painter(), rect.center(), glyph, palette.text_muted);
-    let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tr("Toggle Replace (Ctrl+H)"));
-    clicked
+    show_codex_tooltip_placed(ui, &resp, tr("Toggle Replace"), Some("Ctrl+H"), TooltipPlacement::Below, palette);
+    resp.clicked()
 }
 
 fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, palette: &EditorPalette) -> Option<FindReplaceEvent> {
@@ -343,7 +343,7 @@ fn show_match_counter(ui: &mut Ui, state: &FindReplaceState, palette: &EditorPal
         ui.painter().text(Pos2::new(rect.min.x + 4.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
     }
     if let Some(err) = tip {
-        let _ = resp.on_hover_text(err);
+        show_codex_tooltip(ui, &resp, err, None, palette);
     }
 }
 
@@ -369,7 +369,7 @@ fn inline_case_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -
     let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Aa", FontId::proportional(11.5), ink);
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tip);
+    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
     if clicked {
         *active = !*active;
     }
@@ -388,7 +388,7 @@ fn inline_word_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -
     ui.painter().line_segment([Pos2::new(c.x - 6.5, y - 2.0), Pos2::new(c.x - 6.5, y)], stroke);
     ui.painter().line_segment([Pos2::new(c.x + 6.5, y - 2.0), Pos2::new(c.x + 6.5, y)], stroke);
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tip);
+    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
     if clicked {
         *active = !*active;
     }
@@ -405,7 +405,7 @@ fn inline_mode_toggle(ui: &mut Ui, mode: &mut SearchMode, palette: &EditorPalett
     let (rect, resp, ink) = inline_option_chrome(ui, active, tip, palette);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::monospace(11.0), ink);
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tip);
+    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
     if clicked {
         *mode = match *mode {
             SearchMode::Literal => SearchMode::Regex,
@@ -416,7 +416,7 @@ fn inline_mode_toggle(ui: &mut Ui, mode: &mut SearchMode, palette: &EditorPalett
     clicked
 }
 
-fn find_icon_button(ui: &mut Ui, glyph: FindGlyph, tooltip: &str, enabled: bool, palette: &EditorPalette) -> egui::Response {
+fn find_icon_button(ui: &mut Ui, glyph: FindGlyph, tooltip: &str, shortcut: Option<&str>, enabled: bool, palette: &EditorPalette) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
@@ -430,7 +430,8 @@ fn find_icon_button(ui: &mut Ui, glyph: FindGlyph, tooltip: &str, enabled: bool,
         Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 95)
     };
     paint_find_glyph(ui.painter(), rect.center(), glyph, ink);
-    resp.on_hover_text(tooltip)
+    show_codex_tooltip_placed(ui, &resp, tooltip, shortcut, TooltipPlacement::Below, palette);
+    resp
 }
 
 fn paint_find_glyph(painter: &egui::Painter, c: Pos2, glyph: FindGlyph, color: Color32) {
@@ -525,7 +526,7 @@ fn soft_toggle_button(ui: &mut Ui, label: &str, active: &mut bool, tooltip: &str
     painter.galley(text_pos, galley, text_color);
 
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tooltip);
+    show_codex_tooltip(ui, &resp, tooltip, None, palette);
     if clicked {
         *active = !*active;
     }
@@ -581,9 +582,9 @@ pub fn show_goto_line_overlay(ctx: &egui::Context, state: &mut GoToLineState, ma
                         target = Some(one_based.saturating_sub(1).min(max_lines.saturating_sub(1)));
                         state.open = false;
                     }
-                    if IconButton::new(IconId::new("close")).label(tr("Close")).tooltip(tr("Close (Esc)")).show(ui).clicked()
-                        || ui.input(|i| i.key_pressed(Key::Escape))
-                    {
+                    let close_btn = IconButton::new(IconId::new("close")).label(tr("Close")).show(ui);
+                    show_codex_tooltip_placed(ui, &close_btn.response, tr("Close"), Some("Esc"), TooltipPlacement::Below, palette);
+                    if close_btn.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         state.open = false;
                     }
                 });
@@ -669,7 +670,10 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
             } else if Button::new(tr("Search")).variant(Variant::PRIMARY).show(ui).clicked() || query_resp.submitted {
                 event = Some(FindInFilesEvent::RunSearch);
             }
-            if IconButton::new(IconId::new("close")).label(tr("Close")).tooltip(tr("Close")).show(ui).clicked() {
+            let fif_close = IconButton::new(IconId::new("close")).label(tr("Close")).show(ui);
+            let close_palette = EditorPalette::resolve_from_ui(ui);
+            show_codex_tooltip(ui, &fif_close.response, tr("Close"), None, &close_palette);
+            if fif_close.clicked() {
                 state.open = false;
                 if state.searching {
                     event = Some(FindInFilesEvent::CancelSearch);
@@ -691,7 +695,9 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
                 SearchMode::Extended => tr(r"Extended (\n)"),
                 SearchMode::Regex => tr("Regex"),
             };
-            if Button::new(mode_label).tooltip(tr("Cycle Literal / Extended / Regex")).show(ui).clicked() {
+            let mode_btn = Button::new(mode_label).show(ui);
+            show_codex_tooltip(ui, &mode_btn.response, tr("Cycle Literal / Extended / Regex"), None, &fif_palette);
+            if mode_btn.clicked() {
                 state.options.mode = match state.options.mode {
                     SearchMode::Literal => SearchMode::Extended,
                     SearchMode::Extended => SearchMode::Regex,
