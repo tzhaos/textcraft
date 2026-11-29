@@ -111,6 +111,8 @@ pub enum Command {
     SetSelections { selections: SelectionSet },
     /// Replaces all active selections/cursors with `text` in one atomic undo transaction.
     EditSelections { text: String },
+    /// Replaces each active selection `i` with `texts[i]` in one atomic undo transaction (column/block paste).
+    EditSelectionsPerCursor { texts: Vec<String> },
     /// Deletes backward (Backspace) or forward (Delete) at every active cursor.
     DeleteSelections { backward: bool },
     /// Adds a vertical cursor one line above (`up = true`) or below (`up = false`).
@@ -381,6 +383,7 @@ impl Engine {
             Command::SetSelection { selection } => self.cmd_set_selection(selection),
             Command::SetSelections { selections } => self.cmd_set_selections(selections),
             Command::EditSelections { text } => self.cmd_edit(|doc| doc.buffer.edit_all_selections(&text), "Edited selections"),
+            Command::EditSelectionsPerCursor { texts } => self.cmd_edit(|doc| doc.buffer.edit_selections_per_cursor(&texts), "Pasted column block"),
             Command::DeleteSelections { backward } => self.cmd_edit(|doc| doc.buffer.delete_all_selections(backward), "Deleted at cursors"),
             Command::AddCursorVertical { up } => self.cmd_add_cursor_vertical(up),
             Command::SelectNextOccurrence => self.cmd_select_next_occurrence(),

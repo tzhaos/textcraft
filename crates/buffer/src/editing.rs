@@ -91,6 +91,38 @@ impl TextBuffer {
         self.apply_multi_edits(edits)
     }
 
+    /// Replaces each active selection `i` with `texts[i]` in one atomic undo transaction (column/block paste).
+    ///
+    /// If `texts.len()` does not match the active selection count, joins `texts` and inserts the full block at every cursor.
+    pub fn edit_selections_per_cursor(&mut self, texts: &[String]) -> Result<(), BufferError> {
+        let sels = self.selections.as_slice();
+        if sels.len() != texts.len() {
+            let joined = texts.join(self.line_ending.as_str());
+            return self.edit_all_selections(&joined);
+        }
+        let edits: Vec<MultiEdit> =
+            sels.iter().zip(texts.iter()).map(|(sel, txt)| MultiEdit { start: sel.start(), end: sel.end(), text: txt.clone() }).collect();
+        self.apply_multi_edits(edits)
+    }
+
+    /// Builds a rectangular column/block [`SelectionSet`] spanning from `anchor` to `head`.
+    #[must_use]
+    pub fn build_column_selection(&self, anchor: Position, head: Position) -> SelectionSet {
+        let max_line_idx = self.len_lines().saturating_sub(1);
+        let min_line = anchor.line.min(head.line).min(max_line_idx);
+        let max_line = anchor.line.max(head.line).min(max_line_idx);
+        let mut selections = Vec::with_capacity(max_line - min_line + 1);
+        for line in min_line..=max_line {
+            let line_start = self.line_to_char(line).unwrap_or(0);
+            let line_len = self.line_len_chars_without_eol(line).unwrap_or(0);
+            let a_off = line_start.saturating_add(anchor.col.min(line_len));
+            let h_off = line_start.saturating_add(head.col.min(line_len));
+            selections.push(Selection::new(a_off, h_off));
+        }
+        let primary_idx = if head.line >= anchor.line { selections.len().saturating_sub(1) } else { 0 };
+        SelectionSet::from_selections(selections, primary_idx)
+    }
+
     /// Performs Backspace (`backward = true`) or Delete (`backward = false`) across every active cursor.
     pub fn delete_all_selections(&mut self, backward: bool) -> Result<(), BufferError> {
         let len = self.len_chars();
@@ -647,5 +679,21 @@ mod tests {
         assert_eq!(find_matching_bracket(&buf, close_brace), Some((close_brace, open_brace)));
         assert_eq!(fold_range_at(&buf, 0), Some(3));
         assert_eq!(fold_range_at(&buf, 1), None);
+    }
+
+    #[test]
+    fn column_selection_and_block_paste_are_atomic() {
+        let mut buf = TextBuffer::from_text("aa11xx\nbb22yy\ncc\ndd44ww");
+        let block = buf.build_column_selection(crate::Position::new(0, 2), crate::Position::new(3, 4));
+        assert_eq!(block.len(), 4);
+        buf.set_selections(block);
+
+        let lines: Vec<String> = buf.selections().as_slice().iter().map(|s| buf.slice(s.start(), s.end()).unwrap_or_default()).collect();
+        assert_eq!(lines, vec!["11", "22", "", "44"]);
+
+        buf.edit_selections_per_cursor(&["A".to_owned(), "B".to_owned(), "C".to_owned(), "D".to_owned()]).unwrap();
+        assert_eq!(buf.text(), "aaAxx\nbbByy\nccC\nddDww");
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "aa11xx\nbb22yy\ncc\ndd44ww");
     }
 }

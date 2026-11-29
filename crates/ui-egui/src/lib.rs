@@ -489,6 +489,7 @@ impl TextCraftApp {
                 | Command::DeleteRange { .. }
                 | Command::ReplaceRange { .. }
                 | Command::EditSelections { .. }
+                | Command::EditSelectionsPerCursor { .. }
                 | Command::DeleteSelections { .. }
                 | Command::Undo
                 | Command::Redo
@@ -953,11 +954,16 @@ impl TextCraftApp {
                 }
                 continue;
             }
-            if alt && !cmd {
+            if alt && !cmd && !shift {
                 match key {
                     Key::ArrowUp => self.run_command(Command::MoveLines { up: true }),
                     Key::ArrowDown => self.run_command(Command::MoveLines { up: false }),
                     Key::J => self.run_command(Command::SelectNextOccurrence),
+                    Key::Z => {
+                        self.editor_config.word_wrap = !self.editor_config.word_wrap;
+                        self.settings_dirty = true;
+                        self.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", self.editor_config.word_wrap));
+                    }
                     _ => {}
                 }
                 continue;
@@ -1690,6 +1696,7 @@ fn apply_editor_action(app: &mut TextCraftApp, ctx: &egui::Context, action: Edit
     match action {
         EditorAction::ReplaceRange { start, end, text } => app.run_command(Command::ReplaceRange { start, end, text }),
         EditorAction::EditSelections(text) => app.run_command(Command::EditSelections { text }),
+        EditorAction::EditSelectionsPerCursor(texts) => app.run_command(Command::EditSelectionsPerCursor { texts }),
         EditorAction::DeleteSelections { backward } => app.run_command(Command::DeleteSelections { backward }),
         EditorAction::SetSelection(selection) => {
             let _ = app.engine.execute(Command::SetSelection { selection });

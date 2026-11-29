@@ -31,6 +31,8 @@ pub enum EditorAction {
     ReplaceRange { start: usize, end: usize, text: String },
     /// Replace every active selection/cursor with `text` in one atomic transaction.
     EditSelections(String),
+    /// Replace each active cursor `i` with `texts[i]` (column/block paste).
+    EditSelectionsPerCursor(Vec<String>),
     /// Delete backward or forward at every active cursor.
     DeleteSelections { backward: bool },
     /// Move or update the primary selection (collapses multi-cursor).
@@ -216,6 +218,10 @@ pub struct EditorViewState {
     line_cache: LineRenderCache,
     /// Request initial keyboard focus on the editor once at startup.
     pub requested_initial_focus: bool,
+    /// Virtual `(line, col)` anchor while dragging or stepping a rectangular column selection.
+    column_anchor: Option<Position>,
+    /// Virtual `(line, col)` head while dragging or stepping a rectangular column selection.
+    column_head: Option<Position>,
 }
 
 /// Inputs bundled for one [`show_editor_view`] frame.
@@ -272,6 +278,7 @@ struct CanvasGeometry {
     show_gutter: bool,
     text_origin_x: f32,
     row_height: f32,
+    char_width: f32,
     total_lines: usize,
 }
 
@@ -515,20 +522,21 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             show_gutter: frame.config.show_gutter,
             text_origin_x,
             row_height,
+            char_width: digit_width,
             total_lines: total_buffer_lines,
         };
         if frame.config.show_gutter {
             paint_opaque_gutter(ui, &painter, &geometry, &rows, primary_pos.line, &font_id, frame);
         }
 
-        handle_pointer_input(ui, &response, &geometry, frame.buffer, primary_sel, &rows, &mut actions);
+        handle_pointer_input(ui, &response, &geometry, frame, &rows, state, &mut actions);
         update_editor_cursor(ui, &response, &geometry, &rows);
 
         if frame.is_active_pane && response.has_focus() {
             handle_keyboard_and_ime(ui, frame, primary_sel, visible_rows, state, &mut actions);
         }
 
-        if handle_editor_context_menu(ui, &response, frame, primary_sel, &mut actions) {
+        if handle_editor_context_menu(ui, &response, frame, &mut actions) {
             activated = true;
         }
     });
@@ -575,27 +583,15 @@ fn paint_opaque_gutter(
     );
 }
 
-fn handle_editor_context_menu(
-    ui: &mut Ui,
-    response: &egui::Response,
-    frame: &EditorFrame<'_>,
-    primary_sel: Selection,
-    actions: &mut Vec<EditorAction>,
-) -> bool {
+fn handle_editor_context_menu(ui: &mut Ui, response: &egui::Response, frame: &EditorFrame<'_>, actions: &mut Vec<EditorAction>) -> bool {
     let has_selection = frame.buffer.selections().as_slice().iter().any(|s| !s.is_empty());
     let Some(ctx_action) = show_editor_context_menu(ui, response, has_selection, frame.read_only, frame.config.word_wrap) else {
         return false;
     };
     match ctx_action {
-        EditorContextAction::Copy => {
-            if let Ok(text) = frame.buffer.slice(primary_sel.start(), primary_sel.end()) {
-                ui.ctx().copy_text(text);
-            }
-        }
+        EditorContextAction::Copy => copy_selections(ui, frame.buffer),
         EditorContextAction::Cut => {
-            if let Ok(text) = frame.buffer.slice(primary_sel.start(), primary_sel.end()) {
-                ui.ctx().copy_text(text);
-            }
+            copy_selections(ui, frame.buffer);
             actions.push(EditorAction::DeleteSelections { backward: true });
         }
         EditorContextAction::SelectAll => {
@@ -819,11 +815,17 @@ fn handle_pointer_input(
     ui: &Ui,
     response: &egui::Response,
     geom: &CanvasGeometry,
-    buffer: &TextBuffer,
-    primary_sel: Selection,
+    frame: &EditorFrame<'_>,
     rows: &[VisibleRow],
+    state: &mut EditorViewState,
     actions: &mut Vec<EditorAction>,
 ) {
+    let buffer = frame.buffer;
+    let primary_sel = buffer.selections().primary();
+    if response.drag_stopped() {
+        state.column_anchor = None;
+        state.column_head = None;
+    }
     let Some(pointer) = response.interact_pointer_pos() else {
         return;
     };
@@ -844,36 +846,70 @@ fn handle_pointer_input(
     }
 
     let local_x = (pointer.x - geom.text_origin_x).max(0.0);
-    let (line_idx, char_offset) = if let Some(row) = rows.iter().find(|r| pointer.y >= r.line_y && pointer.y < r.line_y + r.line_height) {
+    let (line_idx, char_offset, virtual_col) = if let Some(row) = rows.iter().find(|r| pointer.y >= r.line_y && pointer.y < r.line_y + r.line_height)
+    {
         let local_y = (pointer.y - row.line_y).max(0.0);
         let ccursor = row.galley.cursor_from_pos(Vec2::new(local_x, local_y));
         let col: usize = ccursor.index.into();
-        (row.line_idx, row.line_start_char.saturating_add(col.min(row.line_char_len)))
+        let clamped_col = col.min(row.line_char_len);
+        let approx_col = (local_x / geom.char_width.max(4.0)).round() as usize;
+        let vcol = if local_x > row.galley.size().x + geom.char_width * 0.4 { approx_col.max(clamped_col) } else { clamped_col };
+        (row.line_idx, row.line_start_char.saturating_add(clamped_col), vcol)
     } else {
         let rel_y = (pointer.y - geom.canvas_rect.min.y).max(0.0);
         let idx = ((rel_y / geom.row_height).floor() as usize).min(geom.total_lines.saturating_sub(1));
-        (idx, buffer.line_to_char(idx).unwrap_or(0))
+        let vcol = (local_x / geom.char_width.max(4.0)).round() as usize;
+        (idx, buffer.line_to_char(idx).unwrap_or(0), vcol)
     };
 
+    let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+    let pointer_pos = Position::new(line_idx, virtual_col);
+
     if response.triple_clicked() {
+        state.column_anchor = None;
+        state.column_head = None;
         let line_start = buffer.line_to_char(line_idx).unwrap_or(0);
         let line_end = line_start.saturating_add(buffer.line_len_chars_without_eol(line_idx).unwrap_or(0));
         actions.push(EditorAction::SetSelection(Selection::new(line_start, line_end)));
     } else if response.double_clicked() {
+        state.column_anchor = None;
+        state.column_head = None;
         let (ws, we) = word_bounds_at(buffer, char_offset);
         actions.push(EditorAction::SetSelection(Selection::new(ws, we)));
+    } else if response.drag_started() && alt && shift {
+        state.column_anchor = Some(pointer_pos);
+        state.column_head = Some(pointer_pos);
+        actions.push(EditorAction::SetSelections(buffer.build_column_selection(pointer_pos, pointer_pos)));
+    } else if response.dragged() {
+        if let Some(anchor) = state.column_anchor {
+            state.column_head = Some(pointer_pos);
+            actions.push(EditorAction::SetSelections(buffer.build_column_selection(anchor, pointer_pos)));
+        } else if alt && shift {
+            let anchor = buffer.char_to_position(primary_sel.anchor).unwrap_or(pointer_pos);
+            state.column_anchor = Some(anchor);
+            state.column_head = Some(pointer_pos);
+            actions.push(EditorAction::SetSelections(buffer.build_column_selection(anchor, pointer_pos)));
+        } else {
+            actions.push(EditorAction::SetSelection(Selection::new(primary_sel.anchor, char_offset)));
+        }
     } else if response.clicked() {
-        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
-        if alt {
+        if alt && shift {
+            let anchor = buffer.char_to_position(primary_sel.anchor).unwrap_or(pointer_pos);
+            state.column_anchor = Some(anchor);
+            state.column_head = Some(pointer_pos);
+            actions.push(EditorAction::SetSelections(buffer.build_column_selection(anchor, pointer_pos)));
+        } else if alt {
+            state.column_anchor = None;
+            state.column_head = None;
             let mut next = buffer.selections().clone();
             next.add(Selection::caret(char_offset));
             actions.push(EditorAction::SetSelections(next));
         } else {
+            state.column_anchor = None;
+            state.column_head = None;
             let next = if shift { Selection::new(primary_sel.anchor, char_offset) } else { Selection::caret(char_offset) };
             actions.push(EditorAction::SetSelection(next));
         }
-    } else if response.dragged() {
-        actions.push(EditorAction::SetSelection(Selection::new(primary_sel.anchor, char_offset)));
     }
 }
 
@@ -931,20 +967,30 @@ fn dispatch_single_event(
             true
         }
         Event::Copy => {
-            copy_selection(ui, frame.buffer, *sel);
+            copy_selections(ui, frame.buffer);
             false
         }
         Event::Cut => {
-            copy_selection(ui, frame.buffer, *sel);
-            if !frame.read_only && !sel.is_empty() {
-                actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: String::new() });
-                return true;
+            copy_selections(ui, frame.buffer);
+            if !frame.read_only {
+                if multi {
+                    actions.push(EditorAction::EditSelections(String::new()));
+                    return true;
+                } else if !sel.is_empty() {
+                    actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: String::new() });
+                    return true;
+                }
             }
             false
         }
         Event::Paste(pasted) if !frame.read_only && !pasted.is_empty() => {
             if multi {
-                actions.push(EditorAction::EditSelections(pasted));
+                let pasted_lines: Vec<String> = split_pasted_lines(&pasted);
+                if pasted_lines.len() == frame.buffer.selections().len() {
+                    actions.push(EditorAction::EditSelectionsPerCursor(pasted_lines));
+                } else {
+                    actions.push(EditorAction::EditSelections(pasted));
+                }
             } else {
                 actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pasted });
             }
@@ -955,12 +1001,33 @@ fn dispatch_single_event(
     }
 }
 
-fn copy_selection(ui: &Ui, buffer: &TextBuffer, sel: Selection) {
-    if !sel.is_empty()
-        && let Ok(copied) = buffer.slice(sel.start(), sel.end())
-    {
-        ui.ctx().copy_text(copied);
+fn copy_selections(ui: &Ui, buffer: &TextBuffer) {
+    let sels = buffer.selections().as_slice();
+    if sels.len() <= 1 {
+        let sel = buffer.selections().primary();
+        if !sel.is_empty()
+            && let Ok(copied) = buffer.slice(sel.start(), sel.end())
+        {
+            ui.ctx().copy_text(copied);
+        }
+        return;
     }
+    if sels.iter().all(|s| s.is_empty()) {
+        return;
+    }
+    let eol = buffer.line_ending().as_str();
+    let mut parts = Vec::with_capacity(sels.len());
+    for sel in sels {
+        if let Ok(slice) = buffer.slice(sel.start(), sel.end()) {
+            parts.push(slice);
+        }
+    }
+    ui.ctx().copy_text(parts.join(eol));
+}
+
+fn split_pasted_lines(text: &str) -> Vec<String> {
+    let trimmed = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).or_else(|| text.strip_suffix('\r')).unwrap_or(text);
+    trimmed.split('\n').map(|s| s.strip_suffix('\r').unwrap_or(s).to_owned()).collect()
 }
 
 fn handle_key_press(
@@ -976,7 +1043,31 @@ fn handle_key_press(
     let multi = frame.buffer.selections().is_multi();
 
     if key == Key::Escape && multi {
+        state.column_anchor = None;
+        state.column_head = None;
         actions.push(EditorAction::SetSelection(*sel));
+        return true;
+    }
+
+    // Alt+Shift+Arrow keys create and extend rectangular column/block selections.
+    if modifiers.alt && modifiers.shift && !cmd && matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
+        let anchor = state.column_anchor.unwrap_or_else(|| frame.buffer.char_to_position(sel.anchor).unwrap_or_default());
+        let mut head = state.column_head.unwrap_or_else(|| frame.buffer.char_to_position(sel.head).unwrap_or_default());
+        let max_line = frame.buffer.len_lines().saturating_sub(1);
+        match key {
+            Key::ArrowUp => head.line = head.line.saturating_sub(1),
+            Key::ArrowDown => head.line = (head.line + 1).min(max_line),
+            Key::ArrowLeft => head.col = head.col.saturating_sub(1),
+            Key::ArrowRight => {
+                let line_len = frame.buffer.line_len_chars_without_eol(head.line).unwrap_or(0);
+                head.col = (head.col + 1).min(line_len.max(head.col));
+            }
+            _ => {}
+        }
+        state.column_anchor = Some(anchor);
+        state.column_head = Some(head);
+        state.pending_scroll_line = Some(head.line);
+        actions.push(EditorAction::SetSelections(frame.buffer.build_column_selection(anchor, head)));
         return true;
     }
 
@@ -986,11 +1077,15 @@ fn handle_key_press(
     }
 
     if let Some(action) = editing_key_action(key, cmd, modifiers.shift, frame, *sel, multi) {
+        state.column_anchor = None;
+        state.column_head = None;
         actions.push(action);
         return true;
     }
 
     if matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown) {
+        state.column_anchor = None;
+        state.column_head = None;
         if multi {
             let moved: Vec<Selection> = frame
                 .buffer
