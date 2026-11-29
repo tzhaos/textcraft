@@ -218,6 +218,25 @@ impl TextCraftTools {
             Err(err) => text_result(err.to_string(), true),
         }
     }
+
+    fn handle_export_pdf(&self, args: &Value) -> Value {
+        let Some(raw_path) = args.get("path").and_then(Value::as_str) else {
+            return text_result("missing string argument `path`", true);
+        };
+        let Some(doc) = self.engine.active_document() else {
+            return text_result("no active document", true);
+        };
+        let show_line_numbers = args.get("line_numbers").and_then(Value::as_bool).unwrap_or(true);
+        let dest = match self.roots.resolve_write(Path::new(raw_path)) {
+            Ok(p) => p,
+            Err(err) => return text_result(err.to_string(), true),
+        };
+        let opts = textcraft_engine::pdf_export::PdfExportOptions { title: doc.title.clone(), show_line_numbers, tab_width: 4 };
+        match textcraft_engine::pdf_export::export_text_to_pdf_file(&dest, &doc.buffer.text(), &opts) {
+            Ok(pages) => text_result(json!({ "destination": raw_path, "pages": pages }).to_string(), false),
+            Err(err) => text_result(err.to_string(), true),
+        }
+    }
 }
 
 impl Tools for TextCraftTools {
@@ -296,6 +315,13 @@ impl Tools for TextCraftTools {
                 "Save Document",
                 "Atomically save the active document to a path inside the allowed write root.",
                 object(json!({ "path": string("Destination path within the automation write root") }), &["path"]),
+                Effect::Files,
+            ),
+            tool(
+                "document_export_pdf",
+                "Export Document as PDF",
+                "Render the active document as a paginated PDF 1.7 file inside the allowed write root using craft-pdf.",
+                object(json!({ "path": string("Destination .pdf path within the automation write root") }), &["path"]),
                 Effect::Files,
             ),
             tool(
@@ -408,6 +434,7 @@ impl Tools for TextCraftTools {
                     Err(err) => text_result(err.to_string(), true),
                 }
             }
+            "document_export_pdf" => self.handle_export_pdf(args),
             "document_search" => {
                 let Some(query) = args.get("query").and_then(Value::as_str) else {
                     return text_result("missing string argument `query`", true);
@@ -524,7 +551,7 @@ mod tests {
 
         // 7 requests with ids (notification produces no reply).
         assert_eq!(responses.len(), 7);
-        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 14);
         assert_eq!(std::fs::read_to_string(workspace.join("out.txt")).unwrap(), "craft beta craft");
         assert_eq!(responses[5]["result"]["isError"], Value::Bool(true));
         assert!(responses[6]["result"]["content"][0]["text"].as_str().unwrap().contains("+hello TextCraft"));

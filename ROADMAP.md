@@ -8,51 +8,57 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] Encoding auto-detection (`chardetng`) & 17-encoding conversion (`encoding_rs` + `craft-codepage`) + binary sniffing + atomic save (`craft-atomic`)
 - [x] Linear-time literal/extended/regex search & replace + `.gitignore`-aware Find-in-Files (`ignore`) + Diff engine (`similar`)
 - [x] Pure-Rust syntax highlighting (`syntect`) mapped strictly to `craft-theme` semantic tokens & live `craft-theme-store` sync
-- [x] Headless `textcraft-cli` & path-confined `textcraft-cli mcp` server (12 tools + E2E stdio tests)
+- [x] Headless `textcraft-cli` & path-confined `textcraft-cli mcp` server
 
-## v0.2-A & v0.2-B — Authentic ArtCraft UI, Closed-Loop QA & Notepad++ Editing Parity (Complete)
-- [x] Authentic `craft-ui` workbench (`AppShell` slots, integrated `TitleBar`, `MenuBar`, `TabStrip` with active accent bar, zero-jitter `Bar::trailing` status bar, `TextField` / `ToggleButton` / `IconButton` panels)
-- [x] ArtCraft Pro dark default (`craft.pro`), atomic same-frame theme switching, runtime OS monospace + CJK font fallback, authentic I-beam / arrow cursors
-- [x] Headless GUI automation driver (`UiDriver`), offscreen PNG screenshotter, AccessKit violation auditor, structured diagnostics log & `xtask screenshot`
-- [x] Multi-cursor atomic transactions (`Alt+Click`, `Ctrl+Alt+Up/Down`, `Alt+J`, `Ctrl+Shift+L`)
-- [x] Notepad++ line operations (`Ctrl+D`, `Alt+Up/Down`, `Ctrl+Shift+K`, `Ctrl+/`, case conversion, sort, trim trailing whitespace, remove empty lines)
-- [x] Bracket matching, gutter bookmarks (`Ctrl+F2` / `F2`), vector-chevron code folding, Word Wrap, and MRU Recent Files persistence
+## v0.2 — Authentic ArtCraft UI, Closed-Loop QA & Notepad++ Editing Parity (Complete)
+- [x] Authentic `craft-ui` workbench (`AppShell` slots, integrated `TitleBar`, `MenuBar`, `TabStrip`, bottom status bar)
+- [x] ArtCraft Pro dark default (`craft.pro`), atomic same-frame theme switching, runtime OS monospace + CJK font fallback
+- [x] Headless GUI automation driver (`UiDriver`), offscreen PNG screenshotter, AccessKit violation auditor & `xtask screenshot`
+- [x] Multi-cursor atomic transactions, line operations (`Ctrl+D`, `Alt+Up/Down`, `Ctrl+Shift+K`, `Ctrl+/`, sort, trim), bookmarks, code folding, Word Wrap, and MRU Recent Files
+
+## v0.3 — Extreme Performance, Huge Files & Instant Open (Complete)
+- [x] **Large File Protection Mode** (configurable 4–128 MiB threshold): skips full-file scans, caps single-line viewport slicing (protects against multi-MB minified lines)
+- [x] **Zero-Copy Streaming Search**: searches directly over Rope lines without whole-buffer allocation
+- [x] **Lazy Tab Hydration** & **Single-Instance Pure-Rust IPC**
+- [x] **Performance Regression Suite (`xtask bench`)**
+
+## v0.4 — World-Class Search, Diff, Split View & Ergonomics (Complete)
+- [x] **Flexible Multi-Directional Split View** with drag-to-split gestures & optional Sync Scroll
+- [x] **Built-in Side-by-Side Diff View** (vs Disk, vs Tab, vs Split Panes) with `F7` hunk navigation
+- [x] **Multi-Threaded Background Find-in-Files** with glob include/exclude filters
+- [x] **Log & Line Filtering Tools** & **Fuzzy Command Palette (`Ctrl+Shift+P`)**
+
+## v0.5 — Windows Native Integration & ArtCraft Identity (Complete)
+- [x] **ArtCraft Geometric Stationery SVG App Icon** + pure-Rust Windows `.ico` embedding (`xtask icon`)
+- [x] **Windows Explorer Context Menu (`以 TextCraft 编辑`)** scoped strictly to 43 text/code/log/config formats under `HKCU` (zero admin)
+
+## v0.6 — Pragmatic Format Helpers, Updater & Design Unification (Complete)
+- [x] `.log` severity highlighting, JSON pretty/minify, CJK-aware delimiter alignment, rectangular column selection, relative semantic macros
+- [x] Official `craft-update` in-app updater & cross-platform GitHub Release CI (Windows MSI/ZIP, macOS DMG, Linux tar.gz)
+- [x] Unified edge-aware floating menu engine, restrained monochrome accent palette, symmetric 32px status bar, and granular 5-section Settings with full Chinese (`zh`) localization
+
+## v0.7 — Smart Editing Ergonomics & Navigation Polish (Complete)
+- [x] Multi-line `Tab`/`Shift+Tab` indent/outdent, smart closing-delimiter overtype & paired backspace
+- [x] Word-occurrence highlighting & scrollbar overview marks (search matches, bookmarks, caret)
+- [x] Find history (`↑`/`↓`) & Find/Replace in Selection (`Sel`)
+- [x] Unsaved-changes close confirmation dialog & searchable Open Tabs quick switcher (`▾`)
+
+## v0.8 — Live Log Tail, Structured Text Toolbox & Custom Keymaps (Complete)
+- [x] **Live Log Tail (`Tail -f`)** with clickable `TAIL` status chip, auto-reload + scroll-to-bottom, and 1-click ERROR/WARN log extraction
+- [x] **Pure-Rust Structured Text & Encoding Toolbox**: XML pretty/minify, Base64, URL encode/decode, `\uXXXX` Unicode escape/unescape, deduplicate lines, reverse lines (UI + CLI + MCP)
+- [x] **Interactive Custom Keymap Editor (`Settings -> Shortcuts`)** with click-to-record, conflict detection, and `settings.json` persistence
+
+## v0.9 — Native PDF Export, Performance Hardening & Documentation (Complete)
+- [x] **Native Pure-Rust PDF 1.7 Export (`craft-pdf`)**: paginated A4 with headers, line numbers, column wrap, Courier + CJK (`UniGB-UTF16-H`) across GUI, CLI, and MCP
+- [x] **`xtask bench` Release Performance Verification** & complete `CHANGELOG.md` / `README.md` / `ROADMAP.md`
+
+## v1.0 — General Availability (Next)
+- [ ] Final full-matrix QA (`xtask ci`, `xtask bench`, 14-scenario Light/Dark/High-Contrast/Zh visual & AccessKit audit)
+- [ ] Local & CI Windows x64/ARM64 MSI + Portable ZIP, macOS Universal DMG, Linux tar.gz release verification & `v1.0.0` GA tag
 
 ---
 
-## P0 (v0.3 — Stage A) — Extreme Performance, Huge Files & Instant Open (Complete)
-> *Core daily-driver promise: instant launch, multi-hundred-MB files without freezing, and effortless multi-file opening.*
-- [x] **Large File Protection Mode** (auto-activated above 16 MiB): skips full-file syntax/fold scans, caps single-line viewport slicing (protects against multi-MB minified JSON/CSV lines), displays `Large File` status badge
-- [x] **Zero-Copy Streaming Search**: search directly over Rope slices/lines without cloning the entire buffer into a `String`, capped UI highlight budget with live truncation indicator
-- [x] **Lazy Tab Hydration**: opening many files or restoring large sessions loads only the active tab immediately and hydrates background tabs on demand
-- [x] **Single-Instance IPC (Safe Pure-Rust)**: double-clicking files in Explorer routes paths into the running window in milliseconds and focuses it instead of spawning duplicate processes
-- [x] **Performance Regression Suite (`xtask bench`)**: reproducible benchmarks for 32 MiB+ load, random line access, streaming search, and minified-line safety
-
-## P1 (v0.4 — Stage B) — World-Class Search, Diff, Split View & Ergonomics (Complete)
-> *Power-user magnet with zero-friction everyday UX.*
-- [x] **Flexible Multi-Directional Split View**: freely split up, down, left, or right with draggable dividers; view either the same file (synchronized live editing at different positions) or different files side-by-side, with optional toggleable Sync Scroll
-- [x] **Built-in Side-by-Side & Unified Diff View**: 1-click compare against another tab, file on disk (unsaved changes), or split panes; synchronized scrolling, inline character-level highlights, next/prev hunk jump (`F7`/`Shift+F7`)
-- [x] **Multi-Threaded Background Find-in-Files**: non-blocking parallel directory search with glob include/exclude filters (`*.rs, !target/**`) and live streaming results
-- [x] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
-- [x] **Command Palette (`Ctrl+Shift+P`)** *(pure-editor focus — zero workspace file tree clutter)*
-
-## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity (Complete)
-> *True drop-in Windows Notepad replacement with zero background tray residency.*
-- [x] **ArtCraft 3-Color Geometric Stationery SVG App Icon** (notebook & pencil, `512x512`, `rx=112`, `#0b0b0c` ink + `#efe9dc` paper + `#0E8A8A` TextCraft teal) + pure-Rust Windows `.ico` resource embedding (`xtask icon` + `apps/textcraft/build.rs`)
-- [x] **Windows Explorer Context Menu (`以 TextCraft 编辑`) & HKCU Open-With Integration**: zero-admin user-scope (`HKCU`) `SystemFileAssociations` registration scoped strictly to 43 common text/note/log/config/code formats, manageable 1-click from Settings (`Ctrl+,`), Command Palette, or `textcraft-cli register-shell` / `unregister-shell` (no background tray residency by design)
-
-## P2 (v0.6) — Pragmatic Format Helpers & Power Editing (Complete, Desktop)
-- [x] `.log` severity highlighting (`ERROR` / `FATAL` / `WARN` / `INFO` / `DEBUG`, timestamps, structured `key=value`, IPv4/metrics, zero-scan Large File support)
-- [x] Built-in JSON pretty-print / minify (with syntax-error caret jump) & CJK-aware delimiter column alignment (`=`, `:`, `,`, `Tab`)
-- [x] Rectangular column/block selection (`Alt+Shift+Drag`, `Alt+Shift+Click`, `Alt+Shift+Arrows`) + multi-cursor block copy/cut/per-cursor paste
-- [x] Relative semantic macro recording & playback (`Ctrl+Shift+R`, `Ctrl+Shift+M`, 5× / play-to-EOF, atomic persistence)
-- [ ] WebAssembly preview build (`apps/textcraft-web`)
-
----
-
-## Crafts Text & Knowledge Ecosystem (Shared Core Reuse)
-Deepening across **text reading, authoring, and knowledge/project management** on a shared pure-Rust foundation:
-- **TextCraft** *(current)*: High-speed plain text & code editor with large-file protection, multi-directional split panes, diff, and parallel search.
-- **MarkCraft**: Dedicated Markdown authoring & live-preview workbench reusing TextCraft's `buffer`, `encoding`, `search`, `split`, and `EditorView` alongside `craft-markdown`, `craft-text`, `craft-flow`, and `craft-pdf`.
-- **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) with responsive phone/tablet/desktop reading layouts and bookshelf management, reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`, `craft-docx`, `craft-epub`, and `craft-markdown`.
-- **NoteCraft**: Local-first note-taking, knowledge graph, and project management workspace built atop the shared Crafts text/Markdown/search engine.
+## Crafts Text & Knowledge Ecosystem (Post-1.0 Shared Core Reuse)
+- **MarkCraft**: Dedicated Markdown authoring & live-preview workbench reusing TextCraft's `buffer`, `encoding`, `search`, `split`, and `EditorView`.
+- **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`.
+- **NoteCraft**: Local-first note-taking and knowledge workspace built atop the shared Crafts text/Markdown/search engine.

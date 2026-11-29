@@ -51,6 +51,8 @@ pub enum MenuAction {
     SaveSmart,
     /// Open native Save As file dialog.
     SaveAsDialog,
+    /// Export the active document as a paginated PDF 1.7 file via `craft-pdf`.
+    ExportPdfDialog,
     /// Open or focus the Settings tab (`Ctrl+,`).
     OpenSettings,
     /// Close the active document tab (`Ctrl+W`).
@@ -241,6 +243,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
                 MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
                 MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
+                MenuRow::action(tr("Export as PDF…"), "", MenuAction::ExportPdfDialog),
                 MenuRow::Divider,
                 MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
                 MenuRow::action(tr("Check for Updates…"), "", MenuAction::CheckForUpdates),

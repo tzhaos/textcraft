@@ -25,6 +25,7 @@ fn print_usage() {
          textcraft-cli diff <old_file> <new_file>\n  \
          textcraft-cli convert <file> <encoding> [lf|crlf|cr] [output_file]\n  \
          textcraft-cli transform <json-pretty|json-minify|xml-pretty|xml-minify|base64-encode|base64-decode|url-encode|url-decode|unicode-escape|unicode-unescape|dedupe|reverse> <file> [output_file]\n  \
+         textcraft-cli export-pdf <input_file> <output.pdf> [--no-line-numbers]\n  \
          textcraft-cli register-shell [--exe <path>] [--dry-run]\n  \
          textcraft-cli unregister-shell [--dry-run]\n  \
          textcraft-cli shell-status\n  \
@@ -234,6 +235,33 @@ fn cmd_transform(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_export_pdf(args: &[String]) -> ExitCode {
+    let (Some(input), Some(output)) = (args.first(), args.get(1)) else {
+        print_usage();
+        return ExitCode::FAILURE;
+    };
+    let show_line_numbers = !args.iter().skip(2).any(|a| a == "--no-line-numbers");
+    let decoded = match read_file_auto(&PathBuf::from(input)) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let title = PathBuf::from(input).file_name().map_or_else(|| input.clone(), |n| n.to_string_lossy().into_owned());
+    let opts = textcraft_engine::pdf_export::PdfExportOptions { title, show_line_numbers, tab_width: 4 };
+    match textcraft_engine::pdf_export::export_text_to_pdf_file(&PathBuf::from(output), &decoded.text, &opts) {
+        Ok(pages) => {
+            println!("{}", serde_json::json!({ "destination": output, "pages": pages, "line_numbers": show_line_numbers }));
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_register_shell(args: &[String]) -> ExitCode {
     let mut exe_override: Option<PathBuf> = None;
     let mut dry_run = false;
@@ -362,6 +390,7 @@ fn main() -> ExitCode {
         },
         Some("convert") => cmd_convert(args.get(1..).unwrap_or_default()),
         Some("transform") => cmd_transform(args.get(1..).unwrap_or_default()),
+        Some("export-pdf") => cmd_export_pdf(args.get(1..).unwrap_or_default()),
         Some("register-shell") => cmd_register_shell(args.get(1..).unwrap_or_default()),
         Some("unregister-shell") => cmd_unregister_shell(args.get(1..).unwrap_or_default()),
         Some("shell-status") => cmd_shell_status(),

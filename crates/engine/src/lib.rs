@@ -5,6 +5,7 @@
 
 pub mod format;
 pub mod macros;
+pub mod pdf_export;
 pub mod session;
 pub mod shell_integration;
 

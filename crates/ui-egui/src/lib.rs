@@ -121,6 +121,7 @@ pub struct LaunchOptions {
 enum DialogReply {
     OpenFiles(Vec<PathBuf>),
     SaveAs(PathBuf),
+    ExportPdf(PathBuf),
     PickSearchFolder(PathBuf),
 }
 
@@ -884,6 +885,25 @@ impl TextCraftApp {
         });
     }
 
+    fn spawn_export_pdf_dialog(&mut self, ctx: &egui::Context) {
+        let stem = self.engine.active_document().map_or_else(
+            || "document".to_owned(),
+            |d| std::path::Path::new(&d.title).file_stem().map_or_else(|| d.title.clone(), |s| s.to_string_lossy().into_owned()),
+        );
+        let suggested = format!("{stem}.pdf");
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(path) =
+                rfd::FileDialog::new().set_title("Export as PDF").add_filter("PDF Document", &["pdf"]).set_file_name(&suggested).save_file()
+            {
+                let _ = tx.send(DialogReply::ExportPdf(path));
+                repaint_ctx.request_repaint();
+            }
+        });
+    }
+
     fn spawn_pick_folder_dialog(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         self.dialog_rx = Some(rx);
@@ -1028,6 +1048,27 @@ impl TextCraftApp {
                 self.dialog_rx = None;
                 self.run_command(Command::Save { path_override: Some(path) });
             }
+            Ok(DialogReply::ExportPdf(path)) => {
+                self.dialog_rx = None;
+                if let Some(doc) = self.engine.active_document() {
+                    let opts = textcraft_engine::pdf_export::PdfExportOptions {
+                        title: doc.title.clone(),
+                        show_line_numbers: self.editor_config.show_gutter,
+                        tab_width: self.editor_config.tab_width,
+                    };
+                    match textcraft_engine::pdf_export::export_text_to_pdf_file(&path, &doc.buffer.text(), &opts) {
+                        Ok(pages) => {
+                            let pages_s = pages.to_string();
+                            self.status_note = tr_fmt("Exported {pages} page(s) to PDF", &[("pages", &pages_s)]);
+                            self.diagnostics.record(LogCategory::UiAction, "pdf.export", format!("pages={pages} path={}", path.display()));
+                        }
+                        Err(err) => {
+                            self.status_note = format!("PDF export failed: {err}");
+                            self.diagnostics.record(LogCategory::Error, "pdf.export", err.to_string());
+                        }
+                    }
+                }
+            }
             Ok(DialogReply::PickSearchFolder(dir)) => {
                 self.dialog_rx = None;
                 self.find_in_files.directory = dir.display().to_string();
@@ -1103,6 +1144,7 @@ impl TextCraftApp {
                 }
             }
             MenuAction::SaveAsDialog => self.spawn_save_as_dialog(ctx),
+            MenuAction::ExportPdfDialog => self.spawn_export_pdf_dialog(ctx),
             MenuAction::OpenSettings => {
                 self.diff_session = None;
                 self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
@@ -1376,6 +1418,7 @@ impl TextCraftApp {
             PaletteCommand::Save => self.apply_menu_action(ctx, MenuAction::SaveSmart),
             PaletteCommand::SaveAs => self.apply_menu_action(ctx, MenuAction::SaveAsDialog),
             PaletteCommand::SaveAll => self.apply_menu_action(ctx, MenuAction::Command(Command::SaveAll)),
+            PaletteCommand::ExportPdf => self.apply_menu_action(ctx, MenuAction::ExportPdfDialog),
             PaletteCommand::CloseTab => self.apply_menu_action(ctx, MenuAction::CloseActiveTab),
             PaletteCommand::Find => self.apply_menu_action(ctx, MenuAction::OpenFind { replace: false }),
             PaletteCommand::Replace => self.apply_menu_action(ctx, MenuAction::OpenFind { replace: true }),
