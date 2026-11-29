@@ -14,12 +14,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::{BufferError, LineEnding, Position, Selection, SelectionSet, TextBuffer, fold_range_at};
-use textcraft_encoding::{EncodingIoError, TextEncoding, read_file_auto, read_file_with, write_file_atomic};
+use textcraft_encoding::{DEFAULT_MAX_FILE_BYTES, EncodingIoError, TextEncoding, stream_decode_file, write_chunks_atomic};
 use textcraft_search::{SearchError, SearchOptions, compile_pattern, replace_all};
 use textcraft_syntax::fast_syntax_name_for_extension;
 use thiserror::Error;
 
-use crate::session::{SESSION_SCHEMA_VERSION, SavedTab, SessionError, SessionSnapshot, load_snapshot, save_snapshot};
+use crate::session::{
+    FileStateEntry, PreparedSessionWrite, SESSION_SCHEMA_VERSION, SavedTab, SessionError, SessionSnapshot, drafts_dir_for_session, load_snapshot,
+    read_draft_buffer,
+};
 
 /// Stable identifier for an open document tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -277,6 +280,7 @@ impl Engine {
 
     /// Captures a serializable [`SessionSnapshot`] including unsaved draft text.
     #[must_use]
+    /// Creates a lightweight v1-compatible in-memory [`SessionSnapshot`] (used by tests & callers).
     pub fn snapshot(&self) -> SessionSnapshot {
         let tabs = self
             .documents
@@ -297,28 +301,87 @@ impl Engine {
                     syntax_name: doc.syntax_name.clone(),
                     primary_selection: doc.buffer.selections().primary(),
                     read_only: doc.read_only,
+                    draft_id: None,
                     draft_text,
+                    bookmarks: doc.bookmarks.iter().copied().collect(),
+                    folded_lines: doc.folded_lines.iter().copied().collect(),
                 }
             })
             .collect();
-        SessionSnapshot { version: SESSION_SCHEMA_VERSION, active_index: self.active_index, tabs }
+        SessionSnapshot {
+            version: SESSION_SCHEMA_VERSION,
+            active_index: self.active_index,
+            tabs,
+            search_history: Vec::new(),
+            replace_history: Vec::new(),
+        }
     }
 
-    /// Restores an [`Engine`] from a previously saved [`SessionSnapshot`].
+    /// Prepares a zero-stall v2 [`PreparedSessionWrite`] on the UI thread in `O(1)` time by
+    /// structurally cloning (`Arc`) dirty/untitled `Rope`s so a background persistence thread can
+    /// stream independent `drafts/<id>.draft` files without blocking rendering.
+    #[must_use]
+    pub fn prepare_session_write(&self, search_history: Vec<String>, replace_history: Vec<String>) -> PreparedSessionWrite {
+        let mut drafts = Vec::new();
+        let tabs = self
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(idx, doc)| {
+                let draft_id = if !doc.pending_load && (doc.path.is_none() || doc.is_dirty()) {
+                    let id_str = format!("tab-{}-{idx}", doc.id.0);
+                    drafts.push((id_str.clone(), doc.buffer.clone_rope()));
+                    Some(id_str)
+                } else {
+                    None
+                };
+                SavedTab {
+                    title: doc.title.clone(),
+                    path: doc.path.clone(),
+                    encoding: doc.encoding,
+                    line_ending: doc.buffer.line_ending(),
+                    syntax_name: doc.syntax_name.clone(),
+                    primary_selection: doc.buffer.selections().primary(),
+                    read_only: doc.read_only,
+                    draft_id,
+                    draft_text: None,
+                    bookmarks: doc.bookmarks.iter().copied().collect(),
+                    folded_lines: doc.folded_lines.iter().copied().collect(),
+                }
+            })
+            .collect();
+        PreparedSessionWrite {
+            snapshot: SessionSnapshot { version: SESSION_SCHEMA_VERSION, active_index: self.active_index, tabs, search_history, replace_history },
+            drafts,
+        }
+    }
+
+    /// Restores an [`Engine`] from a previously saved [`SessionSnapshot`] (and optional sibling `drafts/` directory).
     #[must_use]
     pub fn from_snapshot(snapshot: SessionSnapshot) -> Self {
+        Self::from_snapshot_with_drafts(snapshot, None)
+    }
+
+    /// Restores an [`Engine`] from a [`SessionSnapshot`], streaming external v2 `.draft` files from `drafts_dir`.
+    #[must_use]
+    pub fn from_snapshot_with_drafts(snapshot: SessionSnapshot, drafts_dir: Option<&Path>) -> Self {
         let mut engine = Self { next_id: 1, untitled_counter: 0, documents: Vec::new(), active_index: None };
 
         let active_target = snapshot.active_index.unwrap_or(0).min(snapshot.tabs.len().saturating_sub(1));
         for (idx, tab) in snapshot.tabs.into_iter().enumerate() {
             let is_active = idx == active_target;
-            let (mut buffer, dirty, pending_load) = match (&tab.draft_text, &tab.path) {
-                (Some(draft), _) => {
+            let external_draft = tab.draft_id.as_deref().and_then(|id| drafts_dir.and_then(|d| read_draft_buffer(d, id, tab.line_ending)));
+            let (mut buffer, dirty, pending_load) = match (external_draft, &tab.draft_text, &tab.path) {
+                (Some(buf), _, _) => {
+                    let is_dirty = tab.path.is_some() || !buf.is_empty();
+                    (buf, is_dirty, false)
+                }
+                (None, Some(draft), _) => {
                     let mut buf = TextBuffer::from_text(draft);
                     buf.set_line_ending(tab.line_ending);
                     (buf, tab.path.is_some() || !draft.is_empty(), false)
                 }
-                (None, Some(path)) if !is_active => {
+                (None, None, Some(path)) if !is_active => {
                     if !path.is_file() {
                         continue;
                     }
@@ -326,11 +389,11 @@ impl Engine {
                     buf.set_line_ending(tab.line_ending);
                     (buf, false, true)
                 }
-                (None, Some(path)) => match read_file_with(path, tab.encoding) {
-                    Ok(decoded) => (TextBuffer::from_text(&decoded.text), false, false),
+                (None, None, Some(path)) => match load_buffer_streaming(path, Some(tab.encoding)) {
+                    Ok((buf, _)) => (buf, false, false),
                     Err(_) => continue,
                 },
-                (None, None) => (TextBuffer::new(), false, false),
+                (None, None, None) => (TextBuffer::new(), false, false),
             };
             if !pending_load {
                 buffer.set_primary_selection(tab.primary_selection);
@@ -339,7 +402,7 @@ impl Engine {
                 buffer.mark_saved();
             }
             let id = engine.alloc_id();
-            engine.documents.push(Document {
+            let mut doc = Document {
                 id,
                 title: tab.title,
                 path: tab.path,
@@ -348,11 +411,15 @@ impl Engine {
                 syntax_name: tab.syntax_name,
                 read_only: tab.read_only,
                 follow_tail: false,
-                bookmarks: BTreeSet::new(),
-                folded_lines: BTreeSet::new(),
+                bookmarks: tab.bookmarks.into_iter().collect(),
+                folded_lines: tab.folded_lines.into_iter().collect(),
                 pending_load,
                 encoding_dirty: dirty,
-            });
+            };
+            if !pending_load {
+                doc.clamp_line_markers();
+            }
+            engine.documents.push(doc);
         }
 
         if engine.documents.is_empty() {
@@ -365,15 +432,59 @@ impl Engine {
         engine
     }
 
-    /// Persists the current session snapshot atomically to `path`.
+    /// Persists the current session snapshot + independent streaming `.draft` files atomically to `path`.
     pub fn save_session(&self, path: &Path) -> Result<(), SessionError> {
-        save_snapshot(path, &self.snapshot())
+        let prepared = self.prepare_session_write(Vec::new(), Vec::new());
+        prepared.write_to_disk(path)
     }
 
-    /// Restores an engine from the session snapshot at `path`.
+    /// Restores an engine from the session snapshot at `path` (including external v2 `.draft` files).
     pub fn load_session(path: &Path) -> Result<Self, SessionError> {
+        let (engine, _, _) = Self::load_session_with_histories(path)?;
+        Ok(engine)
+    }
+
+    /// Restores an engine along with persisted `(search_history, replace_history)` from `path`.
+    pub fn load_session_with_histories(path: &Path) -> Result<(Self, Vec<String>, Vec<String>), SessionError> {
         let snap = load_snapshot(path)?;
-        Ok(Self::from_snapshot(snap))
+        let search_history = snap.search_history.clone();
+        let replace_history = snap.replace_history.clone();
+        let drafts_dir = drafts_dir_for_session(path);
+        Ok((Self::from_snapshot_with_drafts(snap, Some(&drafts_dir)), search_history, replace_history))
+    }
+
+    /// Captures a remembered [`FileStateEntry`] for `doc_id` when it is backed by a file on disk.
+    #[must_use]
+    pub fn capture_file_state(&self, doc_id: DocumentId) -> Option<(String, FileStateEntry)> {
+        let doc = self.documents.iter().find(|d| d.id == doc_id)?;
+        if doc.pending_load {
+            return None;
+        }
+        let path = doc.path.as_ref()?;
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        Some((
+            canon.display().to_string(),
+            FileStateEntry {
+                primary_selection: doc.buffer.selections().primary(),
+                encoding: doc.encoding,
+                syntax_name: doc.syntax_name.clone(),
+                bookmarks: doc.bookmarks.iter().copied().collect(),
+                folded_lines: doc.folded_lines.iter().copied().collect(),
+                last_opened_unix: 0,
+            },
+        ))
+    }
+
+    /// Applies previously remembered cursor, bookmarks, and folded lines to `doc_id`.
+    pub fn apply_file_state(&mut self, doc_id: DocumentId, state: &FileStateEntry) {
+        if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id)
+            && !doc.pending_load
+        {
+            doc.buffer.set_primary_selection(state.primary_selection);
+            doc.bookmarks = state.bookmarks.iter().copied().collect();
+            doc.folded_lines = state.folded_lines.iter().copied().collect();
+            doc.clamp_line_markers();
+        }
     }
 
     /// Executes a typed [`Command`] and returns its structured outcome.
@@ -492,32 +603,29 @@ impl Engine {
             doc.pending_load = false;
             return Ok(());
         };
-        let decoded = read_file_auto(&path)?;
-        let mut buffer = TextBuffer::from_text(&decoded.text);
-        buffer.mark_saved();
+        let (buffer, meta) = load_buffer_streaming(&path, None)?;
         doc.buffer = buffer;
-        doc.encoding = decoded.encoding;
-        doc.read_only = doc.read_only || decoded.is_binary;
+        doc.encoding = meta.encoding;
+        doc.read_only = doc.read_only || meta.is_binary;
         doc.pending_load = false;
         doc.encoding_dirty = false;
         Ok(())
     }
 
-    fn cmd_open_file(&mut self, path: PathBuf) -> Result<CommandOutcome, EngineError> {
-        let decoded = read_file_auto(&path)?;
+    /// Inserts an already-decoded [`TextBuffer`] loaded on a background worker thread into the workspace.
+    pub fn open_preloaded_document(&mut self, path: PathBuf, mut buffer: TextBuffer, encoding: TextEncoding, is_binary: bool) -> DocumentId {
         let title = file_title(&path);
         let syntax_name = detect_syntax_name(&path);
         let id = self.alloc_id();
-        let mut buffer = TextBuffer::from_text(&decoded.text);
         buffer.mark_saved();
         let doc = Document {
             id,
             title,
             path: Some(path),
             buffer,
-            encoding: decoded.encoding,
+            encoding,
             syntax_name,
-            read_only: decoded.is_binary,
+            read_only: is_binary,
             follow_tail: false,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
@@ -526,6 +634,12 @@ impl Engine {
         };
         self.documents.push(doc);
         self.active_index = Some(self.documents.len().saturating_sub(1));
+        id
+    }
+
+    fn cmd_open_file(&mut self, path: PathBuf) -> Result<CommandOutcome, EngineError> {
+        let (buffer, meta) = load_buffer_streaming(&path, None)?;
+        let id = self.open_preloaded_document(path, buffer, meta.encoding, meta.is_binary);
         Ok(outcome(Some(id), "Opened file"))
     }
 
@@ -556,9 +670,7 @@ impl Engine {
     fn cmd_reopen_with_encoding(&mut self, encoding: TextEncoding) -> Result<CommandOutcome, EngineError> {
         let doc = self.active_document_mut()?;
         let path = doc.path.clone().ok_or(EngineError::MissingPath)?;
-        let decoded = read_file_with(&path, encoding)?;
-        let mut buffer = TextBuffer::from_text(&decoded.text);
-        buffer.mark_saved();
+        let (buffer, _meta) = load_buffer_streaming(&path, Some(encoding))?;
         doc.buffer = buffer;
         doc.encoding = encoding;
         doc.encoding_dirty = false;
@@ -631,8 +743,7 @@ impl Engine {
     fn cmd_save(&mut self, path_override: Option<PathBuf>) -> Result<CommandOutcome, EngineError> {
         let doc = self.active_document_mut()?;
         let target = path_override.or_else(|| doc.path.clone()).ok_or(EngineError::MissingPath)?;
-        let text = doc.buffer.text();
-        let _had_unmappable = write_file_atomic(&target, &text, doc.encoding)?;
+        let _had_unmappable = write_chunks_atomic(&target, doc.buffer.chunks(), doc.encoding)?;
         doc.title = file_title(&target);
         doc.syntax_name = detect_syntax_name(&target);
         doc.path = Some(target);
@@ -649,8 +760,7 @@ impl Engine {
                 continue;
             }
             if let Some(target) = doc.path.clone() {
-                let text = doc.buffer.text();
-                let _ = write_file_atomic(&target, &text, doc.encoding)?;
+                let _ = write_chunks_atomic(&target, doc.buffer.chunks(), doc.encoding)?;
                 doc.buffer.mark_saved();
                 doc.encoding_dirty = false;
                 saved += 1;
@@ -1222,6 +1332,36 @@ fn selected_lines_or_whole(doc: &Document) -> Result<(usize, usize, String), Buf
         doc.buffer.len_chars()
     };
     Ok((line_start, line_end, doc.buffer.slice(line_start, line_end)?))
+}
+
+/// Loads `path` into a [`TextBuffer`] via `256 KiB` streaming chunks without intermediate full-file `String`s.
+pub fn load_buffer_streaming(
+    path: &Path,
+    forced_encoding: Option<TextEncoding>,
+) -> Result<(TextBuffer, textcraft_encoding::DecodedStreamMeta), EngineError> {
+    load_buffer_streaming_with_progress(path, forced_encoding, &mut |_, _| true)
+}
+
+/// Like [`load_buffer_streaming`], reporting `(bytes_done, total_bytes)` progress and supporting cancellation.
+pub fn load_buffer_streaming_with_progress(
+    path: &Path,
+    forced_encoding: Option<TextEncoding>,
+    on_progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<(TextBuffer, textcraft_encoding::DecodedStreamMeta), EngineError> {
+    let mut meta_out = None;
+    let mut buffer = TextBuffer::build_streaming(|push_chunk| {
+        let meta = stream_decode_file(path, forced_encoding, DEFAULT_MAX_FILE_BYTES, on_progress, push_chunk)?;
+        meta_out = Some(meta);
+        Ok::<(), EncodingIoError>(())
+    })?;
+    buffer.mark_saved();
+    let meta = meta_out.unwrap_or(textcraft_encoding::DecodedStreamMeta {
+        encoding: forced_encoding.unwrap_or(TextEncoding::Utf8),
+        had_errors: false,
+        is_binary: false,
+        total_bytes: 0,
+    });
+    Ok((buffer, meta))
 }
 
 fn outcome(active_document: Option<DocumentId>, summary: &str) -> CommandOutcome {

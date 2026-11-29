@@ -47,14 +47,33 @@ pub struct DiffSession {
     pub current_hunk: Option<usize>,
     /// Pending display row to scroll into view on the next frame.
     pub pending_scroll_row: Option<usize>,
+    /// Ignore leading/trailing/repeated whitespace differences when comparing lines.
+    pub ignore_whitespace: bool,
+    /// Ignore ASCII/Unicode case differences when comparing lines.
+    pub ignore_case: bool,
 }
 
 impl DiffSession {
     /// Creates a new diff session comparing `left_text` against `right_text`.
     #[must_use]
     pub fn new(left_title: String, left_text: String, right_title: String, right_text: String) -> Self {
-        let side_by_side = side_by_side_diff(&left_text, &right_text);
-        let linear = diff_texts(&left_text, &right_text);
+        Self::with_options(left_title, left_text, right_title, right_text, false, false)
+    }
+
+    /// Creates a new diff session with explicit whitespace and case normalization options.
+    #[must_use]
+    pub fn with_options(
+        left_title: String,
+        left_text: String,
+        right_title: String,
+        right_text: String,
+        ignore_whitespace: bool,
+        ignore_case: bool,
+    ) -> Self {
+        let norm_left = normalize_for_diff(&left_text, ignore_whitespace, ignore_case);
+        let norm_right = normalize_for_diff(&right_text, ignore_whitespace, ignore_case);
+        let side_by_side = side_by_side_diff(&norm_left, &norm_right);
+        let linear = diff_texts(&norm_left, &norm_right);
         let mut unified_hunk_rows = Vec::new();
         let mut in_hunk = false;
         for (idx, line) in linear.lines.iter().enumerate() {
@@ -78,14 +97,91 @@ impl DiffSession {
             unified_hunk_rows,
             current_hunk,
             pending_scroll_row,
+            ignore_whitespace,
+            ignore_case,
         }
+    }
+
+    /// Recomputes the comparison with the current `ignore_whitespace` / `ignore_case` flags.
+    pub fn recompute(&mut self) {
+        let mode = self.mode;
+        let iw = self.ignore_whitespace;
+        let ic = self.ignore_case;
+        *self = Self::with_options(self.left_title.clone(), self.left_text.clone(), self.right_title.clone(), self.right_text.clone(), iw, ic);
+        self.mode = mode;
     }
 
     /// Swaps the left and right sources and recomputes the comparison.
     pub fn swap(&mut self) {
         let mode = self.mode;
-        *self = Self::new(self.right_title.clone(), self.right_text.clone(), self.left_title.clone(), self.left_text.clone());
+        let iw = self.ignore_whitespace;
+        let ic = self.ignore_case;
+        *self = Self::with_options(self.right_title.clone(), self.right_text.clone(), self.left_title.clone(), self.left_text.clone(), iw, ic);
         self.mode = mode;
+    }
+
+    /// Generates a standard unified `.patch` representation of the current diff.
+    #[must_use]
+    pub fn format_unified_patch(&self) -> String {
+        let mut out = format!("--- {}\n+++ {}\n", self.left_title, self.right_title);
+        for line in &self.unified {
+            let prefix = match line.tag {
+                DiffTag::Equal => ' ',
+                DiffTag::Delete => '-',
+                DiffTag::Insert => '+',
+            };
+            out.push(prefix);
+            out.push_str(&line.text);
+            if !line.text.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Applies the currently focused hunk from Left -> Right (`left_to_right = true`) or Right -> Left,
+    /// returning the updated right-hand text so the caller can commit it cleanly with Undo support.
+    pub fn apply_current_hunk(&mut self, left_to_right: bool) -> Option<String> {
+        let hunk_idx = self.current_hunk?;
+        let start_row = *self.side_by_side.hunk_rows.get(hunk_idx)?;
+        let rows = &self.side_by_side.rows;
+        let is_change = |r: &textcraft_search::SideBySideRow| r.left_tag != Some(DiffTag::Equal) || r.right_tag != Some(DiffTag::Equal);
+        let join_segs = |segs: &[InlineSegment]| -> String { segs.iter().map(|s| s.text.as_str()).collect() };
+        let mut end_row = start_row;
+        while end_row < rows.len() && is_change(&rows[end_row]) {
+            end_row += 1;
+        }
+        let mut new_right_lines: Vec<String> = Vec::with_capacity(rows.len());
+        let mut new_left_lines: Vec<String> = Vec::with_capacity(rows.len());
+        for (idx, row) in rows.iter().enumerate() {
+            let in_target = idx >= start_row && idx < end_row;
+            if in_target && left_to_right {
+                if row.left_line.is_some() {
+                    let t = join_segs(&row.left_segments);
+                    new_left_lines.push(t.clone());
+                    new_right_lines.push(t);
+                }
+            } else if in_target && !left_to_right {
+                if row.right_line.is_some() {
+                    let t = join_segs(&row.right_segments);
+                    new_left_lines.push(t.clone());
+                    new_right_lines.push(t);
+                }
+            } else {
+                if row.left_line.is_some() {
+                    new_left_lines.push(join_segs(&row.left_segments));
+                }
+                if row.right_line.is_some() {
+                    new_right_lines.push(join_segs(&row.right_segments));
+                }
+            }
+        }
+        let merged_left = new_left_lines.join("\n");
+        let merged_right = new_right_lines.join("\n");
+        self.left_text = merged_left;
+        self.right_text = merged_right.clone();
+        self.recompute();
+        Some(merged_right)
     }
 
     /// Number of distinct change hunks in this comparison.
@@ -120,10 +216,35 @@ impl DiffSession {
 }
 
 /// Actions emitted by [`show_diff_viewer`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffUiEvent {
     /// Close the diff viewer and return to normal editor panes.
     Close,
+    /// Copy standard unified `.patch` text to clipboard.
+    CopyPatch(String),
+    /// Apply merged right-hand buffer text back to the active document (undoable).
+    ApplyMergedRight(String),
+}
+
+fn normalize_for_diff(text: &str, ignore_ws: bool, ignore_case: bool) -> String {
+    if !ignore_ws && !ignore_case {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split('\n') {
+        let stripped = line.strip_suffix('\r').unwrap_or(line);
+        let ws_norm = if ignore_ws { stripped.split_whitespace().collect::<Vec<_>>().join(" ") } else { stripped.to_owned() };
+        if ignore_case {
+            out.push_str(&ws_norm.to_lowercase());
+        } else {
+            out.push_str(&ws_norm);
+        }
+        out.push('\n');
+    }
+    if !text.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
+    out
 }
 
 /// Renders the full Diff toolbar + virtual-scrolled Side-by-Side or Unified comparison view.
@@ -135,6 +256,10 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
 
     let mut close_clicked = false;
     let mut swap_clicked = false;
+    let mut copy_patch_clicked = false;
+    let mut merge_dir: Option<bool> = None;
+    let mut toggle_ws = false;
+    let mut toggle_case = false;
     let mut jump_dir: Option<bool> = None;
     let mut next_mode: Option<DiffViewMode> = None;
 
@@ -182,6 +307,20 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
         });
 
         let _ = Divider::vertical().show(ui);
+        let ws_var = if session.ignore_whitespace { Variant::PRIMARY } else { Variant::GHOST };
+        if Button::new(tr("Ignore Space")).variant(ws_var).show(ui).clicked() {
+            toggle_ws = true;
+        }
+        let case_var = if session.ignore_case { Variant::PRIMARY } else { Variant::GHOST };
+        if Button::new(tr("Ignore Case")).variant(case_var).show(ui).clicked() {
+            toggle_case = true;
+        }
+        if hunk_total > 0 && Button::new(tr("Use Left")).variant(Variant::GHOST).show(ui).clicked() {
+            merge_dir = Some(true);
+        }
+        if Button::new(tr("Copy Patch")).variant(Variant::GHOST).show(ui).clicked() {
+            copy_patch_clicked = true;
+        }
         let swap_btn = Button::new(tr("Swap")).variant(Variant::GHOST).show(ui);
         if swap_btn.clicked() {
             swap_clicked = true;
@@ -191,6 +330,23 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
             close_clicked = true;
         }
     });
+
+    if toggle_ws {
+        session.ignore_whitespace = !session.ignore_whitespace;
+        session.recompute();
+    }
+    if toggle_case {
+        session.ignore_case = !session.ignore_case;
+        session.recompute();
+    }
+    if let Some(left_to_right) = merge_dir
+        && let Some(merged) = session.apply_current_hunk(left_to_right)
+    {
+        return Some(DiffUiEvent::ApplyMergedRight(merged));
+    }
+    if copy_patch_clicked {
+        return Some(DiffUiEvent::CopyPatch(session.format_unified_patch()));
+    }
 
     if let Some(mode) = next_mode
         && session.mode != mode

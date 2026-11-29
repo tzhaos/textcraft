@@ -173,7 +173,7 @@ pub fn search_directory_parallel(
                     files_skipped_large_ref.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 }
-                Err(textcraft_encoding::EncodingIoError::Io(_)) => return WalkState::Continue,
+                Err(textcraft_encoding::EncodingIoError::Io(_) | textcraft_encoding::EncodingIoError::Cancelled) => return WalkState::Continue,
             };
             if decoded.is_binary {
                 files_skipped_binary_ref.fetch_add(1, Ordering::Relaxed);
@@ -243,7 +243,7 @@ pub fn search_directory(root: &Path, query: &str, options: &DirectorySearchOptio
                 report.files_skipped_large += 1;
                 continue;
             }
-            Err(textcraft_encoding::EncodingIoError::Io(_)) => continue,
+            Err(textcraft_encoding::EncodingIoError::Io(_) | textcraft_encoding::EncodingIoError::Cancelled) => continue,
         };
         if decoded.is_binary {
             report.files_skipped_binary += 1;

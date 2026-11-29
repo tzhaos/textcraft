@@ -3,15 +3,21 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{CoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Default maximum file size (512 MiB) accepted by convenience readers to guard against hostile inputs.
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// Fixed streaming I/O buffer size (256 KiB) for peak-memory-flattened file load and save.
+pub const STREAM_CHUNK_BYTES: usize = 256 * 1024;
+/// Leading header probe size (64 KiB) inspected to detect BOM, encoding, and binary content.
+const STREAM_PROBE_BYTES: usize = 64 * 1024;
 /// Number of leading bytes inspected by [`is_likely_binary`].
 const BINARY_SNIFF_BYTES: usize = 8192;
 
@@ -161,6 +167,19 @@ pub struct DecodedText {
     pub is_binary: bool,
 }
 
+/// Metadata returned by [`stream_decode_file`] after decoding every chunk without whole-file buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedStreamMeta {
+    /// Detected or selected encoding.
+    pub encoding: TextEncoding,
+    /// `true` if invalid byte sequences were replaced during decoding.
+    pub had_errors: bool,
+    /// `true` if the leading probe resembles binary data rather than plain text.
+    pub is_binary: bool,
+    /// Total raw file length in bytes.
+    pub total_bytes: u64,
+}
+
 /// Errors returned by file reading or atomic writing.
 #[derive(Debug, Error)]
 pub enum EncodingIoError {
@@ -170,6 +189,9 @@ pub enum EncodingIoError {
     /// The file exceeds the configured safety size cap.
     #[error("file size {size} bytes exceeds maximum limit of {limit} bytes")]
     FileTooLarge { size: u64, limit: u64 },
+    /// Streaming operation was cancelled by the caller's progress callback.
+    #[error("operation cancelled")]
+    Cancelled,
 }
 
 /// Heuristic binary sniffer inspecting up to 8 KiB, aware of UTF-16 BOMs.
@@ -305,8 +327,297 @@ pub fn read_file_with(path: &Path, encoding: TextEncoding) -> Result<DecodedText
 
 /// Atomically writes encoded text bytes to `path` via `craft-atomic`.
 pub fn write_file_atomic(path: &Path, text: &str, encoding: TextEncoding) -> Result<bool, EncodingIoError> {
-    let (bytes, had_unmappable) = encode_text(text, encoding);
-    craft_atomic::atomic_write(path, &bytes)?;
+    write_chunks_atomic(path, std::iter::once(text), encoding)
+}
+
+/// Streams a file from disk in fixed `256 KiB` chunks without allocating a full-file byte buffer
+/// or full-file `String`, invoking `on_chunk` for each decoded UTF-8 slice and `on_progress(done, total)`
+/// after each chunk (returning `false` cancels cleanly with [`EncodingIoError::Cancelled`]).
+pub fn stream_decode_file(
+    path: &Path,
+    forced_encoding: Option<TextEncoding>,
+    max_bytes: u64,
+    on_progress: &mut dyn FnMut(u64, u64) -> bool,
+    on_chunk: &mut dyn FnMut(&str),
+) -> Result<DecodedStreamMeta, EncodingIoError> {
+    let meta = std::fs::metadata(path)?;
+    let total_bytes = meta.len();
+    if total_bytes > max_bytes {
+        return Err(EncodingIoError::FileTooLarge { size: total_bytes, limit: max_bytes });
+    }
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, file);
+
+    // Read up to 64 KiB header probe for BOM, binary sniffing, and encoding detection.
+    let mut probe = Vec::with_capacity(STREAM_PROBE_BYTES.min(total_bytes as usize));
+    let mut temp = [0u8; 16 * 1024];
+    while probe.len() < STREAM_PROBE_BYTES {
+        let want = (STREAM_PROBE_BYTES - probe.len()).min(temp.len());
+        let n = reader.read(&mut temp[..want])?;
+        if n == 0 {
+            break;
+        }
+        probe.extend_from_slice(&temp[..n]);
+    }
+    let is_eof_after_probe = (probe.len() as u64) >= total_bytes;
+    let is_binary = is_likely_binary(&probe);
+    let (encoding, bom_len) = detect_probe_encoding(&probe, forced_encoding, is_eof_after_probe);
+    let mut bytes_read = probe.len() as u64;
+    let initial_slice = probe.get(bom_len..).unwrap_or_default();
+
+    let mut had_errors = false;
+    match encoding {
+        TextEncoding::Oem437 => {
+            stream_decode_codepage(&mut reader, initial_slice, 437, total_bytes, &mut bytes_read, on_progress, on_chunk)?;
+        }
+        TextEncoding::MacRoman => {
+            stream_decode_codepage(
+                &mut reader,
+                initial_slice,
+                craft_codepage::MAC_ROMAN_CODE_PAGE,
+                total_bytes,
+                &mut bytes_read,
+                on_progress,
+                on_chunk,
+            )?;
+        }
+        other => {
+            let enc = other.as_encoding_rs().unwrap_or(UTF_8);
+            had_errors = stream_decode_encoding_rs(&mut reader, initial_slice, enc, total_bytes, &mut bytes_read, on_progress, on_chunk)?;
+        }
+    }
+
+    Ok(DecodedStreamMeta { encoding, had_errors, is_binary, total_bytes })
+}
+
+/// Atomically writes `chunks` to `path` using a `256 KiB` buffered stream through `craft-atomic`,
+/// avoiding whole-file `String` or `Vec<u8>` copies even on 200+ MiB buffers.
+pub fn write_chunks_atomic<'a, I>(path: &Path, chunks: I, encoding: TextEncoding) -> Result<bool, EncodingIoError>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut had_unmappable = false;
+    let mut iter = chunks.into_iter();
+    craft_atomic::atomic_write_with(path, |file| {
+        let mut writer = BufWriter::with_capacity(STREAM_CHUNK_BYTES, file);
+        had_unmappable = stream_encode_chunks(&mut writer, &mut iter, encoding)?;
+        writer.flush()
+    })?;
+    Ok(had_unmappable)
+}
+
+fn detect_probe_encoding(probe: &[u8], forced: Option<TextEncoding>, complete_file: bool) -> (TextEncoding, usize) {
+    if let Some(enc) = forced {
+        let bom_len = match enc {
+            TextEncoding::Utf8 | TextEncoding::Utf8Bom if probe.starts_with(&[0xEF, 0xBB, 0xBF]) => 3,
+            TextEncoding::Utf16Le if probe.starts_with(&[0xFF, 0xFE]) => 2,
+            TextEncoding::Utf16Be if probe.starts_with(&[0xFE, 0xFF]) => 2,
+            _ => 0,
+        };
+        return (enc, bom_len);
+    }
+    if let Some((enc, bom_len)) = Encoding::for_bom(probe) {
+        let mapped = if enc == UTF_8 {
+            TextEncoding::Utf8Bom
+        } else if enc == UTF_16LE {
+            TextEncoding::Utf16Le
+        } else if enc == UTF_16BE {
+            TextEncoding::Utf16Be
+        } else {
+            TextEncoding::Utf8
+        };
+        return (mapped, bom_len);
+    }
+    if probe_is_valid_utf8(probe, complete_file) {
+        return (TextEncoding::Utf8, 0);
+    }
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    detector.feed(probe, complete_file);
+    let guessed = detector.guess(None, Utf8Detection::Allow);
+    (map_encoding_rs(guessed), 0)
+}
+
+fn probe_is_valid_utf8(probe: &[u8], complete_file: bool) -> bool {
+    match std::str::from_utf8(probe) {
+        Ok(_) => true,
+        Err(err) => !complete_file && err.error_len().is_none(),
+    }
+}
+
+fn stream_decode_encoding_rs(
+    reader: &mut BufReader<File>,
+    initial: &[u8],
+    enc: &'static Encoding,
+    total_bytes: u64,
+    bytes_read: &mut u64,
+    on_progress: &mut dyn FnMut(u64, u64) -> bool,
+    on_chunk: &mut dyn FnMut(&str),
+) -> Result<bool, EncodingIoError> {
+    let mut decoder = enc.new_decoder_without_bom_handling();
+    let mut scratch = String::with_capacity(STREAM_CHUNK_BYTES * 2);
+    let mut raw_buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut had_errors = false;
+
+    if !initial.is_empty() {
+        had_errors |= decode_slice_into(&mut decoder, initial, false, &mut scratch, on_chunk);
+    }
+    if !on_progress(*bytes_read, total_bytes) {
+        return Err(EncodingIoError::Cancelled);
+    }
+
+    loop {
+        let n = reader.read(&mut raw_buf)?;
+        if n == 0 {
+            had_errors |= decode_slice_into(&mut decoder, &[], true, &mut scratch, on_chunk);
+            break;
+        }
+        *bytes_read = bytes_read.saturating_add(n as u64);
+        had_errors |= decode_slice_into(&mut decoder, &raw_buf[..n], false, &mut scratch, on_chunk);
+        if !on_progress(*bytes_read, total_bytes) {
+            return Err(EncodingIoError::Cancelled);
+        }
+    }
+    Ok(had_errors)
+}
+
+fn decode_slice_into(decoder: &mut encoding_rs::Decoder, mut src: &[u8], last: bool, scratch: &mut String, on_chunk: &mut dyn FnMut(&str)) -> bool {
+    let mut had_errors = false;
+    loop {
+        scratch.clear();
+        let (result, read, replaced) = decoder.decode_to_string(src, scratch, last);
+        had_errors |= replaced;
+        if !scratch.is_empty() {
+            on_chunk(scratch);
+        }
+        src = src.get(read..).unwrap_or_default();
+        match result {
+            CoderResult::InputEmpty => break,
+            CoderResult::OutputFull => {}
+        }
+    }
+    had_errors
+}
+
+fn stream_decode_codepage(
+    reader: &mut BufReader<File>,
+    initial: &[u8],
+    code_page: u16,
+    total_bytes: u64,
+    bytes_read: &mut u64,
+    on_progress: &mut dyn FnMut(u64, u64) -> bool,
+    on_chunk: &mut dyn FnMut(&str),
+) -> Result<(), EncodingIoError> {
+    let mut scratch = String::with_capacity(STREAM_CHUNK_BYTES * 2);
+    let mut raw_buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let decode_buf = |bytes: &[u8], out: &mut String, cb: &mut dyn FnMut(&str)| {
+        out.clear();
+        for &b in bytes {
+            out.push(craft_codepage::code_page_byte(code_page, b));
+        }
+        if !out.is_empty() {
+            cb(out);
+        }
+    };
+
+    if !initial.is_empty() {
+        decode_buf(initial, &mut scratch, on_chunk);
+    }
+    if !on_progress(*bytes_read, total_bytes) {
+        return Err(EncodingIoError::Cancelled);
+    }
+    loop {
+        let n = reader.read(&mut raw_buf)?;
+        if n == 0 {
+            break;
+        }
+        *bytes_read = bytes_read.saturating_add(n as u64);
+        decode_buf(&raw_buf[..n], &mut scratch, on_chunk);
+        if !on_progress(*bytes_read, total_bytes) {
+            return Err(EncodingIoError::Cancelled);
+        }
+    }
+    Ok(())
+}
+
+fn stream_encode_chunks<'a, W: Write, I: Iterator<Item = &'a str>>(writer: &mut W, chunks: &mut I, encoding: TextEncoding) -> std::io::Result<bool> {
+    let mut had_unmappable = false;
+    match encoding {
+        TextEncoding::Utf8 => {
+            for chunk in chunks {
+                writer.write_all(chunk.as_bytes())?;
+            }
+        }
+        TextEncoding::Utf8Bom => {
+            writer.write_all(&[0xEF, 0xBB, 0xBF])?;
+            for chunk in chunks {
+                writer.write_all(chunk.as_bytes())?;
+            }
+        }
+        TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+            let le = encoding == TextEncoding::Utf16Le;
+            writer.write_all(if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] })?;
+            let mut scratch = Vec::with_capacity(64 * 1024);
+            for chunk in chunks {
+                scratch.clear();
+                for unit in chunk.encode_utf16() {
+                    scratch.extend_from_slice(&if le { unit.to_le_bytes() } else { unit.to_be_bytes() });
+                    if scratch.len() >= 60 * 1024 {
+                        writer.write_all(&scratch)?;
+                        scratch.clear();
+                    }
+                }
+                if !scratch.is_empty() {
+                    writer.write_all(&scratch)?;
+                }
+            }
+        }
+        TextEncoding::Oem437 | TextEncoding::MacRoman => {
+            let cp = if encoding == TextEncoding::Oem437 { 437 } else { craft_codepage::MAC_ROMAN_CODE_PAGE };
+            for chunk in chunks {
+                let (encoded, unmappable) = encode_single_byte_codepage(chunk, cp);
+                had_unmappable |= unmappable;
+                writer.write_all(&encoded)?;
+            }
+        }
+        other => {
+            if let Some(enc) = other.as_encoding_rs() {
+                let mut encoder = enc.new_encoder();
+                let mut scratch = vec![0u8; 64 * 1024];
+                for chunk in chunks {
+                    had_unmappable |= encode_slice_streaming(&mut encoder, chunk, false, &mut scratch, writer)?;
+                }
+                had_unmappable |= encode_slice_streaming(&mut encoder, "", true, &mut scratch, writer)?;
+            } else {
+                had_unmappable = true;
+                for chunk in chunks {
+                    writer.write_all(chunk.as_bytes())?;
+                }
+            }
+        }
+    }
+    Ok(had_unmappable)
+}
+
+fn encode_slice_streaming<W: Write>(
+    encoder: &mut encoding_rs::Encoder,
+    mut src: &str,
+    last: bool,
+    scratch: &mut [u8],
+    writer: &mut W,
+) -> std::io::Result<bool> {
+    let mut had_unmappable = false;
+    loop {
+        let (result, read, written, unmappable) = encoder.encode_from_utf8(src, scratch, last);
+        had_unmappable |= unmappable;
+        if written > 0 {
+            writer.write_all(&scratch[..written])?;
+        }
+        src = src.get(read..).unwrap_or_default();
+        match result {
+            CoderResult::InputEmpty => break,
+            CoderResult::OutputFull => {}
+        }
+    }
     Ok(had_unmappable)
 }
 
@@ -420,6 +731,46 @@ mod tests {
         assert_eq!(TextEncoding::from_name("gbk"), Some(TextEncoding::Gb18030));
         assert_eq!(TextEncoding::from_name("UTF-8 with BOM"), Some(TextEncoding::Utf8Bom));
         assert_eq!(TextEncoding::from_name("cp437"), Some(TextEncoding::Oem437));
+    }
+
+    #[test]
+    fn streaming_chunked_roundtrip_and_cancel_work_across_encodings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chunk_a = "Hello TextCraft 流式分块加载与写盘!\r\n".repeat(4096);
+        let chunk_b = "Second chunk UTF-8 / GB18030 / UTF-16LE ✓\r\n".repeat(4096);
+        let expected = format!("{chunk_a}{chunk_b}");
+
+        for enc in [TextEncoding::Utf8, TextEncoding::Utf8Bom, TextEncoding::Utf16Le, TextEncoding::Gb18030] {
+            let path = dir.path().join(format!("stream_{enc:?}.txt"));
+            let unmappable = super::write_chunks_atomic(&path, [chunk_a.as_str(), chunk_b.as_str()], enc).expect("write_chunks_atomic");
+            if enc != TextEncoding::Gb18030 {
+                assert!(!unmappable);
+            }
+            let mut assembled = String::new();
+            let mut progress_calls = 0usize;
+            let meta = super::stream_decode_file(
+                &path,
+                Some(enc),
+                super::DEFAULT_MAX_FILE_BYTES,
+                &mut |done, total| {
+                    progress_calls += 1;
+                    assert!(done <= total);
+                    true
+                },
+                &mut |s| assembled.push_str(s),
+            )
+            .expect("stream_decode_file");
+            assert_eq!(meta.encoding, enc);
+            assert!(progress_calls >= 1);
+            if enc != TextEncoding::Gb18030 {
+                assert_eq!(assembled, expected);
+            }
+        }
+
+        let cancel_path = dir.path().join("cancel.txt");
+        super::write_chunks_atomic(&cancel_path, [chunk_a.as_str(), chunk_b.as_str()], TextEncoding::Utf8).expect("write");
+        let res = super::stream_decode_file(&cancel_path, None, super::DEFAULT_MAX_FILE_BYTES, &mut |_, _| false, &mut |_| {});
+        assert!(matches!(res, Err(super::EncodingIoError::Cancelled)));
     }
 
     proptest! {

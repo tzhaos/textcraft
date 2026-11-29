@@ -17,7 +17,8 @@ use std::time::Instant;
 
 use tempfile::TempDir;
 use textcraft_buffer::TextBuffer;
-use textcraft_engine::{Command, Engine};
+use textcraft_encoding::{TextEncoding, write_chunks_atomic};
+use textcraft_engine::{Command, Engine, load_buffer_streaming};
 use textcraft_search::{SearchMode, SearchOptions, find_streaming_lines};
 
 const VIEWPORT_LINE_CAP: usize = 8_192;
@@ -154,11 +155,50 @@ fn bench_lazy_vs_eager_tabs() -> Result<(), String> {
     Ok(())
 }
 
+fn bench_streaming_io_and_v2_session() -> Result<(), String> {
+    let dir = TempDir::new().map_err(|e| format!("tempdir: {e}"))?;
+    let raw = generate_32mib_log();
+    let mib = raw.len() as f64 / (1024.0 * 1024.0);
+    let path = dir.path().join("stream_32mib.log");
+
+    let buf_src = TextBuffer::from_text(&raw);
+    let t_save = Instant::now();
+    let _ = write_chunks_atomic(&path, buf_src.chunks(), TextEncoding::Utf8).map_err(|e| e.to_string())?;
+    let save_ms = t_save.elapsed().as_secs_f64() * 1000.0;
+    let save_mib_s = mib / (save_ms / 1000.0).max(1e-6);
+
+    let t_load = Instant::now();
+    let (loaded, _meta) = load_buffer_streaming(&path, None).map_err(|e| e.to_string())?;
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    let load_mib_s = mib / (load_ms / 1000.0).max(1e-6);
+    black_box(loaded.len_lines());
+    println!("[6] 32 MiB Streaming Disk I/O : load {load_ms:6.2} ms ({load_mib_s:6.1} MiB/s) | save {save_ms:6.2} ms ({save_mib_s:6.1} MiB/s)");
+
+    let mut engine = Engine::new();
+    let _ = engine.open_preloaded_document(path.clone(), loaded, TextEncoding::Utf8, false);
+    engine.execute(Command::InsertText { char_idx: 0, text: "// dirty edit\n".to_owned() }).map_err(|e| e.to_string())?;
+
+    let t_prep = Instant::now();
+    let prepared = engine.prepare_session_write(vec!["ERROR".to_owned()], Vec::new());
+    let prep_us = t_prep.elapsed().as_secs_f64() * 1_000_000.0;
+
+    let session_path = dir.path().join("session.json");
+    let t_write = Instant::now();
+    prepared.write_to_disk(&session_path).map_err(|e| e.to_string())?;
+    let write_ms = t_write.elapsed().as_secs_f64() * 1000.0;
+    println!("[7] 32 MiB Dirty Session v2   : UI prep {prep_us:6.1} us (O(1) Arc Rope) | bg draft write {write_ms:6.2} ms");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     println!("=== TextCraft Release Performance Benchmark Suite ===");
     bench_large_file_buffer_and_search();
     bench_minified_single_line();
     if let Err(error) = bench_lazy_vs_eager_tabs() {
+        eprintln!("benchmark error: {error}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = bench_streaming_io_and_v2_session() {
         eprintln!("benchmark error: {error}");
         return ExitCode::FAILURE;
     }

@@ -178,6 +178,7 @@ pub enum SettingsAction {
     SetTrimTrailingWhitespaceOnSave(bool),
     SetEnsureFinalNewlineOnSave(bool),
     SetRestoreSessionOnStartup(bool),
+    SetCloseWithoutPromptKeepDrafts(bool),
     SetAutoSaveOnFocusLoss(bool),
     ClearRecentFiles,
     SetSyncScroll(bool),
@@ -1655,6 +1656,20 @@ fn render_files_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palett
                 )
             {
                 actions.push(SettingsAction::SetRestoreSessionOnStartup(on));
+            }
+
+            if matches_filter(filter, &["close", "prompt", "draft", "notepad", "unsaved", "files", "关闭", "草稿", "弹窗"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_close_keep_drafts",
+                    tr("Close Without Prompt (Keep Drafts)"),
+                    tr("Skip the save confirmation dialog on close and keep unsaved changes in crash-safe drafts."),
+                    snap.prefs.close_without_prompt_keep_drafts,
+                )
+            {
+                actions.push(SettingsAction::SetCloseWithoutPromptKeepDrafts(on));
             }
 
             if matches_filter(filter, &["auto save", "focus", "save", "files", "自动保存", "失焦"])

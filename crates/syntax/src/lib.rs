@@ -157,18 +157,33 @@ pub fn available_languages() -> Vec<&'static str> {
     names
 }
 
+#[derive(Clone)]
 enum HighlighterBackend {
     Plain,
     Log,
     Syntect { syntax: &'static SyntaxReference, parse_state: ParseState, scope_stack: ScopeStack },
 }
 
-/// Stateful per-line syntax highlighter suitable for incremental viewport rendering.
+/// Stateful per-line syntax highlighter suitable for incremental viewport rendering and checkpointing.
+#[derive(Clone)]
 pub struct LineHighlighter {
     backend: HighlighterBackend,
 }
 
 impl LineHighlighter {
+    /// Returns `true` when `self` and `other` hold identical parser and scope stacks, allowing
+    /// incremental re-highlighting to converge and stop early after single-line edits.
+    #[must_use]
+    pub fn state_equals(&self, other: &Self) -> bool {
+        match (&self.backend, &other.backend) {
+            (HighlighterBackend::Plain, HighlighterBackend::Plain) | (HighlighterBackend::Log, HighlighterBackend::Log) => true,
+            (
+                HighlighterBackend::Syntect { syntax: s1, parse_state: p1, scope_stack: sc1 },
+                HighlighterBackend::Syntect { syntax: s2, parse_state: p2, scope_stack: sc2 },
+            ) => s1.name == s2.name && p1 == p2 && sc1 == sc2,
+            _ => false,
+        }
+    }
     /// Creates a new highlighter positioned at the beginning of a document in `language_name`.
     #[must_use]
     pub fn new(language_name: &str) -> Self {

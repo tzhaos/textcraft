@@ -162,15 +162,26 @@ impl EditorConfig {
 
 const MAX_SYNTAX_CACHED_DOCS: usize = 16;
 const MAX_LINE_GALLEY_CACHE: usize = 512;
+const SYNTAX_CHECKPOINT_STRIDE: usize = 256;
+const SYNTAX_FRAME_BUDGET_MICROS: u128 = 2_500;
+const WRAP_BLOCK_SIZE: usize = 256;
 
 struct DocSyntaxEntry {
     revision: u64,
     language: String,
     highlighter: LineHighlighter,
     lines: Vec<Vec<HighlightSpan>>,
+    line_hashes: Vec<u64>,
+    /// Periodic parser checkpoints stored every [`SYNTAX_CHECKPOINT_STRIDE`] lines (`(line_idx, state)`).
+    checkpoints: Vec<(usize, LineHighlighter)>,
+    /// Line index where incremental re-lexing must resume after an edit (if any).
+    dirty_cursor: Option<usize>,
+    /// Line count at the last completed revision (used to detect line-count shifts vs in-place edits).
+    last_line_count: usize,
 }
 
-/// Multi-document LRU incremental syntax highlight cache so rapid tab switching never re-highlights.
+/// Multi-document LRU incremental syntax highlight cache with per-frame `2.5 ms` time budgeting,
+/// periodic parser checkpoints, and state-convergence early exit on single-line edits.
 #[derive(Default)]
 pub struct SyntaxCache {
     active_doc: Option<DocumentId>,
@@ -179,36 +190,104 @@ pub struct SyntaxCache {
 }
 
 impl SyntaxCache {
-    /// Ensures cached highlight spans are computed through `target_line` (inclusive) for `doc_id`.
-    pub fn ensure_through(&mut self, doc_id: DocumentId, buffer: &TextBuffer, language: &str, target_line: usize) {
+    /// Ensures cached highlight spans are computed through `target_line` (inclusive) for `doc_id`
+    /// within a strict per-frame time budget. Returns `true` when additional background frames are
+    /// needed to finish highlighting the visible window.
+    pub fn ensure_through(&mut self, doc_id: DocumentId, buffer: &TextBuffer, language: &str, target_line: usize) -> bool {
         self.active_doc = Some(doc_id);
         if language == "Plain Text" || !is_language_ready(language) {
-            return;
+            return false;
         }
         let rev = buffer.revision();
-        let needs_reset = self.entries.get(&doc_id).is_none_or(|e| e.revision != rev || e.language != language);
-        if needs_reset {
+        let total_lines = buffer.len_lines();
+        let max_line = target_line.min(total_lines.saturating_sub(1));
+
+        let language_changed = self.entries.get(&doc_id).is_none_or(|e| e.language != language);
+        if language_changed {
+            let init = LineHighlighter::new(language);
             self.entries.insert(
                 doc_id,
-                DocSyntaxEntry { revision: rev, language: language.to_owned(), highlighter: LineHighlighter::new(language), lines: Vec::new() },
+                DocSyntaxEntry {
+                    revision: rev,
+                    language: language.to_owned(),
+                    highlighter: init.clone(),
+                    lines: Vec::new(),
+                    line_hashes: Vec::new(),
+                    checkpoints: vec![(0, init)],
+                    dirty_cursor: None,
+                    last_line_count: total_lines,
+                },
             );
             self.touch_lru(doc_id);
+        } else if let Some(entry) = self.entries.get_mut(&doc_id)
+            && entry.revision != rev
+        {
+            prepare_incremental_relex(entry, buffer, rev, total_lines);
         }
 
-        let max_line = target_line.min(buffer.len_lines().saturating_sub(1));
         let Some(entry) = self.entries.get_mut(&doc_id) else {
-            return;
+            return false;
         };
-        if entry.lines.len() > max_line {
-            return;
+
+        let started = web_time::Instant::now();
+        // Phase 1: Converge any in-place dirty region from the nearest checkpoint.
+        if let Some(mut cursor) = entry.dirty_cursor {
+            let limit = entry.lines.len().min(total_lines);
+            while cursor < limit {
+                if cursor > 0 && started.elapsed().as_micros() >= SYNTAX_FRAME_BUDGET_MICROS {
+                    entry.dirty_cursor = Some(cursor);
+                    return true;
+                }
+                let line = buffer.line(cursor).unwrap_or_default();
+                let h = hash_str_fnv1a(&line);
+                let prev_hash = entry.line_hashes.get(cursor).copied().unwrap_or(0);
+                let spans = entry.highlighter.highlight_line(&line);
+                if let Some(slot) = entry.lines.get_mut(cursor) {
+                    *slot = spans;
+                }
+                if let Some(slot) = entry.line_hashes.get_mut(cursor) {
+                    *slot = h;
+                }
+                cursor += 1;
+                if cursor.is_multiple_of(SYNTAX_CHECKPOINT_STRIDE) {
+                    let cp_idx = cursor / SYNTAX_CHECKPOINT_STRIDE;
+                    if let Some((_, existing_cp)) = entry.checkpoints.get(cp_idx)
+                        && prev_hash == h
+                        && existing_cp.state_equals(&entry.highlighter)
+                    {
+                        // State converged with previous cache — skip re-lexing the rest of the file!
+                        entry.dirty_cursor = None;
+                        return false;
+                    }
+                    set_checkpoint(&mut entry.checkpoints, cursor, entry.highlighter.clone());
+                }
+            }
+            entry.dirty_cursor = None;
         }
 
-        // Bound incremental work per frame so jumping deep into huge files stays responsive.
-        let budget_end = (entry.lines.len().saturating_add(4_000)).min(max_line + 1);
-        for line_idx in entry.lines.len()..budget_end {
-            let line = buffer.line(line_idx).unwrap_or_default();
-            entry.lines.push(entry.highlighter.highlight_line(&line));
+        if entry.lines.len() > max_line {
+            return false;
         }
+
+        // Phase 2: Extend frontier toward `max_line` within the 2.5 ms per-frame time budget.
+        let mut processed = 0usize;
+        while entry.lines.len() <= max_line {
+            if processed >= 64 && started.elapsed().as_micros() >= SYNTAX_FRAME_BUDGET_MICROS {
+                return true;
+            }
+            let line_idx = entry.lines.len();
+            let line = buffer.line(line_idx).unwrap_or_default();
+            let h = hash_str_fnv1a(&line);
+            let spans = entry.highlighter.highlight_line(&line);
+            entry.lines.push(spans);
+            entry.line_hashes.push(h);
+            let next_idx = entry.lines.len();
+            if next_idx.is_multiple_of(SYNTAX_CHECKPOINT_STRIDE) {
+                set_checkpoint(&mut entry.checkpoints, next_idx, entry.highlighter.clone());
+            }
+            processed += 1;
+        }
+        false
     }
 
     fn touch_lru(&mut self, doc_id: DocumentId) {
@@ -235,6 +314,153 @@ impl SyntaxCache {
     }
 }
 
+fn set_checkpoint(checkpoints: &mut Vec<(usize, LineHighlighter)>, line_idx: usize, state: LineHighlighter) {
+    let slot = line_idx / SYNTAX_CHECKPOINT_STRIDE;
+    if let Some(existing) = checkpoints.get_mut(slot) {
+        *existing = (line_idx, state);
+    } else {
+        checkpoints.push((line_idx, state));
+    }
+}
+
+fn prepare_incremental_relex(entry: &mut DocSyntaxEntry, buffer: &TextBuffer, rev: u64, total_lines: usize) {
+    let cached_len = entry.lines.len();
+    let same_line_count = entry.last_line_count == total_lines;
+    entry.revision = rev;
+    entry.last_line_count = total_lines;
+
+    // Locate the first line whose text hash differs from the cached line.
+    let probe_limit = cached_len.min(total_lines);
+    let mut first_diff = probe_limit;
+    for idx in 0..probe_limit {
+        let line = buffer.line(idx).unwrap_or_default();
+        if entry.line_hashes.get(idx).copied() != Some(hash_str_fnv1a(&line)) {
+            first_diff = idx;
+            break;
+        }
+    }
+
+    // Rewind to the nearest checkpoint at or before `first_diff`.
+    let cp_idx = (first_diff / SYNTAX_CHECKPOINT_STRIDE).min(entry.checkpoints.len().saturating_sub(1));
+    let (resume_line, resume_state) = entry.checkpoints.get(cp_idx).cloned().unwrap_or_else(|| (0, LineHighlighter::new(&entry.language)));
+    entry.highlighter = resume_state;
+
+    if same_line_count && first_diff < cached_len {
+        // In-place line edit (no lines inserted/deleted): keep tail spans for checkpoint state convergence!
+        entry.dirty_cursor = Some(resume_line);
+    } else {
+        // Line count changed: truncate from checkpoint so future lines shift cleanly.
+        entry.lines.truncate(resume_line);
+        entry.line_hashes.truncate(resume_line);
+        entry.checkpoints.truncate(cp_idx + 1);
+        entry.dirty_cursor = None;
+    }
+}
+
+/// `O(log N)` / `O(N / 256)` block prefix-sum row-height index for smooth 144/240 Hz Word Wrap.
+#[derive(Default)]
+pub struct WrapHeightIndex {
+    doc_id: Option<DocumentId>,
+    revision: u64,
+    wrap_width_bits: u32,
+    row_height_bits: u32,
+    default_row_h: f32,
+    row_heights: Vec<f32>,
+    block_sums: Vec<f32>,
+}
+
+impl WrapHeightIndex {
+    /// Synchronizes the index dimensions with the active document and wrap parameters.
+    pub fn sync(&mut self, doc_id: DocumentId, revision: u64, wrap_width: f32, default_row_h: f32, row_count: usize) {
+        let ww_bits = wrap_width.round().to_bits();
+        let rh_bits = default_row_h.to_bits();
+        if self.doc_id == Some(doc_id)
+            && self.revision == revision
+            && self.wrap_width_bits == ww_bits
+            && self.row_height_bits == rh_bits
+            && self.row_heights.len() == row_count
+        {
+            return;
+        }
+        self.doc_id = Some(doc_id);
+        self.revision = revision;
+        self.wrap_width_bits = ww_bits;
+        self.row_height_bits = rh_bits;
+        self.default_row_h = default_row_h;
+        self.row_heights.clear();
+        self.row_heights.resize(row_count, default_row_h);
+        let blocks = row_count.div_ceil(WRAP_BLOCK_SIZE);
+        self.block_sums.clear();
+        self.block_sums.reserve(blocks);
+        for b in 0..blocks {
+            let start = b * WRAP_BLOCK_SIZE;
+            let len = (row_count - start).min(WRAP_BLOCK_SIZE);
+            self.block_sums.push(len as f32 * default_row_h);
+        }
+    }
+
+    /// Updates the exact measured height of display row `idx` in `O(1)`.
+    pub fn update_row_height(&mut self, idx: usize, measured_h: f32) {
+        if let Some(slot) = self.row_heights.get_mut(idx) {
+            let delta = measured_h - *slot;
+            if delta.abs() > 0.05 {
+                *slot = measured_h;
+                if let Some(sum) = self.block_sums.get_mut(idx / WRAP_BLOCK_SIZE) {
+                    *sum = (*sum + delta).max(0.0);
+                }
+            }
+        }
+    }
+
+    /// Total document height in logical points (`O(N / 256)`).
+    #[must_use]
+    pub fn total_height(&self) -> f32 {
+        self.block_sums.iter().copied().sum()
+    }
+
+    /// Returns `(display_row_index, top_y)` for vertical scroll offset `y` using block prefix skipping.
+    #[must_use]
+    pub fn row_at_y(&self, y: f32) -> (usize, f32) {
+        if self.row_heights.is_empty() || y <= 0.0 {
+            return (0, 0.0);
+        }
+        let mut acc = 0.0f32;
+        let mut block_idx = 0usize;
+        while block_idx < self.block_sums.len() {
+            let bsum = self.block_sums[block_idx];
+            if acc + bsum > y {
+                break;
+            }
+            acc += bsum;
+            block_idx += 1;
+        }
+        let start = block_idx * WRAP_BLOCK_SIZE;
+        let end = (start + WRAP_BLOCK_SIZE).min(self.row_heights.len());
+        for idx in start..end {
+            let h = self.row_heights[idx];
+            if acc + h > y {
+                return (idx, acc);
+            }
+            acc += h;
+        }
+        let last = self.row_heights.len().saturating_sub(1);
+        (last, (acc - self.row_heights.get(last).copied().unwrap_or(0.0)).max(0.0))
+    }
+
+    /// Returns exact top-Y offset of `target_row` in `O(N / 256 + 256)`.
+    #[must_use]
+    pub fn y_of_row(&self, target_row: usize) -> f32 {
+        let clamped = target_row.min(self.row_heights.len());
+        let full_blocks = clamped / WRAP_BLOCK_SIZE;
+        let mut y: f32 = self.block_sums.iter().take(full_blocks).copied().sum();
+        let rem_start = full_blocks * WRAP_BLOCK_SIZE;
+        for idx in rem_start..clamped {
+            y += self.row_heights[idx];
+        }
+        y
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LineCacheContextKey {
     doc_id: DocumentId,
@@ -258,23 +484,46 @@ struct CachedLineVisual {
     truncated: bool,
     foldable: bool,
     had_syntax: bool,
+    last_used_tick: u64,
 }
 
-/// Bounded per-line `Galley` and fold-state cache eliminating text shaping on scroll & selection drag.
+/// Bounded LRU per-line `Galley` and fold-state cache eliminating text shaping on scroll & selection drag.
 #[derive(Default)]
 struct LineRenderCache {
     context_key: Option<LineCacheContextKey>,
     lines: HashMap<usize, CachedLineVisual>,
+    tick: u64,
 }
 
 impl LineRenderCache {
     fn sync_context(&mut self, key: LineCacheContextKey) {
+        self.tick = self.tick.saturating_add(1);
         if self.context_key != Some(key) {
             self.context_key = Some(key);
             self.lines.clear();
         } else if self.lines.len() > MAX_LINE_GALLEY_CACHE {
-            self.lines.clear();
+            // Smooth LRU half-eviction (retains hottest viewport lines, zero cache-miss spike).
+            let mut ages: Vec<(u64, usize)> = self.lines.iter().map(|(&line, v)| (v.last_used_tick, line)).collect();
+            ages.sort_unstable_by_key(|(t, _)| *t);
+            let evict_count = self.lines.len().saturating_sub(MAX_LINE_GALLEY_CACHE / 2);
+            for (_, stale_line) in ages.into_iter().take(evict_count) {
+                let _ = self.lines.remove(&stale_line);
+            }
         }
+    }
+
+    fn get_touch(&mut self, line_idx: usize, has_spans: bool) -> Option<CachedLineVisual> {
+        let entry = self.lines.get_mut(&line_idx)?;
+        if entry.had_syntax != has_spans {
+            return None;
+        }
+        entry.last_used_tick = self.tick;
+        Some(entry.clone())
+    }
+
+    fn insert(&mut self, line_idx: usize, mut visual: CachedLineVisual) {
+        visual.last_used_tick = self.tick;
+        self.lines.insert(line_idx, visual);
     }
 }
 
@@ -293,6 +542,8 @@ pub struct EditorViewState {
     pub syntax_cache: SyntaxCache,
     /// Cached shaped text galleys & fold flags for visible viewport lines.
     line_cache: LineRenderCache,
+    /// Block prefix-sum row height index accelerating Word Wrap virtual scrolling.
+    wrap_index: WrapHeightIndex,
     /// Request initial keyboard focus on the editor once at startup.
     pub requested_initial_focus: bool,
     /// Virtual `(line, col)` anchor while dragging or stepping a rectangular column selection.
@@ -438,7 +689,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     }
     if let Some(target_line) = state.pending_scroll_line.take() {
         let display_row = projected.as_ref().and_then(|rows| rows.iter().position(|p| p.line_idx >= target_line)).unwrap_or(target_line);
-        let target_y = snap((display_row.saturating_sub(3) as f32) * row_height).max(0.0);
+        let raw_y = if frame.config.word_wrap {
+            state.wrap_index.y_of_row(display_row.saturating_sub(3))
+        } else {
+            (display_row.saturating_sub(3) as f32) * row_height
+        };
+        let target_y = snap(raw_y).max(0.0);
         let allow_smooth = frame.config.smooth_scrolling && !reduced_motion && !cfg!(feature = "snapshot") && dt > 0.0 && dt < 0.05;
         if allow_smooth && (target_y - state.last_scroll_y).abs() > row_height * 0.5 {
             // Pre-warp huge multi-thousand-line jumps so arrival still feels brisk and silky.
@@ -468,10 +724,17 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     scroll.show_viewport(ui, |ui, viewport| {
         scroll_y = viewport.min.y;
         state.last_scroll_y = scroll_y;
-        let content_height =
-            compute_editor_content_height(frame.buffer.is_empty(), display_row_count, row_height, available.y, frame.config.scroll_past_end);
         let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
         let wrap_width = if frame.config.word_wrap { Some((viewport.width() - gutter_width - text_pad_x * 2.0).max(120.0)) } else { None };
+        let content_height = if let Some(ww) = wrap_width {
+            state.wrap_index.sync(frame.doc_id, frame.buffer.revision(), ww, row_height, display_row_count);
+            let total = state.wrap_index.total_height();
+            let extra =
+                if frame.config.scroll_past_end && !frame.buffer.is_empty() { (available.y * 0.5).max(row_height * 6.0) } else { row_height * 2.0 };
+            (total + extra).max(available.y)
+        } else {
+            compute_editor_content_height(frame.buffer.is_empty(), display_row_count, row_height, available.y, frame.config.scroll_past_end)
+        };
         let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, !frame.read_only, "TextCraft Editor"));
 
@@ -484,14 +747,13 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             response.request_focus();
         }
 
-        let visible_first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(display_row_count.saturating_sub(1));
-        let visible_last = (((viewport.max.y / row_height).ceil().max(0.0) as usize) + 1).min(display_row_count.saturating_sub(1));
-        let visible_rows = (viewport.height() / row_height).floor().max(1.0) as usize;
+        let (visible_first, first_row_y_rel, visible_last, visible_rows) =
+            compute_visible_row_window(frame.config.word_wrap, &state.wrap_index, viewport, row_height, display_row_count);
 
         let max_buf_line = projected.as_ref().and_then(|p| p.get(visible_last)).map_or(visible_last, |p| p.line_idx);
         let is_log_syntax = frame.syntax_name == LOG_LANGUAGE_NAME;
-        if !large_file && !is_log_syntax {
-            state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
+        if !large_file && !is_log_syntax && state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line) {
+            request_adaptive_repaint(ui.ctx(), frame.config.refresh_rate_mode);
         }
         let font_tex_size = ui.ctx().tex_manager().read().meta(egui::TextureId::Managed(0)).map_or([0, 0], |m| m.size);
         state.line_cache.sync_context(LineCacheContextKey {
@@ -533,7 +795,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         paint_column_ruler(&text_painter, frame.config.ruler_column, text_origin_x, digit_width, gutter_rect.max.x, canvas_rect, frame.palette);
 
         let mut rows: Vec<VisibleRow> = Vec::with_capacity(visible_last - visible_first + 1);
-        let mut cursor_y = canvas_rect.min.y + (visible_first as f32 * row_height);
+        let mut cursor_y = canvas_rect.min.y + first_row_y_rel;
 
         for display_idx in visible_first..=visible_last {
             let proj =
@@ -543,33 +805,22 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
             let spans = if large_file || is_log_syntax { None } else { state.syntax_cache.line_spans(line_idx) };
-            let has_spans = is_log_syntax || spans.is_some();
-            let cached = match state.line_cache.lines.get(&line_idx) {
-                Some(entry) if entry.had_syntax == has_spans => entry.clone(),
-                _ => {
-                    let (line_text, truncated) = frame.buffer.line_prefix_without_eol(line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
-                    let line_char_len = line_text.chars().count();
-                    let owned_log_spans = if is_log_syntax && !truncated { Some(highlight_log_line(&line_text)) } else { None };
-                    let eff_spans = if truncated {
-                        None
-                    } else if let Some(log_spans) = owned_log_spans.as_deref() {
-                        Some(log_spans)
-                    } else {
-                        spans
-                    };
-                    let job = build_line_layout_job(&line_text, eff_spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
-                    let galley = ui.fonts_mut(|f| f.layout_job(job));
-                    let foldable = !large_file && fold_range_at(frame.buffer, line_idx).is_some();
-                    let built = CachedLineVisual { galley, line_char_len, truncated, foldable, had_syntax: has_spans };
-                    state.line_cache.lines.insert(line_idx, built.clone());
-                    built
-                }
-            };
+            let cached = resolve_line_visual(
+                ui,
+                &mut state.line_cache,
+                &LineVisualReq { frame, line_idx, large_file, is_log_syntax, spans, font_id: &font_id, wrap_width },
+            );
             let galley = cached.galley;
             let line_char_len = cached.line_char_len;
             let line_truncated = cached.truncated;
             let foldable = cached.foldable;
-            let line_height = if frame.config.word_wrap { galley.size().y.max(row_height) } else { row_height };
+            let line_height = if frame.config.word_wrap {
+                let measured = galley.size().y.max(row_height);
+                state.wrap_index.update_row_height(display_idx, measured);
+                measured
+            } else {
+                row_height
+            };
             let line_rect = Rect::from_min_max(Pos2::new(gutter_rect.max.x, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
 
             let has_caret_on_line = all_selections.iter().any(|s| frame.buffer.char_to_line(s.head).is_ok_and(|l| l == line_idx));
@@ -1731,6 +1982,61 @@ fn hash_str_fnv1a(s: &str) -> u64 {
     h
 }
 
+fn compute_visible_row_window(
+    word_wrap: bool,
+    wrap_index: &WrapHeightIndex,
+    viewport: Rect,
+    row_height: f32,
+    display_row_count: usize,
+) -> (usize, f32, usize, usize) {
+    let (visible_first, first_row_y_rel) = if word_wrap {
+        wrap_index.row_at_y(viewport.min.y)
+    } else {
+        let first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(display_row_count.saturating_sub(1));
+        (first, first as f32 * row_height)
+    };
+    let visible_rows = (viewport.height() / row_height).floor().max(1.0) as usize;
+    let visible_last = if word_wrap {
+        (visible_first + visible_rows + 8).min(display_row_count.saturating_sub(1))
+    } else {
+        (((viewport.max.y / row_height).ceil().max(0.0) as usize) + 1).min(display_row_count.saturating_sub(1))
+    };
+    (visible_first, first_row_y_rel, visible_last, visible_rows)
+}
+
+struct LineVisualReq<'a> {
+    frame: &'a EditorFrame<'a>,
+    line_idx: usize,
+    large_file: bool,
+    is_log_syntax: bool,
+    spans: Option<&'a [HighlightSpan]>,
+    font_id: &'a FontId,
+    wrap_width: Option<f32>,
+}
+
+fn resolve_line_visual(ui: &mut Ui, cache: &mut LineRenderCache, req: &LineVisualReq<'_>) -> CachedLineVisual {
+    let has_spans = req.is_log_syntax || req.spans.is_some();
+    if let Some(entry) = cache.get_touch(req.line_idx, has_spans) {
+        return entry;
+    }
+    let (line_text, truncated) = req.frame.buffer.line_prefix_without_eol(req.line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
+    let line_char_len = line_text.chars().count();
+    let owned_log_spans = if req.is_log_syntax && !truncated { Some(highlight_log_line(&line_text)) } else { None };
+    let eff_spans = if truncated {
+        None
+    } else if let Some(log_spans) = owned_log_spans.as_deref() {
+        Some(log_spans)
+    } else {
+        req.spans
+    };
+    let job = build_line_layout_job(&line_text, eff_spans, req.font_id, req.frame.palette, req.frame.config.show_whitespace, req.wrap_width);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let foldable = !req.large_file && fold_range_at(req.frame.buffer, req.line_idx).is_some();
+    let built = CachedLineVisual { galley, line_char_len, truncated, foldable, had_syntax: has_spans, last_used_tick: 0 };
+    cache.insert(req.line_idx, built.clone());
+    built
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{Color32, Context, FontId};
@@ -1762,7 +2068,41 @@ mod tests {
             galley = Some(ui.fonts_mut(|f| f.layout_no_wrap("hello".to_owned(), FontId::monospace(14.0), Color32::WHITE)));
         });
         output.textures_delta.clear();
-        galley.map(|galley| CachedLineVisual { galley, line_char_len: 5, truncated: false, foldable: false, had_syntax: true })
+        galley.map(|galley| CachedLineVisual { galley, line_char_len: 5, truncated: false, foldable: false, had_syntax: true, last_used_tick: 0 })
+    }
+
+    #[test]
+    fn wrap_height_index_resolves_rows_and_offsets_across_blocks() {
+        let mut idx = super::WrapHeightIndex::default();
+        idx.sync(DocumentId(1), 1, 600.0, 20.0, 1000);
+        assert!((idx.total_height() - 20_000.0).abs() < 0.01);
+        idx.update_row_height(10, 60.0); // +40px in block 0
+        idx.update_row_height(300, 80.0); // +60px in block 1
+        assert!((idx.total_height() - 20_100.0).abs() < 0.01);
+        assert!((idx.y_of_row(11) - 260.0).abs() < 0.01);
+        assert!((idx.y_of_row(301) - (301.0 * 20.0 + 100.0)).abs() < 0.01);
+        let (row, y) = idx.row_at_y(301.0 * 20.0 + 105.0);
+        assert_eq!(row, 301);
+        assert!((y - (301.0 * 20.0 + 100.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn syntax_cache_checkpoints_converge_after_in_place_edit() {
+        let _ = textcraft_syntax::syntax_set();
+        let mut text = String::new();
+        for i in 0..600 {
+            text.push_str(&format!("let var_{i}: usize = {i};\n"));
+        }
+        let mut buf = textcraft_buffer::TextBuffer::from_text(&text);
+        let mut cache = super::SyntaxCache::default();
+        while cache.ensure_through(DocumentId(1), &buf, "Rust", 599) {}
+        assert_eq!(cache.cached_line_count(DocumentId(1)), 600);
+        // Edit line 5 in-place (same line count): checkpoint convergence keeps tail cached!
+        let start = buf.line_to_char(5).expect("line 5");
+        buf.replace_range(start, start + 3, "let").expect("edit");
+        while cache.ensure_through(DocumentId(1), &buf, "Rust", 599) {}
+        assert_eq!(cache.cached_line_count(DocumentId(1)), 600);
+        assert!(cache.line_spans(599).is_some());
     }
 
     #[test]

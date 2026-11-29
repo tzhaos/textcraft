@@ -29,6 +29,7 @@ pub mod tooltip;
 pub mod ui_kit;
 pub mod updater;
 pub mod watcher;
+pub mod workers;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -54,6 +55,7 @@ use egui::{Key, Ui};
 use textcraft_buffer::{Position, Selection, SelectionSet};
 use textcraft_encoding::{TextEncoding, read_file_auto};
 use textcraft_engine::macros::MacroRecorder;
+use textcraft_engine::session::FileStateStore;
 use textcraft_engine::shell_integration::{
     DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus, install_windows_context_menu, query_shell_integration_status, resolve_gui_executable,
     uninstall_windows_context_menu,
@@ -74,7 +76,7 @@ use crate::display::DisplayTelemetry;
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
-use crate::notifications::{NotificationAction, NotificationActionId, NotificationCenter, NotificationSpec, NotificationTone};
+use crate::notifications::{NotificationActionId, NotificationCenter};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, SearchCompareContext, SearchStudioTab,
@@ -88,11 +90,12 @@ use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, notification_bell_rect, show_status_bar};
 use crate::storage::{
-    AppPreferences, ExternalChangePolicy, PersistedSettings, SuiteThemeBridge, default_macro_path, default_session_path, default_settings_path,
-    load_persisted_settings, record_recent_file, save_persisted_settings,
+    AppPreferences, AsyncPersistenceActor, ExternalChangePolicy, PersistedSettings, SuiteThemeBridge, default_file_state_path, default_macro_path,
+    default_session_path, default_settings_path, load_persisted_settings, load_persisted_settings_with_recovery, record_recent_file,
 };
 use crate::updater::AppUpdater;
 use crate::watcher::FileWatcher;
+use crate::workers::{ASYNC_DIFF_THRESHOLD_BYTES, ASYNC_OPEN_THRESHOLD_BYTES, ASYNC_SEARCH_THRESHOLD_BYTES, AsyncSearchRequest, BackgroundWorkers};
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
 pub const APP_ID: &str = "io.github.tzhaos.textcraft";
@@ -226,6 +229,10 @@ pub struct TextCraftApp {
     externally_changed: HashSet<PathBuf>,
     session_path: Option<PathBuf>,
     settings_path: Option<PathBuf>,
+    file_state_path: Option<PathBuf>,
+    file_states: FileStateStore,
+    file_states_dirty: bool,
+    persistence: AsyncPersistenceActor,
     macro_path: Option<PathBuf>,
     macro_recorder: MacroRecorder,
     managed_by: Option<String>,
@@ -251,6 +258,7 @@ pub struct TextCraftApp {
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
     notifications: NotificationCenter,
+    workers: BackgroundWorkers,
     updater: AppUpdater,
 }
 
@@ -269,12 +277,26 @@ impl TextCraftApp {
 
         let settings_path = if options.no_session { None } else { default_settings_path() };
         let session_path = if options.no_session { None } else { default_session_path() };
+        let file_state_path = if options.no_session { None } else { default_file_state_path() };
         let macro_path = if options.no_session { None } else { default_macro_path() };
         let mut macro_recorder = MacroRecorder::default();
         if let Some(ref p) = macro_path {
             macro_recorder.load_last_macro(p);
         }
-        let persisted = settings_path.as_deref().map_or_else(PersistedSettings::default, load_persisted_settings);
+        let (persisted, settings_recovered) =
+            settings_path.as_deref().map_or_else(|| (PersistedSettings::default(), false), load_persisted_settings_with_recovery);
+        let file_state_outcome = file_state_path.as_deref().map_or_else(
+            || textcraft_engine::session::LoadOutcome { value: FileStateStore::default(), recovered_from_backup: false },
+            FileStateStore::load_or_default,
+        );
+        let file_states = file_state_outcome.value;
+        let mut notifications = NotificationCenter::default();
+        if settings_recovered || file_state_outcome.recovered_from_backup {
+            notifications.push_warning(
+                tr("Recovered configuration from backup"),
+                tr("A damaged config file was quarantined and automatically restored from its .bak backup."),
+            );
+        }
         crate::i18n::set_language_pref(persisted.language_pref());
         let editor_config = persisted.to_editor_config();
         let prefs = persisted.prefs;
@@ -285,8 +307,16 @@ impl TextCraftApp {
         env = env.accent(accent_rgba_for_preset(&accent_preset));
         let mut recent_files = persisted.recent_files;
 
+        let mut find_replace = FindReplaceState::default();
         let mut engine = if prefs.restore_session_on_startup {
-            session_path.as_deref().and_then(|p| Engine::load_session(p).ok()).unwrap_or_else(Engine::new)
+            match session_path.as_deref().and_then(|p| Engine::load_session_with_histories(p).ok()) {
+                Some((restored, search_hist, replace_hist)) => {
+                    find_replace.history = search_hist;
+                    find_replace.replace_history = replace_hist;
+                    restored
+                }
+                None => Engine::new(),
+            }
         } else {
             Engine::new()
         };
@@ -344,13 +374,17 @@ impl TextCraftApp {
             split,
             diff_session: None,
             command_palette: CommandPaletteState::default(),
-            find_replace: FindReplaceState::default(),
+            find_replace,
             goto_line: GoToLineState::default(),
             find_in_files: FindInFilesState::default(),
             watcher,
             externally_changed: HashSet::new(),
             session_path,
             settings_path,
+            file_state_path,
+            file_states,
+            file_states_dirty: false,
+            persistence: AsyncPersistenceActor::new(),
             macro_path,
             macro_recorder,
             managed_by: options.managed_by,
@@ -375,7 +409,8 @@ impl TextCraftApp {
             pending_close: None,
             shell_status: None,
             shell_feedback: None,
-            notifications: NotificationCenter::default(),
+            notifications,
+            workers: BackgroundWorkers::default(),
             updater: AppUpdater::new(disable_auto_update),
         }
     }
@@ -651,9 +686,19 @@ impl TextCraftApp {
                     self.watcher.watch_file(&path);
                     record_recent_file(&mut self.recent_files, path.clone());
                     self.settings_dirty = true;
+                    let canon = std::fs::canonicalize(&path).unwrap_or(path);
                     if is_save {
-                        let canon = std::fs::canonicalize(&path).unwrap_or(path);
                         let _ = self.externally_changed.remove(&canon);
+                        if let Some(active_id) = self.engine.active_document().map(|d| d.id)
+                            && let Some((key, entry)) = self.engine.capture_file_state(active_id)
+                        {
+                            self.file_states.record(key, entry);
+                            self.file_states_dirty = true;
+                        }
+                    } else if let Some(active_id) = self.engine.active_document().map(|d| d.id)
+                        && let Some(saved) = self.file_states.get(&canon.display().to_string()).cloned()
+                    {
+                        self.engine.apply_file_state(active_id, &saved);
                     }
                 }
             }
@@ -706,15 +751,20 @@ impl TextCraftApp {
     }
 
     fn persist_state_now(&mut self) {
+        self.persist_state_async();
+    }
+
+    fn persist_state_async(&mut self) {
         if self.session_dirty
-            && let Some(path) = &self.session_path
+            && let Some(path) = self.session_path.clone()
         {
-            let _ = self.engine.save_session(path);
+            let prepared = self.engine.prepare_session_write(self.find_replace.history.clone(), self.find_replace.replace_history.clone());
+            self.persistence.enqueue_session(path, prepared);
             self.session_dirty = false;
             self.last_session_save = Instant::now();
         }
         if self.settings_dirty
-            && let Some(path) = &self.settings_path
+            && let Some(path) = self.settings_path.clone()
         {
             let snapshot = PersistedSettings::from_state(
                 self.editor_config,
@@ -726,9 +776,27 @@ impl TextCraftApp {
                 self.recent_files.clone(),
             )
             .with_keymap(self.keymap.clone());
-            let _ = save_persisted_settings(path, &snapshot);
+            self.persistence.enqueue_settings(path, snapshot);
             self.settings_dirty = false;
         }
+        if self.file_states_dirty
+            && let Some(path) = self.file_state_path.clone()
+        {
+            self.persistence.enqueue_file_states(path, self.file_states.clone());
+            self.file_states_dirty = false;
+        }
+    }
+
+    fn flush_persistence_on_exit(&mut self) {
+        for doc in self.engine.documents() {
+            if let Some((key, entry)) = self.engine.capture_file_state(doc.id) {
+                self.file_states.record(key, entry);
+                self.file_states_dirty = true;
+            }
+        }
+        self.session_dirty = true;
+        self.persist_state_async();
+        self.persistence.flush_blocking();
     }
 
     fn active_caret_line(&self) -> usize {
@@ -1098,7 +1166,7 @@ impl TextCraftApp {
         }
     }
 
-    fn poll_dialogs(&mut self) {
+    fn poll_dialogs(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.dialog_rx.as_ref() else {
             return;
         };
@@ -1106,7 +1174,7 @@ impl TextCraftApp {
             Ok(DialogReply::OpenFiles(paths)) => {
                 self.dialog_rx = None;
                 for path in paths {
-                    self.run_command(Command::OpenFile { path });
+                    self.open_file_smart(ctx, path);
                 }
             }
             Ok(DialogReply::SaveAs(path)) => {
@@ -1121,23 +1189,8 @@ impl TextCraftApp {
                         show_line_numbers: self.editor_config.show_gutter,
                         tab_width: self.editor_config.tab_width,
                     };
-                    match textcraft_engine::pdf_export::export_text_to_pdf_file(&path, &doc.buffer.text(), &opts) {
-                        Ok(pages) => {
-                            let pages_s = pages.to_string();
-                            let msg = tr_fmt("Exported {pages} page(s) to PDF", &[("pages", &pages_s)]);
-                            self.status_note = msg.clone();
-                            self.notifications.upsert(NotificationSpec::new(NotificationTone::Success, tr("PDF exported"), msg).with_actions(vec![
-                                NotificationAction::secondary(tr("Reveal in Explorer"), NotificationActionId::RevealPath(path.clone())),
-                            ]));
-                            self.diagnostics.record(LogCategory::UiAction, "pdf.export", format!("pages={pages} path={}", path.display()));
-                        }
-                        Err(err) => {
-                            let err_s = err.to_string();
-                            self.status_note = format!("PDF export failed: {err_s}");
-                            self.notifications.push_error(tr("PDF export failed"), err_s.clone());
-                            self.diagnostics.record(LogCategory::Error, "pdf.export", err_s);
-                        }
-                    }
+                    let rope = doc.buffer.clone_rope();
+                    self.workers.spawn_pdf_export(ctx, path, rope, opts, &mut self.notifications);
                 }
             }
             Ok(DialogReply::PickSearchFolder(dir)) => {
@@ -1146,7 +1199,7 @@ impl TextCraftApp {
             }
             Ok(DialogReply::CompareWithFile(path)) => {
                 self.dialog_rx = None;
-                self.compare_active_with_file(&path);
+                self.compare_active_with_file(ctx, &path);
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.dialog_rx = None;
@@ -1155,10 +1208,67 @@ impl TextCraftApp {
         }
     }
 
+    fn open_file_smart(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let is_large = std::fs::metadata(&path).is_ok_and(|m| m.len() >= ASYNC_OPEN_THRESHOLD_BYTES);
+        if is_large {
+            self.workers.spawn_open_file(ctx, path, &mut self.notifications);
+        } else {
+            self.run_command(Command::OpenFile { path });
+        }
+    }
+
+    fn poll_workers(&mut self) {
+        let events = self.workers.poll(&mut self.notifications);
+        if let Some(note) = events.status_note {
+            self.status_note = note;
+        }
+        for loaded in events.loaded_files {
+            let path = loaded.path.clone();
+            let id = self.engine.open_preloaded_document(loaded.path, loaded.buffer, loaded.encoding, loaded.is_binary);
+            let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
+            self.split.reconcile_documents(&valid_ids, id);
+            self.split.open_doc_in_active_pane(id, true);
+            self.watcher.watch_file(&path);
+            record_recent_file(&mut self.recent_files, path.clone());
+            let canon = std::fs::canonicalize(&path).unwrap_or(path);
+            if let Some(saved) = self.file_states.get(&canon.display().to_string()).cloned() {
+                self.engine.apply_file_state(id, &saved);
+            }
+            self.session_dirty = true;
+            self.settings_dirty = true;
+        }
+        if let Some(search_res) = events.search_result
+            && self.find_replace.open
+            && self.engine.active_document().is_some_and(|d| d.id == search_res.doc_id && d.buffer.revision() == search_res.revision)
+        {
+            match search_res.outcome {
+                Ok((matches, truncated)) => {
+                    self.find_replace.error = None;
+                    self.find_replace.matches = matches;
+                    self.find_replace.truncated = truncated;
+                    self.find_replace.active_match = if self.find_replace.matches.is_empty() {
+                        None
+                    } else {
+                        Some(self.find_replace.active_match.unwrap_or(0).min(self.find_replace.matches.len() - 1))
+                    };
+                }
+                Err(err) => {
+                    self.find_replace.matches.clear();
+                    self.find_replace.truncated = false;
+                    self.find_replace.active_match = None;
+                    self.find_replace.error = Some(err);
+                }
+            }
+        }
+        if let Some(session) = events.diff_session {
+            self.diff_session = Some(session);
+        }
+    }
+
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for path in dropped {
-            self.run_command(Command::OpenFile { path });
+            self.open_file_smart(ctx, path);
         }
     }
 
@@ -1488,7 +1598,7 @@ impl TextCraftApp {
         self.diff_session = Some(session);
     }
 
-    fn compare_active_with_file(&mut self, other_path: &std::path::Path) {
+    fn compare_active_with_file(&mut self, ctx: &egui::Context, other_path: &std::path::Path) {
         let Some(doc) = self.engine.active_document() else {
             return;
         };
@@ -1497,10 +1607,14 @@ impl TextCraftApp {
         match read_file_auto(other_path) {
             Ok(other) => {
                 let other_title = other_path.file_name().map_or_else(|| other_path.display().to_string(), |n| n.to_string_lossy().into_owned());
-                let session = DiffSession::new(active_title, active_text, other_title, other.text);
-                self.status_note = format!("Diff: +{} -{} lines", session.side_by_side.insertions, session.side_by_side.deletions);
-                self.diagnostics.record(LogCategory::UiAction, "diff.file", self.status_note.clone());
-                self.diff_session = Some(session);
+                if active_text.len() + other.text.len() >= ASYNC_DIFF_THRESHOLD_BYTES {
+                    self.workers.spawn_diff(ctx, active_title, active_text, other_title, other.text, &mut self.notifications);
+                } else {
+                    let session = DiffSession::new(active_title, active_text, other_title, other.text);
+                    self.status_note = format!("Diff: +{} -{} lines", session.side_by_side.insertions, session.side_by_side.deletions);
+                    self.diagnostics.record(LogCategory::UiAction, "diff.file", self.status_note.clone());
+                    self.diff_session = Some(session);
+                }
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -1798,6 +1912,10 @@ impl TextCraftApp {
                 self.prefs.restore_session_on_startup = on;
                 self.settings_dirty = true;
             }
+            SettingsAction::SetCloseWithoutPromptKeepDrafts(on) => {
+                self.prefs.close_without_prompt_keep_drafts = on;
+                self.settings_dirty = true;
+            }
             SettingsAction::SetAutoSaveOnFocusLoss(on) => {
                 self.prefs.auto_save_on_focus_loss = on;
                 self.settings_dirty = true;
@@ -1911,9 +2029,13 @@ impl TextCraftApp {
             let _ = self.split.close_tab_in_pane(pane, doc_id);
             return;
         }
+        if let Some((key, entry)) = self.engine.capture_file_state(doc_id) {
+            self.file_states.record(key, entry);
+            self.file_states_dirty = true;
+        }
         let is_last_view = self.split.doc_view_count(doc_id) <= 1;
         let is_dirty = self.engine.documents().iter().find(|d| d.id == doc_id).is_some_and(textcraft_engine::Document::is_dirty);
-        if is_last_view && is_dirty {
+        if is_last_view && is_dirty && !self.prefs.close_without_prompt_keep_drafts {
             self.sync_engine_to_doc(doc_id);
             self.pending_close = Some((pane, doc_id));
         } else {
@@ -2081,9 +2203,22 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     palette.apply_egui_visuals(ui.ctx());
 
     if let Some(session) = app.diff_session.as_mut() {
-        if show_diff_viewer(ui, session, app.editor_config.font_size, &palette) == Some(DiffUiEvent::Close) {
-            app.diff_session = None;
-            app.status_note = String::from("Closed diff viewer");
+        if let Some(ev) = show_diff_viewer(ui, session, app.editor_config.font_size, &palette) {
+            match ev {
+                DiffUiEvent::Close => {
+                    app.diff_session = None;
+                    app.status_note = String::from("Closed diff viewer");
+                }
+                DiffUiEvent::CopyPatch(patch) => {
+                    ui.ctx().copy_text(patch);
+                    app.status_note = tr("Copied unified patch to clipboard").to_owned();
+                    app.notifications.push_success(tr("Copied patch"), tr("Unified diff patch copied to clipboard."));
+                }
+                DiffUiEvent::ApplyMergedRight(merged) => {
+                    app.run_command(Command::ReplaceAllText { text: merged });
+                    app.notifications.push_success(tr("Merged hunk"), tr("Applied diff hunk to active document (Ctrl+Z to undo)."));
+                }
+            }
         }
         return;
     }
@@ -2298,7 +2433,25 @@ fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
 
 fn handle_find_replace_event(app: &mut TextCraftApp, ctx: &egui::Context, event: FindReplaceEvent) {
     match event {
-        FindReplaceEvent::Recompute => app.recompute_search_matches(),
+        FindReplaceEvent::Recompute => {
+            if let Some(doc) = app.engine.active_document()
+                && doc.buffer.len_bytes() >= ASYNC_SEARCH_THRESHOLD_BYTES
+                && !app.find_replace.query.is_empty()
+            {
+                let req = AsyncSearchRequest {
+                    doc_id: doc.id,
+                    revision: doc.buffer.revision(),
+                    rope: doc.buffer.clone_rope(),
+                    query: app.find_replace.query.clone(),
+                    options: app.find_replace.options.clone(),
+                    max_matches: MAX_UI_SEARCH_MATCHES,
+                    selection_scope: if app.find_replace.in_selection { app.find_replace.selection_scope } else { None },
+                };
+                app.workers.spawn_search(ctx, req);
+            } else {
+                app.recompute_search_matches();
+            }
+        }
         FindReplaceEvent::Next => {
             app.find_replace.record_history();
             app.jump_to_match(true);
@@ -2585,15 +2738,17 @@ impl ShellApp for TextCraftApp {
             self.last_theme_sync = now;
             let _ = self.suite_theme.sync_from_suite(&mut self.env);
         }
-        if (self.session_dirty || self.settings_dirty) && now.saturating_duration_since(self.last_session_save) >= AUTOSAVE_INTERVAL {
-            self.persist_state_now();
+        if (self.session_dirty || self.settings_dirty || self.file_states_dirty)
+            && now.saturating_duration_since(self.last_session_save) >= AUTOSAVE_INTERVAL
+        {
+            self.persist_state_async();
         }
         let next_interval = if self.engine.documents().iter().any(|d| d.follow_tail) { Duration::from_millis(400) } else { THEME_SYNC_INTERVAL };
         Some(now + next_interval)
     }
 
     fn close_requested(&mut self) -> CloseDecision {
-        self.persist_state_now();
+        self.flush_persistence_on_exit();
         self.updater.on_exit();
         CloseDecision::Close
     }
@@ -2608,7 +2763,8 @@ impl ShellApp for TextCraftApp {
         let warmup_ctx = ctx.clone();
         warm_up_background(move || warmup_ctx.request_repaint());
         self.poll_ipc_requests(&ctx);
-        self.poll_dialogs();
+        self.poll_dialogs(&ctx);
+        self.poll_workers();
         self.poll_find_in_files();
         self.poll_external_changes();
         self.handle_dropped_files(&ctx);
@@ -2705,6 +2861,7 @@ impl ShellApp for TextCraftApp {
             match &action {
                 NotificationActionId::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url.clone())),
                 NotificationActionId::RevealPath(path) => reveal_in_file_explorer(path),
+                NotificationActionId::CancelBackgroundTask => self.workers.cancel_open(),
                 _ => {
                     let outcome = self.updater.handle_action(&ctx, &action, has_dirty_docs, can_save_all_dirty, &mut self.notifications);
                     if outcome.request_save_all {

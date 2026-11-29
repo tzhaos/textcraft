@@ -605,3 +605,26 @@
 	No matching occurrences found across open tabs.	所有打开的标签页中均未找到匹配项。
 	Compare with Disk	对比磁盘文件
 	Compare with Open Tab	对比已打开标签页
+	Close Without Prompt (Keep Drafts)	关闭时不弹窗（静默保留草稿）
+	Skip the save confirmation dialog on close and keep unsaved changes in crash-safe drafts.	关闭未保存标签页时跳过保存确认弹窗，自动将修改保留在防崩草稿中以便下次恢复。
+	Recovered configuration from backup	已从备份自动恢复配置
+	A damaged config file was quarantined and automatically restored from its .bak backup.	检测到配置文件损坏，已隔离原文件并自动从 .bak 备份完整恢复。
+	Opening {name}	正在打开 {name}
+	Streaming file in 256 KiB chunks…	正在以 256 KiB 分块流式加载…
+	Reading…	正在读取…
+	Opened file	已打开文件
+	File open cancelled	已取消打开文件
+	Could not open file	无法打开文件
+	Exporting PDF	正在导出 PDF
+	Rendering paginated A4 document in the background…	正在后台渲染 A4 分页 PDF 文档…
+	Computing diff	正在计算文件差异
+	Aligning lines and character spans…	正在并行对齐行与字符级差异…
+	Ignore Space	忽略空白
+	Ignore Case	忽略大小写
+	Use Left	采用左侧
+	Copy Patch	复制补丁
+	Copied unified patch to clipboard	已复制统一差异补丁到剪贴板
+	Copied patch	已复制差异补丁
+	Unified diff patch copied to clipboard.	标准统一差异补丁已复制到剪贴板。
+	Merged hunk	已合并差异块
+	Applied diff hunk to active document (Ctrl+Z to undo).	已将该差异块合并到当前文档（可按 Ctrl+Z 撤销）。

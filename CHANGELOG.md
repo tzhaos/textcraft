@@ -3,6 +3,23 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.2.0] - 2026-11-30
+
+### Performance & Storage Architecture
+- **Streaming Chunked File Load & Zero-Allocation Atomic Save**: `stream_decode_file` (`256 KiB` chunks -> `RopeBuilder`, `1,489.5 MiB/s`) and `write_chunks_atomic` (`Rope::chunks()` -> `craft-atomic` `BufWriter`, `1,380.7 MiB/s`) eliminate intermediate whole-file `Vec<u8>`/`String` copies, slashing peak RAM on large files.
+- **Four-Layer Crash-Safe Async Storage & Lossless Session 2.0**:
+  - Human-readable `settings.toml` (auto-migrating legacy `settings.json`), lightweight `session.json` v2 skeleton, independent streaming `drafts/<id>.draft` raw UTF-8 files (with orphan pruning), and bounded 1,000-file LRU `file_state.json` remembering cursor, bookmarks, and folded lines across sessions.
+  - Dedicated background `AsyncPersistenceActor` (write-coalescing thread) reducing 32 MiB dirty-draft UI autosave cost to **`6.6 µs`** via `O(1)` Arc-shared `Rope` cloning, plus `.bak` backup rotation and automatic `.corrupt-<ts>` quarantine + recovery notification.
+  - Restores bookmarks, code folding, and search/replace histories across launches, plus optional **Settings -> Files & Saving -> Close Without Prompt (Keep Drafts)**.
+- **Block-Indexed Word Wrap, Checkpoint Syntax Convergence & Bounded LRU Galley Cache**:
+  - `WrapHeightIndex` (`256`-row block prefix-sum) accelerates Word Wrap scrolling and line jumps to `O(N / 256)` / `O(1)` updates.
+  - `SyntaxCache` enforces a strict `2.5 ms/frame` time budget, stores parser checkpoints every `256` lines, and stops re-lexing early via `LineHighlighter::state_equals` state convergence on in-place edits.
+  - `LineRenderCache` switches from abrupt full clears to smooth LRU half-eviction (`MAX_LINE_GALLEY_CACHE = 512`).
+- **Parallel Multi-Threaded Background Workers (`workers.rs`)**: offloads >2 MiB file opens (with live `MB / MB · %` progress & Cancel), >1 MiB document search (generational lock-free `Rope` scan), >256 KiB Diff computation, and PDF 1.7 export off the UI thread with unified `NotificationCenter` progress cards.
+
+### Added
+- **Diff Viewer Merge, Ignore & Patch Upgrades**: added `Ignore Space`, `Ignore Case`, `Use Left` (undoable hunk merge into active document), and `Copy Patch` (standard unified diff to clipboard) directly in the Diff toolbar.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

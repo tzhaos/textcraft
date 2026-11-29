@@ -61,7 +61,14 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] Adaptive per-monitor DPI & 60–240+ Hz fluidity engine with pixel-sharp snapping & kinetic smooth scrolling
 - [x] Centered movable modeless 5-tab Search / Replace / Mark / Compare / In-Files Studio
 - [x] Unified Notification Center (Toast stack + status-bar bell drawer) & real-time `MB / MB · %` `craft-update` download progress UX
-- [x] Button tooltip declutter, ArtCraft-aligned README visual gallery, and streamlined Windows-only Release CI
+- [x] Button tooltip declutter, bilingual EN/ZH ArtCraft README gallery, and streamlined Windows-only Release CI
+
+## v1.2 — Streaming I/O, Peak Memory Flattening, 4-Layer Async Storage & Parallel Workers (Complete)
+- [x] 256 KiB streaming file decode (`RopeBuilder`, `1,489 MiB/s`) & streaming atomic save (`craft-atomic`, `1,380 MiB/s`)
+- [x] Four-layer crash-safe storage (`settings.toml`, lightweight `session.json` v2, independent `drafts/*.draft`, 1,000-file LRU `file_state.json`) with background `AsyncPersistenceActor` (`6.6 µs` UI handoff) & `.bak` self-healing
+- [x] Lossless Session 2.0 (bookmarks, folds, search/replace history) + optional silent draft-keeping close mode
+- [x] `WrapHeightIndex` block prefix-sum for Word Wrap, `2.5 ms`-budgeted checkpoint-converging `SyntaxCache`, and smooth LRU `LineRenderCache`
+- [x] Parallel background workers for >2 MiB open, >1 MiB search, >256 KiB Diff, and PDF export + Diff ignore-whitespace/case, hunk merge & unified patch copy
 
 ---
 

@@ -7,7 +7,7 @@ pub mod editing;
 pub mod history;
 pub mod selection;
 
-use ropey::Rope;
+use ropey::{Rope, RopeBuilder};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -165,6 +165,62 @@ impl TextBuffer {
     pub fn from_text(text: &str) -> Self {
         let line_ending = LineEnding::detect(text);
         Self { rope: Rope::from_str(text), line_ending, selections: SelectionSet::default(), history: History::new() }
+    }
+
+    /// Creates a buffer directly from an already-constructed [`Rope`] and detected [`LineEnding`].
+    #[must_use]
+    pub fn from_rope(rope: Rope, line_ending: LineEnding) -> Self {
+        Self { rope, line_ending, selections: SelectionSet::default(), history: History::new() }
+    }
+
+    /// Streams UTF-8 chunks directly into a [`RopeBuilder`] without allocating an intermediate
+    /// whole-file `String`, sampling the first `64 KiB` of chunks for dominant line endings.
+    pub fn build_streaming<F, E>(feed: F) -> Result<Self, E>
+    where
+        F: FnOnce(&mut dyn FnMut(&str)) -> Result<(), E>,
+    {
+        const EOL_SAMPLE_LIMIT: usize = 64 * 1024;
+        let mut builder = RopeBuilder::new();
+        let mut eol_stats = LineEndingStats::default();
+        let mut sampled_bytes = 0usize;
+        let mut trailing_cr = false;
+
+        let mut push_chunk = |chunk: &str| {
+            builder.append(chunk);
+            if sampled_bytes < EOL_SAMPLE_LIMIT {
+                let take = (EOL_SAMPLE_LIMIT - sampled_bytes).min(chunk.len());
+                let slice = chunk.get(..take).unwrap_or(chunk);
+                let bytes = slice.as_bytes();
+                let mut start = 0usize;
+                if trailing_cr && bytes.first() == Some(&b'\n') {
+                    eol_stats.crlf += 1;
+                    eol_stats.cr = eol_stats.cr.saturating_sub(1);
+                    start = 1;
+                }
+                let sub = slice.get(start..).unwrap_or_default();
+                let chunk_stats = LineEnding::analyze(sub);
+                eol_stats.lf += chunk_stats.lf;
+                eol_stats.crlf += chunk_stats.crlf;
+                eol_stats.cr += chunk_stats.cr;
+                trailing_cr = sub.as_bytes().last() == Some(&b'\r');
+                sampled_bytes = sampled_bytes.saturating_add(slice.len());
+            }
+        };
+
+        feed(&mut push_chunk)?;
+        Ok(Self::from_rope(builder.finish(), eol_stats.dominant()))
+    }
+
+    /// Returns a zero-copy iterator over the underlying Rope's UTF-8 string chunks.
+    pub fn chunks(&self) -> impl Iterator<Item = &str> + '_ {
+        self.rope.chunks()
+    }
+
+    /// Returns an `O(1)` structurally shared (`Arc`) clone of the underlying [`Rope`] for
+    /// lock-free background tasks (async draft persistence, background search, diff, PDF export).
+    #[must_use]
+    pub fn clone_rope(&self) -> Rope {
+        self.rope.clone()
     }
 
     /// Returns the total number of Unicode scalar values (`char`s) in the buffer.

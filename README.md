@@ -107,12 +107,13 @@ Measured on Windows x64 (`cargo xtask bench`, `--release`):
 
 | Benchmark | Result |
 | --- | --- |
-| 32 MiB Rope Load (390,169 lines) | **30.60 ms** (`1,045.9 MiB/s`) |
-| 10,000 Random Line Jumps | **7.60 ms** (`0.76 µs/line`) |
-| Zero-Copy Streaming Search (32 MiB full scan) | **27.55 ms** (`1,161.4 MiB/s`) |
-| Zero-Copy Streaming Search (10k UI match cap) | **0.93 ms** |
-| 4 MiB Single-Line Minified JSON Viewport Slice | **1.49 µs/frame** |
-| 50-File Multi-Tab Open (Lazy vs Eager) | **0.20 ms** vs `9.46 ms` (**46.4× faster**) |
+| 32 MiB Streaming Disk Load (`256 KiB` chunks → `RopeBuilder`) | **21.48 ms** (`1,489.5 MiB/s`) |
+| 32 MiB Streaming Atomic Save (`craft-atomic` zero full-file `String`) | **23.18 ms** (`1,380.7 MiB/s`) |
+| 32 MiB Dirty Session v2 Autosave (UI thread handoff) | **6.6 µs** (`O(1)` Arc `Rope` → bg `.draft` stream) |
+| 10,000 Random Line Jumps | **7.02 ms** (`0.70 µs/line`) |
+| Zero-Copy Streaming Search (32 MiB full scan / 10k cap) | **27.60 ms** (`1,159.3 MiB/s`) / **0.97 ms** |
+| 4 MiB Single-Line Minified JSON Viewport Slice | **0.91 µs/frame** |
+| 50-File Multi-Tab Open (Lazy vs Eager) | **0.31 ms** vs `16.11 ms` (**51.3× faster**) |
 
 ---
 

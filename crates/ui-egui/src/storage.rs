@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 
 use craft_theme::{
     AppDefaults, AppSizes, ColorToken, ComponentSet, ContrastChoice, ModeChoice, ShapeSeed, Size, ThemeDef, ThemeId, ThemePair, builtins,
@@ -11,16 +13,19 @@ use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::LineEnding;
 use textcraft_encoding::TextEncoding;
+use textcraft_engine::session::{FileStateStore, PreparedSessionWrite, atomic_write_with_backup, load_with_backup_recovery};
 
 use crate::display::{RefreshRateMode, UiScalePref};
 use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::i18n::LanguagePref;
 use crate::shortcuts::KeymapConfig;
 
-const SETTINGS_FILE: &str = "settings.json";
+const SETTINGS_TOML_FILE: &str = "settings.toml";
+const LEGACY_SETTINGS_JSON_FILE: &str = "settings.json";
 const SESSION_FILE: &str = "session.json";
+const FILE_STATE_FILE: &str = "file_state.json";
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
-/// Maximum number of recently opened/saved files retained in `settings.json`.
+/// Maximum number of recently opened/saved files retained in settings.
 pub const MAX_RECENT_FILES: usize = 15;
 
 /// Default line ending style for newly created untitled documents.
@@ -116,6 +121,9 @@ pub struct AppPreferences {
     pub ensure_final_newline_on_save: bool,
     /// Restore previously open tabs & unsaved drafts on startup.
     pub restore_session_on_startup: bool,
+    /// When enabled (Notepad++ style), closing a dirty tab or window keeps its unsaved draft
+    /// silently in session recovery without showing a Save confirmation prompt.
+    pub close_without_prompt_keep_drafts: bool,
     /// Automatically save modified files that already have an on-disk path when the window loses focus.
     pub auto_save_on_focus_loss: bool,
     /// Enable synchronized vertical scrolling across split panes.
@@ -145,6 +153,7 @@ impl Default for AppPreferences {
             trim_trailing_whitespace_on_save: false,
             ensure_final_newline_on_save: false,
             restore_session_on_startup: true,
+            close_without_prompt_keep_drafts: false,
             auto_save_on_focus_loss: false,
             sync_scroll: false,
             drag_to_split: true,
@@ -355,16 +364,22 @@ pub fn app_config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|base| base.join("TextCraft"))
 }
 
-/// Returns the default path for TextCraft's crash-recovery session snapshot.
+/// Returns the default path for TextCraft's crash-recovery session skeleton (`session.json`).
 #[must_use]
 pub fn default_session_path() -> Option<PathBuf> {
     app_config_dir().map(|dir| dir.join(SESSION_FILE))
 }
 
-/// Returns the default path for TextCraft's editor settings file.
+/// Returns the default path for TextCraft's human-readable TOML settings file (`settings.toml`).
 #[must_use]
 pub fn default_settings_path() -> Option<PathBuf> {
-    app_config_dir().map(|dir| dir.join(SETTINGS_FILE))
+    app_config_dir().map(|dir| dir.join(SETTINGS_TOML_FILE))
+}
+
+/// Returns the default path for TextCraft's bounded LRU per-file state store (`file_state.json`).
+#[must_use]
+pub fn default_file_state_path() -> Option<PathBuf> {
+    app_config_dir().map(|dir| dir.join(FILE_STATE_FILE))
 }
 
 /// Returns the default path for TextCraft's persisted last recorded macro.
@@ -373,30 +388,152 @@ pub fn default_macro_path() -> Option<PathBuf> {
     app_config_dir().map(|dir| dir.join("last_macro.json"))
 }
 
+/// Loads persisted settings (`settings.toml`, transparently migrating legacy `settings.json`,
+/// with automatic `.bak` self-healing recovery) and returns `(settings, recovered_from_backup)`.
+#[must_use]
+pub fn load_persisted_settings_with_recovery(path: &Path) -> (PersistedSettings, bool) {
+    let parse_any = |bytes: &[u8]| -> Result<PersistedSettings, String> {
+        let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+        if let Ok(parsed) = toml::from_str::<PersistedSettings>(text) {
+            return Ok(parsed);
+        }
+        serde_json::from_slice::<PersistedSettings>(bytes).map_err(|e| e.to_string())
+    };
+
+    if let Some(outcome) = load_with_backup_recovery(path, MAX_SETTINGS_BYTES, parse_any) {
+        return (outcome.value, outcome.recovered_from_backup);
+    }
+
+    // Transparent one-time migration from legacy `settings.json` when `settings.toml` does not exist yet.
+    if path.extension().and_then(|e| e.to_str()) == Some("toml")
+        && let Some(parent) = path.parent()
+    {
+        let legacy = parent.join(LEGACY_SETTINGS_JSON_FILE);
+        if let Some(outcome) = load_with_backup_recovery(&legacy, MAX_SETTINGS_BYTES, |bytes| {
+            serde_json::from_slice::<PersistedSettings>(bytes).map_err(|e| e.to_string())
+        }) {
+            let _ = save_persisted_settings(path, &outcome.value);
+            return (outcome.value, outcome.recovered_from_backup);
+        }
+    }
+
+    (PersistedSettings::default(), false)
+}
+
 /// Loads persisted settings if present and valid, falling back to defaults.
 #[must_use]
 pub fn load_persisted_settings(path: &Path) -> PersistedSettings {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return PersistedSettings::default();
-    };
-    if meta.len() > MAX_SETTINGS_BYTES {
-        return PersistedSettings::default();
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return PersistedSettings::default();
-    };
-    serde_json::from_slice::<PersistedSettings>(&bytes).unwrap_or_default()
+    load_persisted_settings_with_recovery(path).0
 }
 
-/// Atomically persists settings and recent files to `path`.
+/// Atomically persists settings (`TOML` for `.toml` paths, `JSON` for `.json` paths) with `.bak` rotation.
 pub fn save_persisted_settings(path: &Path, persisted: &PersistedSettings) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
+    let bytes = if path.extension().and_then(|e| e.to_str()) == Some("json") {
+        serde_json::to_vec_pretty(persisted).map_err(std::io::Error::other)?
+    } else {
+        toml::to_string_pretty(persisted).map_err(std::io::Error::other)?.into_bytes()
+    };
+    atomic_write_with_backup(path, &bytes)
+}
+
+enum PersistCommand {
+    Settings { path: PathBuf, snapshot: Box<PersistedSettings> },
+    Session { path: PathBuf, prepared: Box<PreparedSessionWrite> },
+    FileStates { path: PathBuf, store: Box<FileStateStore> },
+    Flush(Sender<()>),
+}
+
+/// Dedicated background write-coalescing persistence actor.
+///
+/// Keeps all TOML/JSON serialization, `.bak` rotation, and streaming `drafts/*.draft` writes
+/// completely off the UI thread so 15-second crash-recovery snapshots cost `< 0.2 ms` on the UI thread.
+pub struct AsyncPersistenceActor {
+    tx: Option<Sender<PersistCommand>>,
+}
+
+impl Default for AsyncPersistenceActor {
+    fn default() -> Self {
+        Self::new()
     }
-    let bytes = serde_json::to_vec_pretty(persisted).map_err(std::io::Error::other)?;
-    craft_atomic::atomic_write(path, &bytes)
+}
+
+impl AsyncPersistenceActor {
+    /// Spawns the background write-coalescing persistence thread.
+    #[must_use]
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel::<PersistCommand>();
+        let spawned = thread::Builder::new().name(String::from("textcraft-persist")).spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let mut latest_settings: Option<(PathBuf, Box<PersistedSettings>)> = None;
+                let mut latest_session: Option<(PathBuf, Box<PreparedSessionWrite>)> = None;
+                let mut latest_states: Option<(PathBuf, Box<FileStateStore>)> = None;
+                let mut flush_waiters: Vec<Sender<()>> = Vec::new();
+
+                let mut absorb = |cmd: PersistCommand| match cmd {
+                    PersistCommand::Settings { path, snapshot } => latest_settings = Some((path, snapshot)),
+                    PersistCommand::Session { path, prepared } => latest_session = Some((path, prepared)),
+                    PersistCommand::FileStates { path, store } => latest_states = Some((path, store)),
+                    PersistCommand::Flush(ack) => flush_waiters.push(ack),
+                };
+
+                absorb(first);
+                while let Ok(next) = rx.try_recv() {
+                    absorb(next);
+                }
+
+                if let Some((path, snapshot)) = latest_settings {
+                    let _ = save_persisted_settings(&path, &snapshot);
+                }
+                if let Some((path, prepared)) = latest_session {
+                    let _ = prepared.write_to_disk(&path);
+                }
+                if let Some((path, store)) = latest_states {
+                    let _ = store.save_atomic(&path);
+                }
+                for ack in flush_waiters {
+                    let _ = ack.send(());
+                }
+            }
+        });
+        Self { tx: spawned.ok().map(|_| tx) }
+    }
+
+    /// Enqueues a non-blocking settings write (coalesced with any newer settings updates).
+    pub fn enqueue_settings(&self, path: PathBuf, snapshot: PersistedSettings) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PersistCommand::Settings { path, snapshot: Box::new(snapshot) });
+        } else {
+            let _ = save_persisted_settings(&path, &snapshot);
+        }
+    }
+
+    /// Enqueues a non-blocking v2 session + streaming `.draft` write (coalesced cleanly).
+    pub fn enqueue_session(&self, path: PathBuf, prepared: PreparedSessionWrite) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PersistCommand::Session { path, prepared: Box::new(prepared) });
+        } else {
+            let _ = prepared.write_to_disk(&path);
+        }
+    }
+
+    /// Enqueues a non-blocking `file_state.json` write.
+    pub fn enqueue_file_states(&self, path: PathBuf, store: FileStateStore) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PersistCommand::FileStates { path, store: Box::new(store) });
+        } else {
+            let _ = store.save_atomic(&path);
+        }
+    }
+
+    /// Blocks briefly until all previously enqueued writes have durably committed (called on exit).
+    pub fn flush_blocking(&self) {
+        if let Some(tx) = &self.tx {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            if tx.send(PersistCommand::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(3));
+            }
+        }
+    }
 }
 
 /// Pushes `path` to the front of `recent` (deduplicated, bounded to [`MAX_RECENT_FILES`]).

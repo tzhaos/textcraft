@@ -55,6 +55,8 @@ pub enum NotificationActionId {
     OpenUrl(String),
     /// Reveal a file or folder in Windows Explorer.
     RevealPath(PathBuf),
+    /// Cancel the active background file-open or processing job.
+    CancelBackgroundTask,
     /// Dismiss the specified notification card.
     Dismiss(u64),
 }
