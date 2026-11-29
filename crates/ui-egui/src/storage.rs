@@ -11,6 +11,7 @@ use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
 
 use crate::editor_view::EditorConfig;
+use crate::i18n::LanguagePref;
 
 const SETTINGS_FILE: &str = "settings.json";
 const SESSION_FILE: &str = "session.json";
@@ -32,6 +33,8 @@ pub struct PersistedSettings {
     pub accent_preset: String,
     /// UI density preset (`"Compact"` or `"Comfortable"`).
     pub ui_density: String,
+    /// UI display language preference (`"system"`, `"en"`, or `"zh"`).
+    pub language: String,
     /// Show space and tab markers.
     pub show_whitespace: bool,
     /// Show line-number gutter.
@@ -54,6 +57,7 @@ impl Default for PersistedSettings {
             line_height_scale: 1.48,
             accent_preset: String::from("Theme Default"),
             ui_density: String::from("Compact"),
+            language: String::from("system"),
             show_whitespace: false,
             show_gutter: true,
             word_wrap: false,
@@ -67,7 +71,14 @@ impl Default for PersistedSettings {
 impl PersistedSettings {
     /// Combines editor config, customization tokens, and recent files into a serializable settings struct.
     #[must_use]
-    pub fn from_state(c: EditorConfig, font_family: String, accent_preset: String, ui_density: Size, recent_files: Vec<PathBuf>) -> Self {
+    pub fn from_state(
+        c: EditorConfig,
+        font_family: String,
+        accent_preset: String,
+        ui_density: Size,
+        language: LanguagePref,
+        recent_files: Vec<PathBuf>,
+    ) -> Self {
         Self {
             font_size: c.font_size,
             font_family,
@@ -77,6 +88,7 @@ impl PersistedSettings {
                 Size::Compact => String::from("Compact"),
                 Size::Comfortable => String::from("Comfortable"),
             },
+            language: language.as_code().to_owned(),
             show_whitespace: c.show_whitespace,
             show_gutter: c.show_gutter,
             word_wrap: c.word_wrap,
@@ -105,6 +117,12 @@ impl PersistedSettings {
     #[must_use]
     pub fn density(&self) -> Size {
         if self.ui_density.eq_ignore_ascii_case("comfortable") { Size::Comfortable } else { Size::Compact }
+    }
+
+    /// Resolves persisted UI language string into [`LanguagePref`].
+    #[must_use]
+    pub fn language_pref(&self) -> LanguagePref {
+        LanguagePref::from_code(&self.language)
     }
 }
 

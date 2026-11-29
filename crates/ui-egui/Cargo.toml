@@ -19,6 +19,7 @@ snapshot = ["craft-ui/snapshot", "craft-ui/suite"]
 chrono = { workspace = true }
 craft-atomic = { workspace = true }
 craft-behavior = { workspace = true }
+craft-i18n = { workspace = true }
 craft-theme = { workspace = true }
 craft-theme-store = { workspace = true }
 craft-ui = { workspace = true, features = ["app", "system_fonts"] }

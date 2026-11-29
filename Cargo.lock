@@ -4909,6 +4909,7 @@ dependencies = [
  "chrono",
  "craft-atomic",
  "craft-behavior",
+ "craft-i18n",
  "craft-theme",
  "craft-theme-store",
  "craft-ui",

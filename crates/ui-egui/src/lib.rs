@@ -14,6 +14,7 @@ pub mod dropdown;
 pub mod editor_view;
 pub mod file_tree;
 pub mod fonts;
+pub mod i18n;
 pub mod palette;
 pub mod panels;
 pub mod settings_view;
@@ -663,6 +664,7 @@ impl TextCraftApp {
                 self.font_family.clone(),
                 self.accent_preset.clone(),
                 self.env.density,
+                crate::i18n::language_pref(),
                 self.recent_files.clone(),
             );
             let _ = save_persisted_settings(path, &snapshot);
@@ -2574,6 +2576,7 @@ mod tests {
             String::from("Consolas"),
             String::from("Stationery Teal"),
             craft_theme::Size::Comfortable,
+            crate::i18n::LanguagePref::Zh,
             Vec::new(),
         );
         crate::storage::save_persisted_settings(&settings_file, &persisted).expect("save settings");
@@ -2581,6 +2584,7 @@ mod tests {
         assert_eq!(loaded.font_family, "Consolas");
         assert_eq!(loaded.accent_preset, "Stationery Teal");
         assert_eq!(loaded.density(), craft_theme::Size::Comfortable);
+        assert_eq!(loaded.language_pref(), crate::i18n::LanguagePref::Zh);
         assert!((loaded.to_editor_config().line_height_scale - 1.65).abs() < 1e-4);
     }
 }

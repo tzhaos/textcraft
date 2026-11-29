@@ -1,0 +1,357 @@
+# TextCraft Simplified Chinese (zh) catalog in official craft-i18n TSV format.
+# Columns: context<TAB>source<TAB>translation
+
+@id	language.name	简体中文
+
+# Top Menu Bar
+	&File	文件(&F)
+	&Edit	编辑(&E)
+	&Search	搜索(&S)
+	&View	视图(&V)
+	&Theme	主题(&T)
+
+# File Menu
+	&New Tab	新建标签页(&N)
+	&Open…	打开(&O)…
+	Recent Files	最近打开的文件
+	Clear Recent Files	清空最近列表
+	&Save	保存(&S)
+	Save &As…	另存为(&A)…
+	Save A&ll	全部保存(&L)
+	Se&ttings…	设置(&T)…
+	&Close Tab	关闭标签页(&C)
+
+# Edit Menu
+	&Undo	撤销(&U)
+	&Redo	重做(&R)
+	&Duplicate Line / Selection	复制当前行 / 选区(&D)
+	Move Line &Up	上移行(&U)
+	Move Line Do&wn	下移行(&W)
+	Delete &Line	删除行(&L)
+	Toggle Line &Comment	切换行注释(&C)
+	Line Operations	行操作
+	Sort Lines Ascending	按行升序排列
+	Sort Lines Descending	按行降序排列
+	Trim Trailing Whitespace	清除行尾空白
+	Remove Empty Lines	移除空行
+	Convert Case	转换大小写
+	UPPERCASE	全部大写
+	lowercase	全部小写
+	Multi-Cursor	多光标编辑
+	Add Cursor Above	在上方添加光标
+	Add Cursor Below	在下方添加光标
+	Select Next Occurrence	选中下一个匹配项
+	Select All Occurrences	选中所有匹配项
+	&Read-Only Mode	只读模式(&R)
+
+# Search Menu
+	&Find…	查找(&F)…
+	&Replace…	替换(&R)…
+	Find in F&iles…	在文件中查找(&I)…
+	&Go to Line…	跳转到行(&G)…
+	Toggle &Bookmark	切换书签(&B)
+	&Next Bookmark	下一个书签(&N)
+	&Previous Bookmark	上一个书签(&P)
+	Clear All Bookmarks	清除所有书签
+
+# View Menu
+	Command &Palette…	命令面板(&P)…
+	Workspace File &Tree	工作区文件树(&T)
+	&Word Wrap	自动换行(&W)
+	&Line Numbers	显示行号(&L)
+	Show &Whitespace	显示空白字符(&W)
+	Insert &Spaces for Tab	用空格替代制表符(&S)
+	Split View	分屏视图
+	Split &Right	向右分屏(&R)
+	Split &Down	向下分屏(&D)
+	Split &Left	向左分屏(&L)
+	Split &Up	向上分屏(&U)
+	Sync Scroll Across Panes	分屏同步滚动
+	Focus Next Pane	切换到下一分屏
+	Close Active Pane	关闭当前分屏
+	Reset to Single Pane	恢复单栏视图
+	Compare (Diff)	文本对比 (Diff)
+	Compare with Disk (Unsaved Changes)	与磁盘文件对比（未保存更改）
+	Compare with Tab	与其他标签页对比
+	Compare Split Panes	对比当前分屏
+	Next Diff Hunk	下一处差异
+	Previous Diff Hunk	上一处差异
+	Close Diff View	关闭对比视图
+	Toggle &Fold at Caret	切换当前位置代码折叠(&F)
+	Fold All	全部折叠
+	Unfold All	全部展开
+	Zoom &In	放大字体(&I)
+	Zoom &Out	缩小字体(&O)
+	&Reset Zoom	重置缩放(&R)
+
+# Theme Menu & Title Bar
+	Appearance (Synced with Craft Suite)	外观（与 ArtCraft 套件同步）
+	System	跟随系统
+	Light	浅色
+	Dark	深色
+	High Contrast	高对比度
+	ArtCraft Suite Themes	ArtCraft 套件主题
+	Open Settings…	打开设置…
+	Switch to Light Mode	切换为浅色模式
+	Switch to Dark Mode	切换为深色模式
+	Managed by {manager}	由 {manager} 托管
+
+# Context Menus
+	Undo	撤销
+	Redo	重做
+	Cut	剪切
+	Copy	复制
+	Select All	全选
+	Find…	查找…
+	Replace…	替换…
+	Duplicate Line / Selection	复制当前行 / 选区
+	Delete Line	删除行
+	Toggle Line Comment	切换行注释
+	Toggle Bookmark	切换书签
+	Toggle Code Fold	切换代码折叠
+	Word Wrap	自动换行
+	Read-Only Mode	只读模式
+	Close Tab	关闭标签页
+	Close Other Tabs	关闭其他标签页
+	Close Tabs to the Right	关闭右侧标签页
+	Close All Tabs	关闭全部标签页
+	Save	保存
+	Save As…	另存为…
+	Open in Split Right (Sync View)	在右侧分屏打开（同步视图）
+	Open in Split Down (Sync View)	在下方分屏打开（同步视图）
+	Compare with Active Tab (Diff)	与当前标签页对比
+	Copy Full Path	复制完整路径
+	Copy File Name	复制文件名
+	Reveal in File Explorer	在文件资源管理器中显示
+	New Tab	新建标签页
+	Open File…	打开文件…
+	Settings…	设置…
+	Workspace File Tree	工作区文件树
+
+# Split Workspace & Tabs
+	Settings	设置
+	TextCraft Settings (Ctrl+,)	TextCraft 设置 (Ctrl+,)
+	New Tab (Ctrl+N)	新建标签页 (Ctrl+N)
+	Split Left	向左分屏
+	Split Right	向右分屏
+	Split Up	向上分屏
+	Split Down	向下分屏
+	Move Tab Here	移动标签页至此
+
+# Status Bar
+	Read-Only	只读
+	Document is Read-Only (toggle via Edit -> Read-Only Mode)	当前文档为只读模式（可通过“编辑 -> 只读模式”切换）
+	Large File	大文件模式
+	Large File Protection Mode active (>16 MiB)	已启用大文件保护模式（>16 MiB）
+	File Encoding	文件编码
+	Save with Encoding	以指定编码保存
+	Reopen with Encoding	以指定编码重新打开
+	Reopen as {encoding}	以 {encoding} 重新打开
+	Line Ending	换行符
+	Syntax Language	语法高亮语言
+	Popular Languages	常用语言
+	All Languages	全部语言
+	Search languages…	搜索语言…
+	Wrap: On	自动换行：开
+	Wrap: Off	自动换行：关
+	Toggle Word Wrap	切换自动换行
+	Ln {line}, Col {col}	第 {line} 行，第 {col} 列
+	Ln {line}, Col {col} ({sel} sel)	第 {line} 行，第 {col} 列（已选 {sel} 字符）
+	{cursors} cursors · Ln {line}, Col {col}	{cursors} 个光标 · 第 {line} 行，第 {col} 列
+	{lines} lines · {chars} chars	{lines} 行 · {chars} 字符
+	{count} bm	{count} 书签
+
+# Dropdown Common
+	Filter…	筛选…
+	No matching items	无匹配项
+
+# Find & Replace / Go to Line / Find in Files
+	Find	查找
+	Replace	替换
+	No results	无结果
+	Invalid	语法无效
+	Toggle Replace (Ctrl+H)	展开 / 收起替换栏 (Ctrl+H)
+	Match Case	区分大小写
+	Match Whole Word	全词匹配
+	Use Regular Expression (click cycles Regex / Extended \n / Literal)	使用正则表达式（点击切换 正则 / 转义 \n / 纯文本）
+	Regular Expression Active (click for Extended \n)	已启用正则表达式（点击切换为转义 \n）
+	Extended Escapes (\n, \t) Active (click for Literal)	已启用转义字符 (\n, \t)（点击切换为纯文本）
+	Previous Match (Shift+Enter)	上一个匹配项 (Shift+Enter)
+	Next Match (Enter)	下一个匹配项 (Enter)
+	Line Actions (Mark / Extract / Filter)	行批量操作（书签 / 提取 / 过滤）
+	Bookmark All Matching Lines	为所有匹配行添加书签
+	Extract Matching Lines to New Tab	提取匹配行到新标签页
+	Filter: Keep Matching Lines	过滤：仅保留匹配行
+	Close (Esc)	关闭 (Esc)
+	Replace (Enter)	替换当前项 (Enter)
+	Replace All	全部替换
+	Line (1..={max})	行号 (1..={max})
+	Go	跳转
+	Find in Files	在文件中查找
+	Folder path…	文件夹路径…
+	Browse…	浏览…
+	Search across files…	在文件中搜索内容…
+	Cancel	取消
+	Search	搜索
+	Close	关闭
+	Files	文件过滤
+	Literal	纯文本
+	Extended (\n)	转义 (\n)
+	Regex	正则
+	Cycle Literal / Extended / Regex	切换 纯文本 / 转义 / 正则
+	Searching… {count} match(es) found	正在搜索… 已找到 {count} 处匹配
+	{matches} match(es) across {files} file(s) (skipped {binary} binary, {large} large{suffix})	在 {files} 个文件中找到 {matches} 处匹配（跳过 {binary} 个二进制、{large} 个超大文件{suffix}）
+	, cancelled	，已取消
+	, truncated	，已截断
+
+# Explorer File Tree
+	Explorer	资源管理器
+	Folder…	打开目录…
+	Open Workspace Folder	打开工作区文件夹
+	Reload	刷新
+	Refresh Workspace Tree	刷新工作区文件树
+	Hide Sidebar (Ctrl+B)	隐藏侧边栏 (Ctrl+B)
+	Filter files…	筛选文件名…
+
+# Diff Viewer
+	Diff	对比
+	Side-by-Side	并排对比
+	Unified	统一视图
+	Prev	上一处
+	Next	下一处
+	Previous Hunk (Shift+F7)	上一处差异 (Shift+F7)
+	Next Hunk (F7)	下一处差异 (F7)
+	Swap	互换左右
+	Swap Left and Right	互换左右两侧文本
+	Close Diff View (Esc)	关闭对比视图 (Esc)
+	Identical	内容完全一致
+	Hunk {cur} / {total}	差异 {cur} / {total}
+
+# Command Palette
+	Type a command (e.g. split, diff, wrap, tree)…	输入命令名称（支持中英文搜索，如 分屏 / split / 换行）…
+	No matching commands	未找到匹配的命令
+	File	文件
+	Preferences	偏好设置
+	Windows	Windows 集成
+	Split	分屏
+	Compare	对比
+	View	视图
+	Edit	编辑
+	Theme	主题
+	Open Settings Tab	打开设置标签页
+	Register Explorer Context Menu (以 TextCraft 编辑)	注册资源管理器右键菜单（以 TextCraft 编辑）
+	Unregister Explorer Context Menu	卸载资源管理器右键菜单
+	Save All	全部保存
+	Close Active Tab	关闭当前标签页
+	Split Editor Right	向右分屏编辑器
+	Split Editor Down	向下分屏编辑器
+	Split Editor Left	向左分屏编辑器
+	Split Editor Up	向上分屏编辑器
+	Toggle Sync Scroll Across Panes	切换分屏同步滚动
+	Focus Next Split Pane	聚焦下一个分屏
+	Close Active Split Pane	关闭当前分屏
+	Compare Active Tab with Disk	将当前标签页与磁盘对比
+	Compare Split Panes (Diff)	对比分屏内容 (Diff)
+	Close Diff Viewer	关闭对比视图
+	Find in Document	在文档中查找
+	Find and Replace	查找与替换
+	Find in Files (Parallel)	在文件中并行查找
+	Go to Line…	跳转到行…
+	Toggle Bookmark at Caret	在光标处切换书签
+	Next Bookmark	下一个书签
+	Previous Bookmark	上一个书签
+	Toggle Workspace File Tree	切换工作区文件树
+	Toggle Line Numbers	切换行号显示
+	Toggle Visible Whitespace	切换空白字符显示
+	Fold All Code Blocks	折叠全部代码块
+	Unfold All Code Blocks	展开全部代码块
+	Zoom In	放大字体
+	Zoom Out	缩小字体
+	Reset Zoom (100%)	重置缩放 (100%)
+	Convert Selection to UPPERCASE	将选区转换为大写
+	Convert Selection to lowercase	将选区转换为小写
+
+# Settings Page
+	Search settings…	搜索设置…
+	Search Results	搜索结果
+	General	常规
+	Integration	系统集成
+	Appearance	外观
+	Editor	编辑器
+	Workspace	工作区
+	Theme & Colors	主题与配色
+	Color Mode	颜色模式
+	Choose Light, Dark, or follow the operating system.	选择浅色、深色，或跟随操作系统外观自动切换。
+	ArtCraft Suite Theme	ArtCraft 套件主题
+	Shared color palette synchronized across all ArtCraft apps.	在所有 ArtCraft 套件应用之间实时同步的共享主题色板。
+	Accent Color	强调色
+	Override the theme accent ramp with automatic WCAG contrast checks.	自定义全局强调色，并自动通过 WCAG 对比度校验。
+	Theme Default	主题默认
+	Stationery Teal	文具青绿
+	Emerald	翡翠绿
+	Persimmon	柿子橙
+	Violet	紫罗兰
+	Crimson	绯红
+	Interface & Accessibility	界面与辅助功能
+	Language	界面语言
+	Choose the display language for menus, settings, and dialogs.	选择菜单、设置与界面的显示语言（切换后即时生效）。
+	System (Auto)	跟随系统（自动）
+	Interface Density	界面密度
+	Adjust spacing and control heights across menus, bars, and panels.	调整菜单栏、工具栏与面板的控件高度与留白间距。
+	Compact	紧凑
+	Comfortable	舒适
+	Boost text and border contrast for improved legibility.	提升文字与边框对比度，增强极端光线下的可读性。
+	Typography	排版与字体
+	Editor Font Family	编辑器等宽字体
+	Choose an OS-installed monospace font for the editor canvas.	从本机已安装的等宽字体中选择编辑器渲染字体。
+	System Default	系统默认
+	Font Size	字号
+	Editor monospace typography size (9–32 pt).	编辑器等宽字体大小（9–32 pt）。
+	Decrease Font Size	减小字号
+	Increase Font Size	增大字号
+	Reset	重置
+	Reset to 14 pt	重置为 14 pt
+	Line Height	行高
+	Vertical spacing multiplier between editor lines.	编辑器相邻两行之间的垂直行距倍率。
+	Compact (1.25×)	紧凑 (1.25×)
+	Standard (1.48×)	标准 (1.48×)
+	Relaxed (1.65×)	宽松 (1.65×)
+	Spacious (1.85×)	超宽 (1.85×)
+	Formatting & Guides	格式与辅助线
+	Tab Width	制表符宽度
+	Number of spaces displayed per indentation stop.	每个缩进层级对应的空格宽度。
+	2 spaces	2 个空格
+	4 spaces	4 个空格
+	8 spaces	8 个空格
+	Wrap long lines within the editor viewport width.	超长行自动按编辑器视口宽度折行显示。
+	Line Numbers	显示行号
+	Show the line-number and code-folding gutter.	在左侧显示行号与代码折叠槽。
+	Show Whitespace	显示空白字符
+	Render subtle dots and arrows for spaces and tab characters.	以柔和圆点与箭头标示空格和制表符。
+	Insert Spaces for Tab	用空格替代制表符
+	Insert soft spaces instead of a literal tab character when pressing Tab.	按下 Tab 键时自动插入空格而非制表符。
+	Split View & Navigation	分屏与导航
+	Synchronize vertical scroll offsets across side-by-side panes.	多栏分屏阅读对比时保持纵向滚动位置同步。
+	Show the collapsible workspace folder explorer sidebar (Ctrl+B).	显示左侧可折叠的工作区目录浏览器（Ctrl+B）。
+	Performance Safeguards	大文件与性能保护
+	Large File Protection	大文件保护模式
+	Auto-activates above 16 MiB with zero-copy Rope streaming search and 8,192-char line slicing.	文件超过 16 MiB 时自动启用零拷贝 Rope 流式搜索与 8,192 字符行切片保护。
+	Automatic · 16 MiB	自动 · 16 MiB
+	Drag-to-Split Gestures	拖拽标签分屏
+	Drag any tab toward a pane edge to split directly from the tab bar; drag back to merge.	拖出任意标签页到边缘即可就地分屏，拖回另一栏标签栏自动合并。
+	Enabled	已启用
+	Windows Explorer Context Menu	Windows 资源管理器右键菜单
+	Context Menu Status	右键菜单状态
+	Adds "{label}" under HKCU (no admin required) to Windows Explorer.	在当前用户注册表 (HKCU) 添加“{label}”右键入口（无需管理员权限）。
+	Registered	已注册
+	Not Registered	未注册
+	Windows Only	仅限 Windows
+	Registration	注册管理
+	Register or cleanly remove only TextCraft's per-user registry keys.	一键注册或干净卸载 TextCraft 专属的当前用户注册表项。
+	Re-register "{label}"	重新注册“{label}”
+	Register "{label}"	注册“{label}”
+	Unregister	卸载
+	Scoped Text Formats	限定文本格式范围
+	Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched).	仅针对纯文本、Markdown、日志、CSV/TSV、JSON、TOML、YAML、INI、XML 及常见源码格式生效（不污染二进制与媒体文件）。
+	{count} formats	{count} 种格式
+	Active command: {cmd}	当前命令：{cmd}
