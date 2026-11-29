@@ -166,6 +166,9 @@ struct LineCacheContextKey {
     revision: u64,
     font_size_bits: u32,
     font_revision: u64,
+    font_atlas_epoch: u64,
+    font_tex_size: [usize; 2],
+    pixels_per_point_bits: u32,
     show_whitespace: bool,
     wrap_width_bits: u32,
     palette_key: (Color32, Color32, Color32, bool),
@@ -372,11 +375,15 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         if !large_file {
             state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
         }
+        let font_tex_size = ui.ctx().tex_manager().read().meta(egui::TextureId::Managed(0)).map_or([0, 0], |m| m.size);
         state.line_cache.sync_context(LineCacheContextKey {
             doc_id: frame.doc_id,
             revision: frame.buffer.revision(),
             font_size_bits: frame.config.font_size.to_bits(),
             font_revision: frame.config.font_revision,
+            font_atlas_epoch: crate::fonts::font_atlas_epoch(ui.ctx()),
+            font_tex_size,
+            pixels_per_point_bits: ui.ctx().pixels_per_point().to_bits(),
             show_whitespace: frame.config.show_whitespace,
             wrap_width_bits: wrap_width.map_or(0, |w| w.round().to_bits()),
             palette_key: frame.palette.cache_key(),

@@ -134,6 +134,28 @@ fn load_first_cjk() -> Option<Arc<FontData>> {
     None
 }
 
+const FONT_SEQ_KEY: &str = "textcraft_font_atlas_seq";
+const FONT_PASS_KEY: &str = "textcraft_font_atlas_pass";
+
+fn record_font_mutation(ctx: &Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let next = d.get_temp::<u64>(Id::NULL.with(FONT_SEQ_KEY)).unwrap_or(0).saturating_add(1);
+        d.insert_temp(Id::NULL.with(FONT_SEQ_KEY), next);
+        d.insert_temp(Id::NULL.with(FONT_PASS_KEY), pass);
+    });
+    ctx.request_repaint();
+}
+
+/// Returns a monotonic epoch that changes both when a font mutation is queued AND on the exact
+/// subsequent pass when `egui` actually activates the rebuilt GPU font atlas.
+#[must_use]
+pub fn font_atlas_epoch(ctx: &Context) -> u64 {
+    let (seq, pass) =
+        ctx.data(|d| (d.get_temp::<u64>(Id::NULL.with(FONT_SEQ_KEY)).unwrap_or(0), d.get_temp::<u64>(Id::NULL.with(FONT_PASS_KEY)).unwrap_or(0)));
+    seq.saturating_mul(2).saturating_add(u64::from(ctx.cumulative_pass_nr() > pass))
+}
+
 /// Ensures the requested OS monospace font is installed immediately (<2ms) and loads the large CJK
 /// fallback font asynchronously on a background thread so cold startup never stalls.
 pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
@@ -148,6 +170,7 @@ pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
                 (*data).clone(),
                 vec![InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Highest }],
             ));
+            record_font_mutation(ctx);
         }
     }
 
@@ -169,6 +192,7 @@ pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
                     InsertFontFamily { family: FontFamily::Proportional, priority: FontPriority::Lowest },
                 ],
             ));
+            record_font_mutation(ctx);
         }
         return;
     }
