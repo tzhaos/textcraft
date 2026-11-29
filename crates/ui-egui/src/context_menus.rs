@@ -196,6 +196,7 @@ pub fn show_tab_context_menu(ui: &mut Ui, opener: &Response, info: &TabContextIn
 pub enum TabBarContextAction {
     NewTab,
     OpenFile,
+    OpenSettings,
     ToggleFileTree,
     CloseAllTabs,
 }
@@ -209,6 +210,9 @@ pub fn show_tab_bar_context_menu(ui: &mut Ui, opener: &Response, tree_open: bool
         }
         if MenuItem::new("Open File…").shortcut("Ctrl+O").show(ui).ran {
             chosen = Some(TabBarContextAction::OpenFile);
+        }
+        if MenuItem::new("Settings…").shortcut("Ctrl+,").show(ui).ran {
+            chosen = Some(TabBarContextAction::OpenSettings);
         }
         let _ = Divider::horizontal().show(ui);
         if MenuItem::new("Workspace File Tree").shortcut("Ctrl+B").check(tree_open).show(ui).ran {

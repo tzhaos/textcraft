@@ -13,6 +13,7 @@ use crate::split::SplitDirection;
 pub enum PaletteCommand {
     NewTab,
     OpenFile,
+    OpenSettings,
     Save,
     SaveAs,
     SaveAll,
@@ -74,6 +75,7 @@ pub struct PaletteEntry {
 const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::NewTab, category: "File", title: "New Tab", shortcut: "Ctrl+N" },
     PaletteEntry { command: PaletteCommand::OpenFile, category: "File", title: "Open File…", shortcut: "Ctrl+O" },
+    PaletteEntry { command: PaletteCommand::OpenSettings, category: "Preferences", title: "Open Settings Tab", shortcut: "Ctrl+," },
     PaletteEntry { command: PaletteCommand::Save, category: "File", title: "Save", shortcut: "Ctrl+S" },
     PaletteEntry { command: PaletteCommand::SaveAs, category: "File", title: "Save As…", shortcut: "Ctrl+Shift+S" },
     PaletteEntry { command: PaletteCommand::SaveAll, category: "File", title: "Save All", shortcut: "" },

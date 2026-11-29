@@ -20,6 +20,7 @@ use textcraft_search::MatchSpan;
 use crate::context_menus::{TabBarContextAction, TabContextAction, TabContextInfo, show_tab_bar_context_menu, show_tab_context_menu};
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
 use crate::palette::EditorPalette;
+use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
 const TAB_BAR_HEIGHT: f32 = 34.0;
@@ -335,6 +336,15 @@ impl SplitWorkspace {
     /// Removes `doc_id` from `pane`'s tab strip.
     /// Returns `true` if `doc_id` is NO LONGER open in any pane (so the engine should close it).
     pub fn close_tab_in_pane(&mut self, pane: PaneId, doc_id: DocumentId) -> bool {
+        if doc_id == SETTINGS_DOC_ID {
+            if let Some(state) = self.panes.get_mut(&pane) {
+                let _ = state.remove_tab(doc_id);
+            }
+            if self.panes.get(&pane).is_some_and(|p| p.tabs.is_empty()) {
+                let _ = self.close_pane(pane);
+            }
+            return false;
+        }
         let still_in_other = self.panes.iter().any(|(&pid, p)| pid != pane && p.tabs.contains(&doc_id));
         if still_in_other {
             if let Some(state) = self.panes.get_mut(&pane) {
@@ -405,7 +415,7 @@ impl SplitWorkspace {
         let mut empty_panes = Vec::new();
         for pid in pane_ids {
             if let Some(pane) = self.panes.get_mut(&pid) {
-                pane.tabs.retain(|id| valid_ids.contains(id));
+                pane.tabs.retain(|id| *id == SETTINGS_DOC_ID || valid_ids.contains(id));
                 if !pane.tabs.contains(&pane.active_doc) {
                     if let Some(&first) = pane.tabs.first() {
                         pane.active_doc = first;
@@ -462,6 +472,8 @@ pub enum SplitUiEvent {
     TabBarContext { pane: PaneId, action: TabBarContextAction },
     /// Editor mutation emitted from a pane.
     Editor { pane: PaneId, doc_id: DocumentId, action: EditorAction },
+    /// Setting mutation emitted from an open Settings tab.
+    Settings(SettingsAction),
 }
 
 /// Rendering inputs shared across every split group in one frame.
@@ -478,8 +490,8 @@ pub struct SplitRenderContext<'a> {
     pub active_match: Option<usize>,
     /// Active engine document ID (search matches apply to this document).
     pub search_doc_id: Option<DocumentId>,
-    /// Whether the Workspace File Tree sidebar is currently open (for tab-bar context menu checkbox).
-    pub tree_open: bool,
+    /// Live settings snapshot for rendering any open Settings tab.
+    pub settings: SettingsSnapshot,
 }
 
 struct LeafGeometry {
@@ -770,6 +782,18 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     };
     let is_active = pane_id == pass.active_pane;
     let doc_id = pane.active_doc;
+    if doc_id == SETTINGS_DOC_ID {
+        let settings_actions = ui
+            .scope_builder(UiBuilder::new().max_rect(editor_rect).id_salt(("textcraft_pane_settings", pane_id.0)), |ui| {
+                ui.set_clip_rect(editor_rect);
+                show_settings_view(ui, &pass.ctx.settings, pass.ctx.palette)
+            })
+            .inner;
+        for action in settings_actions {
+            pass.events.push(SplitUiEvent::Settings(action));
+        }
+        return;
+    }
     let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == doc_id).or_else(|| pass.ctx.documents.first()) else {
         return;
     };
@@ -833,12 +857,21 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
 
     let entries: Vec<GroupTabEntry> = tab_ids
         .iter()
-        .filter_map(|&id| pass.ctx.documents.iter().find(|d| d.id == id))
-        .map(|doc| GroupTabEntry {
-            id: doc.id,
-            title: doc.title.clone(),
-            modified: doc.is_dirty(),
-            tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
+        .filter_map(|&id| {
+            if id == SETTINGS_DOC_ID {
+                return Some(GroupTabEntry {
+                    id: SETTINGS_DOC_ID,
+                    title: String::from("Settings"),
+                    modified: false,
+                    tooltip: Some(String::from("TextCraft Settings (Ctrl+,)")),
+                });
+            }
+            pass.ctx.documents.iter().find(|d| d.id == id).map(|doc| GroupTabEntry {
+                id: doc.id,
+                title: doc.title.clone(),
+                modified: doc.is_dirty(),
+                tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
+            })
         })
         .collect();
     let source = keyed(&entries, |entry: &GroupTabEntry| entry.id).with_text(|entry| std::borrow::Cow::Borrowed(entry.title.as_str()));
@@ -925,7 +958,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         if let Some(action) = show_tab_context_menu(ui, &out.response.response, &info) {
             pass.events.push(SplitUiEvent::TabContext { pane: pane_id, action });
         }
-    } else if let Some(action) = show_tab_bar_context_menu(ui, &out.response.response, pass.ctx.tree_open) {
+    } else if let Some(action) = show_tab_bar_context_menu(ui, &out.response.response, pass.ctx.settings.file_tree_open) {
         pass.events.push(SplitUiEvent::TabBarContext { pane: pane_id, action });
     }
 

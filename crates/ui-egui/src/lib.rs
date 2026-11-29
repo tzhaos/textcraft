@@ -14,6 +14,7 @@ pub mod file_tree;
 pub mod fonts;
 pub mod palette;
 pub mod panels;
+pub mod settings_view;
 pub mod single_instance;
 pub mod split;
 pub mod storage;
@@ -65,6 +66,7 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
     show_goto_line_overlay,
 };
+use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::storage::{
@@ -141,6 +143,7 @@ enum MenuAction {
     ClearRecent,
     SaveSmart,
     SaveAsDialog,
+    OpenSettings,
     CloseActiveTab,
     OpenFind { replace: bool },
     OpenFindInFiles,
@@ -369,6 +372,13 @@ impl TextCraftApp {
     pub fn open_command_palette_for_automation(&mut self, query: &str) {
         self.command_palette.open_fresh();
         self.command_palette.query = query.to_owned();
+    }
+
+    /// Opens the Settings tab in the active split pane for automated visual testing.
+    pub fn open_settings_for_automation(&mut self) {
+        self.command_palette.open = false;
+        self.diff_session = None;
+        self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
     }
 
     /// Returns all structured diagnostic log entries.
@@ -896,6 +906,10 @@ impl TextCraftApp {
                 continue;
             }
             match key {
+                Key::Comma => {
+                    self.diff_session = None;
+                    self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
+                }
                 Key::P if shift => self.command_palette.open_fresh(),
                 Key::B => self.file_tree.open = !self.file_tree.open,
                 Key::N => self.run_command(Command::NewTab),
@@ -909,7 +923,9 @@ impl TextCraftApp {
                     }
                 }
                 Key::W => {
-                    if let Some(idx) = self.engine.active_index() {
+                    if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
+                        let _ = self.split.close_tab_in_pane(self.split.active_pane(), SETTINGS_DOC_ID);
+                    } else if let Some(idx) = self.engine.active_index() {
                         self.run_command(Command::CloseTab { index: idx });
                     }
                 }
@@ -990,6 +1006,11 @@ impl TextCraftApp {
                 }
             }
             MenuAction::SaveAsDialog => self.spawn_save_as_dialog(ctx),
+            MenuAction::OpenSettings => {
+                self.diff_session = None;
+                self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
+                self.diagnostics.record(LogCategory::UiAction, "settings.open", "tab");
+            }
             MenuAction::CloseActiveTab => {
                 if let Some(idx) = self.engine.active_index() {
                     self.run_command(Command::CloseTab { index: idx });
@@ -1181,6 +1202,7 @@ impl TextCraftApp {
         match cmd {
             PaletteCommand::NewTab => self.apply_menu_action(ctx, MenuAction::Command(Command::NewTab)),
             PaletteCommand::OpenFile => self.apply_menu_action(ctx, MenuAction::OpenDialog),
+            PaletteCommand::OpenSettings => self.apply_menu_action(ctx, MenuAction::OpenSettings),
             PaletteCommand::Save => self.apply_menu_action(ctx, MenuAction::SaveSmart),
             PaletteCommand::SaveAs => self.apply_menu_action(ctx, MenuAction::SaveAsDialog),
             PaletteCommand::SaveAll => self.apply_menu_action(ctx, MenuAction::Command(Command::SaveAll)),
@@ -1255,6 +1277,50 @@ impl TextCraftApp {
         self.recompute_search_matches();
     }
 
+    fn apply_settings_action(&mut self, ctx: &egui::Context, action: SettingsAction) {
+        match action {
+            SettingsAction::SetMode(mode) => self.set_suite_mode(ctx, mode),
+            SettingsAction::SetHighContrast(high) => {
+                self.set_suite_contrast(ctx, if high { ContrastChoice::High } else { ContrastChoice::Standard });
+            }
+            SettingsAction::PickTheme(idx) => {
+                if let Some(theme) = builtins().get(idx) {
+                    self.pick_suite_theme(ctx, theme);
+                }
+            }
+            SettingsAction::SetFontSize(size) => {
+                self.editor_config.font_size = size.clamp(9.0, 32.0);
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetWordWrap(on) => {
+                self.editor_config.word_wrap = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetShowGutter(on) => {
+                self.editor_config.show_gutter = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetShowWhitespace(on) => {
+                self.editor_config.show_whitespace = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetExpandTabs(on) => {
+                self.editor_config.expand_tabs = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetTabWidth(width) => {
+                self.editor_config.tab_width = width;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetSyncScroll(on) => {
+                self.split.sync_scroll = on;
+            }
+            SettingsAction::SetFileTreeOpen(on) => {
+                self.file_tree.open = on;
+            }
+        }
+    }
+
     fn compare_split_panes(&mut self) {
         let Some(active_id) = self.split.active_doc_id() else {
             return;
@@ -1272,6 +1338,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let ctx = ui.ctx().clone();
     let pending: Rc<RefCell<Option<MenuAction>>> = Rc::new(RefCell::new(None));
     let mut toggle_mode = false;
+    let mut open_settings = false;
 
     let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
     let active_has_path = app.engine.active_document().is_some_and(|d| d.path.is_some());
@@ -1332,6 +1399,10 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                     }
                     if MenuItem::new("Save A&ll").show(ui).ran {
                         *p_file.borrow_mut() = Some(MenuAction::Command(Command::SaveAll));
+                    }
+                    let _ = Divider::horizontal().show(ui);
+                    if MenuItem::new("Se&ttings…").shortcut("Ctrl+,").show(ui).ran {
+                        *p_file.borrow_mut() = Some(MenuAction::OpenSettings);
                     }
                     let _ = Divider::horizontal().show(ui);
                     if MenuItem::new("&Close Tab").shortcut("Ctrl+W").show(ui).ran {
@@ -1551,6 +1622,9 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             if let Some(manager) = &managed_by {
                 let _ = Text::new(format!("Managed by {manager}")).shade(Shade::Faint).show(ui);
             }
+            if Button::new("Settings").variant(Variant::GHOST).tooltip("Settings (Ctrl+,)").show(ui).clicked() {
+                open_settings = true;
+            }
             let icon = if is_dark { IconId::new("sun") } else { IconId::new("moon") };
             let tip = if is_dark { "Switch to Light Mode" } else { "Switch to Dark Mode" };
             if IconButton::new(icon).label(tip).tooltip(tip).show(ui).clicked() {
@@ -1561,6 +1635,9 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
 
     if let Some(action) = pending.borrow_mut().take() {
         app.apply_menu_action(&ctx, action);
+    }
+    if open_settings {
+        app.apply_menu_action(&ctx, MenuAction::OpenSettings);
     }
     if toggle_mode {
         let next = if is_dark { ModeChoice::Light } else { ModeChoice::Dark };
@@ -1774,7 +1851,14 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         search_matches: &app.find_replace.matches,
         active_match: app.find_replace.active_match,
         search_doc_id,
-        tree_open: app.file_tree.open,
+        settings: SettingsSnapshot {
+            theme_id: app.env.theme_id().clone(),
+            mode: app.env.mode,
+            contrast: app.env.contrast,
+            editor: app.editor_config,
+            sync_scroll: app.split.sync_scroll,
+            file_tree_open: app.file_tree.open,
+        },
     };
     let egui_ctx = ui.ctx().clone();
     let events = show_split_workspace(ui, &mut app.split, &split_ctx);
@@ -1816,6 +1900,7 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 app.sync_engine_to_doc(doc_id);
                 apply_editor_action(app, &egui_ctx, action);
             }
+            SplitUiEvent::Settings(action) => app.apply_settings_action(&egui_ctx, action),
         }
     }
 }
@@ -1933,6 +2018,7 @@ fn apply_tab_bar_context_action(app: &mut TextCraftApp, ctx: &egui::Context, act
     match action {
         TabBarContextAction::NewTab => app.run_command(Command::NewTab),
         TabBarContextAction::OpenFile => app.spawn_open_dialog(ctx),
+        TabBarContextAction::OpenSettings => app.apply_menu_action(ctx, MenuAction::OpenSettings),
         TabBarContextAction::ToggleFileTree => app.apply_menu_action(ctx, MenuAction::ToggleFileTree),
         TabBarContextAction::CloseAllTabs => apply_tab_context_action(app, ctx, TabContextAction::CloseAll),
     }

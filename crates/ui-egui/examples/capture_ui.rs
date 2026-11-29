@@ -143,8 +143,19 @@ fn main() -> ExitCode {
         }
     };
 
+    // 8. Stage B Polish: First-class Settings tab (`Ctrl+,`).
+    driver.app_mut().set_file_tree_for_automation(false, None);
+    driver.app_mut().open_settings_for_automation();
+    let settings_report = match driver.capture_png(&out_dir.join("08_settings_tab.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture settings tab failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 7 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, tree_palette={}",
+        "Captured 8 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, tree_palette={}, settings={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
@@ -152,11 +163,12 @@ fn main() -> ExitCode {
         edit_report.violations.len(),
         split_report.violations.len(),
         diff_report.violations.len(),
-        palette_report.violations.len()
+        palette_report.violations.len(),
+        settings_report.violations.len()
     );
 
     let combined = serde_json::json!({
-        "scenarios": [dark_report, light_report, hc_report, edit_report, split_report, diff_report, palette_report],
+        "scenarios": [dark_report, light_report, hc_report, edit_report, split_report, diff_report, palette_report, settings_report],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);
