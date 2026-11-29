@@ -41,9 +41,7 @@ use craft_ui::buttons::{Button, IconButton, PushButtonLook};
 use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
-use craft_ui::list::CommandHighlight;
-use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitleLook};
-use craft_ui::runtime::env::{RootEnv, WindowKey, with_env};
+use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::shell::app::{AppSpec, ShellApp};
 use craft_ui::shell::embed::CloseDecision;
@@ -68,10 +66,13 @@ use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_p
 use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextAction, reveal_in_file_explorer};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
-use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
+use crate::dropdown::{
+    DropdownConfig, DropdownEntry, MenuRow, PopupPlacement, RowHighlight, TopMenu, is_dropdown_open, show_dropdown_popup, show_unified_menu_bar,
+    toggle_dropdown,
+};
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::file_tree::{FileTreeEvent, FileTreeState, show_file_tree_sidebar};
-use crate::i18n::{menu_title, tr, tr_fmt};
+use crate::i18n::{tr, tr_fmt};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
@@ -148,6 +149,7 @@ enum DialogReply {
     PickWorkspaceFolder(PathBuf),
 }
 
+#[derive(Clone)]
 enum MenuAction {
     Command(Command),
     OpenDialog,
@@ -301,7 +303,6 @@ impl TextCraftApp {
         env.sizes = crate::storage::textcraft_app_sizes();
         env.values.set(MoveBandCursor::Arrow);
         env.values.set(DocumentTabLook::Semibold);
-        env.values.set(MenuTitleLook::Button);
         env.values.set(PushButtonLook::Filled);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
@@ -1555,21 +1556,7 @@ impl TextCraftApp {
     }
 }
 
-fn with_accent_menu_items(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    with_env(
-        ui,
-        |o| {
-            o.values.set(CommandHighlight::Accent);
-        },
-        body,
-    );
-}
-
-fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
-    let ctx = ui.ctx().clone();
-    let pending: Rc<RefCell<Option<MenuAction>>> = Rc::new(RefCell::new(None));
-    let mut toggle_mode = false;
-
+fn build_top_menus(app: &TextCraftApp) -> Vec<TopMenu<MenuAction>> {
     let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
     let active_has_path = app.engine.active_document().is_some_and(|d| d.path.is_some());
     let active_doc_id = app.engine.active_document().map(|d| d.id);
@@ -1582,293 +1569,179 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let sync_scroll = app.split.sync_scroll;
     let active_mode = app.env.mode;
     let high_contrast = app.env.contrast == ContrastChoice::High;
-    let active_theme_id = app.env.theme_id().clone();
+    let active_theme_id = app.env.theme_id();
+
+    let mut recent_children: Vec<MenuRow<MenuAction>> =
+        app.recent_files.iter().map(|path| MenuRow::action(path.display().to_string(), "", MenuAction::OpenRecent(path.clone()))).collect();
+    if !recent_children.is_empty() {
+        recent_children.push(MenuRow::Divider);
+        recent_children.push(MenuRow::action(tr("Clear Recent Files"), "", MenuAction::ClearRecent));
+    }
+
+    let compare_tab_children: Vec<MenuRow<MenuAction>> =
+        other_tabs.into_iter().map(|(tab_id, tab_title)| MenuRow::action(tab_title, "", MenuAction::CompareWithTab(tab_id))).collect();
+
+    let mut theme_items = vec![
+        MenuRow::Heading(tr("Appearance (Synced with Craft Suite)").to_owned()),
+        MenuRow::check(tr("System"), "", active_mode == ModeChoice::System, MenuAction::SetMode(ModeChoice::System)),
+        MenuRow::check(tr("Light"), "", active_mode == ModeChoice::Light, MenuAction::SetMode(ModeChoice::Light)),
+        MenuRow::check(tr("Dark"), "", active_mode == ModeChoice::Dark, MenuAction::SetMode(ModeChoice::Dark)),
+        MenuRow::check(tr("High Contrast"), "", high_contrast, MenuAction::ToggleHighContrast),
+        MenuRow::Divider,
+        MenuRow::Heading(tr("ArtCraft Suite Themes").to_owned()),
+    ];
+    for (idx, theme) in builtins().iter().enumerate() {
+        theme_items.push(MenuRow::check(theme.name.clone(), "", *active_theme_id == theme.id, MenuAction::PickTheme(idx)));
+    }
+    theme_items.push(MenuRow::Divider);
+    theme_items.push(MenuRow::action(tr("Open Settings…"), "Ctrl+,", MenuAction::OpenSettings));
+
+    vec![
+        TopMenu {
+            title: tr("&File").to_owned(),
+            items: vec![
+                MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
+                MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
+                MenuRow::submenu(tr("Recent Files"), !app.recent_files.is_empty(), recent_children),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
+                MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
+                MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
+                MenuRow::Divider,
+                MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Close Tab"), "Ctrl+W", MenuAction::CloseActiveTab),
+            ],
+        },
+        TopMenu {
+            title: tr("&Edit").to_owned(),
+            items: vec![
+                MenuRow::action(tr("&Undo"), "Ctrl+Z", MenuAction::Command(Command::Undo)),
+                MenuRow::action(tr("&Redo"), "Ctrl+Y", MenuAction::Command(Command::Redo)),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Duplicate Line / Selection"), "Ctrl+D", MenuAction::Command(Command::DuplicateLines)),
+                MenuRow::action(tr("Move Line &Up"), "Alt+Up", MenuAction::Command(Command::MoveLines { up: true })),
+                MenuRow::action(tr("Move Line Do&wn"), "Alt+Down", MenuAction::Command(Command::MoveLines { up: false })),
+                MenuRow::action(tr("Delete &Line"), "Ctrl+Shift+K", MenuAction::Command(Command::DeleteLines)),
+                MenuRow::action(tr("Toggle Line &Comment"), "Ctrl+/", MenuAction::Command(Command::ToggleLineComment)),
+                MenuRow::Divider,
+                MenuRow::submenu(
+                    tr("Line Operations"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
+                        MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
+                        MenuRow::Divider,
+                        MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
+                        MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Convert Case"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("UPPERCASE"), "Ctrl+Shift+U", MenuAction::Command(Command::TransformCase { uppercase: true })),
+                        MenuRow::action(tr("lowercase"), "Ctrl+U", MenuAction::Command(Command::TransformCase { uppercase: false })),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Multi-Cursor"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Add Cursor Above"), "Ctrl+Alt+Up", MenuAction::Command(Command::AddCursorVertical { up: true })),
+                        MenuRow::action(tr("Add Cursor Below"), "Ctrl+Alt+Down", MenuAction::Command(Command::AddCursorVertical { up: false })),
+                        MenuRow::action(tr("Select Next Occurrence"), "Alt+J", MenuAction::Command(Command::SelectNextOccurrence)),
+                        MenuRow::action(tr("Select All Occurrences"), "Ctrl+Shift+L", MenuAction::Command(Command::SelectAllOccurrences)),
+                    ],
+                ),
+                MenuRow::Divider,
+                MenuRow::check(tr("&Read-Only Mode"), "", read_only, MenuAction::Command(Command::SetReadOnly { read_only: !read_only })),
+            ],
+        },
+        TopMenu {
+            title: tr("&Search").to_owned(),
+            items: vec![
+                MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
+                MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
+                MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
+                MenuRow::Divider,
+                MenuRow::action(tr("Toggle &Bookmark"), "Ctrl+F2", MenuAction::ToggleBookmarkAtCaret),
+                MenuRow::action(tr("&Next Bookmark"), "F2", MenuAction::JumpBookmark { forward: true }),
+                MenuRow::action(tr("&Previous Bookmark"), "Shift+F2", MenuAction::JumpBookmark { forward: false }),
+                MenuRow::action(tr("Clear All Bookmarks"), "", MenuAction::Command(Command::ClearBookmarks)),
+            ],
+        },
+        TopMenu {
+            title: tr("&View").to_owned(),
+            items: vec![
+                MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
+                MenuRow::check(tr("Workspace File &Tree"), "Ctrl+B", tree_open, MenuAction::ToggleFileTree),
+                MenuRow::Divider,
+                MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
+                MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
+                MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
+                MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
+                MenuRow::Divider,
+                MenuRow::submenu(
+                    tr("Split View"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
+                        MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
+                        MenuRow::action(tr("Split &Left"), "", MenuAction::SplitPane(SplitDirection::Left)),
+                        MenuRow::action(tr("Split &Up"), "", MenuAction::SplitPane(SplitDirection::Up)),
+                        MenuRow::Divider,
+                        MenuRow::check(tr("Sync Scroll Across Panes"), "", sync_scroll, MenuAction::ToggleSyncScroll),
+                        MenuRow::action_enabled(tr("Focus Next Pane"), "F6", is_split, MenuAction::FocusNextPane),
+                        MenuRow::action_enabled(tr("Close Active Pane"), "", is_split, MenuAction::CloseActivePane),
+                        MenuRow::action_enabled(tr("Reset to Single Pane"), "", is_split, MenuAction::ResetSinglePane),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Compare (Diff)"),
+                    true,
+                    vec![
+                        MenuRow::action_enabled(tr("Compare with Disk (Unsaved Changes)"), "", active_has_path, MenuAction::CompareWithDisk),
+                        MenuRow::submenu(tr("Compare with Tab"), !compare_tab_children.is_empty(), compare_tab_children),
+                        MenuRow::action_enabled(tr("Compare Split Panes"), "", is_split, MenuAction::CompareSplitPanes),
+                        MenuRow::Divider,
+                        MenuRow::action_enabled(tr("Next Diff Hunk"), "F7", diff_open, MenuAction::JumpDiffHunk { forward: true }),
+                        MenuRow::action_enabled(tr("Previous Diff Hunk"), "Shift+F7", diff_open, MenuAction::JumpDiffHunk { forward: false }),
+                        MenuRow::action_enabled(tr("Close Diff View"), "Esc", diff_open, MenuAction::CloseDiff),
+                    ],
+                ),
+                MenuRow::Divider,
+                MenuRow::action(tr("Toggle &Fold at Caret"), "Ctrl+Shift+[", MenuAction::ToggleFoldAtCaret),
+                MenuRow::action(tr("Fold All"), "", MenuAction::Command(Command::FoldAll)),
+                MenuRow::action(tr("Unfold All"), "", MenuAction::Command(Command::UnfoldAll)),
+                MenuRow::Divider,
+                MenuRow::action(tr("Zoom &In"), "Ctrl++", MenuAction::ZoomIn),
+                MenuRow::action(tr("Zoom &Out"), "Ctrl+-", MenuAction::ZoomOut),
+                MenuRow::action(tr("&Reset Zoom"), "Ctrl+0", MenuAction::ZoomReset),
+            ],
+        },
+        TopMenu { title: tr("&Theme").to_owned(), items: theme_items },
+    ]
+}
+
+fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+    let ctx = ui.ctx().clone();
+    let mut chosen_action: Option<MenuAction> = None;
+    let mut toggle_mode = false;
+
     let managed_by = app.managed_by.clone();
-    let recent_files = app.recent_files.clone();
-    let is_dark = EditorPalette::resolve_from_ui(ui).is_dark;
+    let palette = EditorPalette::resolve_from_ui(ui);
+    let is_dark = palette.is_dark;
+    let menus = build_top_menus(app);
 
     let out = TitleBar::new().show_fitted(
         ui,
         |ui, _| {
-            let p_file = Rc::clone(&pending);
-            let p_edit = Rc::clone(&pending);
-            let p_search = Rc::clone(&pending);
-            let p_view = Rc::clone(&pending);
-            let p_theme = Rc::clone(&pending);
-            let theme_id_snap = active_theme_id.clone();
-            let recent_snap = recent_files.clone();
-            let other_tabs_snap = other_tabs.clone();
-
-            let titles = vec![
-                MenuTitle::new(menu_title("&File"), move |ui| {
-                    with_accent_menu_items(ui, |ui| {
-                        if MenuItem::new(tr("&New Tab")).shortcut("Ctrl+N").show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::Command(Command::NewTab));
-                        }
-                        if MenuItem::new(tr("&Open…")).shortcut("Ctrl+O").show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::OpenDialog);
-                        }
-                        let has_recent = !recent_snap.is_empty();
-                        let _ = Menu::submenu_row_enabled(ui, tr("Recent Files"), has_recent, |ui, _| {
-                            for path in &recent_snap {
-                                let label = path.display().to_string();
-                                if MenuItem::new(label).show(ui).ran {
-                                    *p_file.borrow_mut() = Some(MenuAction::OpenRecent(path.clone()));
-                                }
-                            }
-                            let _ = Divider::horizontal().show(ui);
-                            if MenuItem::new(tr("Clear Recent Files")).show(ui).ran {
-                                *p_file.borrow_mut() = Some(MenuAction::ClearRecent);
-                            }
-                        });
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("&Save")).shortcut("Ctrl+S").show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::SaveSmart);
-                        }
-                        if MenuItem::new(tr("Save &As…")).shortcut("Ctrl+Shift+S").show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::SaveAsDialog);
-                        }
-                        if MenuItem::new(tr("Save A&ll")).show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::Command(Command::SaveAll));
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("Se&ttings…")).shortcut("Ctrl+,").show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::OpenSettings);
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("&Close Tab")).shortcut("Ctrl+W").show(ui).ran {
-                            *p_file.borrow_mut() = Some(MenuAction::CloseActiveTab);
-                        }
-                    });
-                }),
-                MenuTitle::new(menu_title("&Edit"), move |ui| {
-                    with_accent_menu_items(ui, |ui| {
-                        if MenuItem::new(tr("&Undo")).shortcut("Ctrl+Z").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::Undo));
-                        }
-                        if MenuItem::new(tr("&Redo")).shortcut("Ctrl+Y").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::Redo));
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("&Duplicate Line / Selection")).shortcut("Ctrl+D").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::DuplicateLines));
-                        }
-                        if MenuItem::new(tr("Move Line &Up")).shortcut("Alt+Up").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::MoveLines { up: true }));
-                        }
-                        if MenuItem::new(tr("Move Line Do&wn")).shortcut("Alt+Down").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::MoveLines { up: false }));
-                        }
-                        if MenuItem::new(tr("Delete &Line")).shortcut("Ctrl+Shift+K").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::DeleteLines));
-                        }
-                        if MenuItem::new(tr("Toggle Line &Comment")).shortcut("Ctrl+/").show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::ToggleLineComment));
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        let _ = Menu::submenu_row(ui, tr("Line Operations"), |ui, _| {
-                            if MenuItem::new(tr("Sort Lines Ascending")).show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SortLines { descending: false }));
-                            }
-                            if MenuItem::new(tr("Sort Lines Descending")).show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SortLines { descending: true }));
-                            }
-                            let _ = Divider::horizontal().show(ui);
-                            if MenuItem::new(tr("Trim Trailing Whitespace")).show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::TrimTrailingWhitespace));
-                            }
-                            if MenuItem::new(tr("Remove Empty Lines")).show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::RemoveEmptyLines));
-                            }
-                        });
-                        let _ = Menu::submenu_row(ui, tr("Convert Case"), |ui, _| {
-                            if MenuItem::new(tr("UPPERCASE")).shortcut("Ctrl+Shift+U").show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::TransformCase { uppercase: true }));
-                            }
-                            if MenuItem::new(tr("lowercase")).shortcut("Ctrl+U").show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::TransformCase { uppercase: false }));
-                            }
-                        });
-                        let _ = Menu::submenu_row(ui, tr("Multi-Cursor"), |ui, _| {
-                            if MenuItem::new(tr("Add Cursor Above")).shortcut("Ctrl+Alt+Up").show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::AddCursorVertical { up: true }));
-                            }
-                            if MenuItem::new(tr("Add Cursor Below")).shortcut("Ctrl+Alt+Down").show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::AddCursorVertical { up: false }));
-                            }
-                            if MenuItem::new(tr("Select Next Occurrence")).shortcut("Alt+J").show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SelectNextOccurrence));
-                            }
-                            if MenuItem::new(tr("Select All Occurrences")).shortcut("Ctrl+Shift+L").show(ui).ran {
-                                *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SelectAllOccurrences));
-                            }
-                        });
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("&Read-Only Mode")).check(read_only).show(ui).ran {
-                            *p_edit.borrow_mut() = Some(MenuAction::Command(Command::SetReadOnly { read_only: !read_only }));
-                        }
-                    });
-                }),
-                MenuTitle::new(menu_title("&Search"), move |ui| {
-                    with_accent_menu_items(ui, |ui| {
-                        if MenuItem::new(tr("&Find…")).shortcut("Ctrl+F").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::OpenFind { replace: false });
-                        }
-                        if MenuItem::new(tr("&Replace…")).shortcut("Ctrl+H").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::OpenFind { replace: true });
-                        }
-                        if MenuItem::new(tr("Find in F&iles…")).shortcut("Ctrl+Shift+F").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::OpenFindInFiles);
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("&Go to Line…")).shortcut("Ctrl+G").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::OpenGoToLine);
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("Toggle &Bookmark")).shortcut("Ctrl+F2").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::ToggleBookmarkAtCaret);
-                        }
-                        if MenuItem::new(tr("&Next Bookmark")).shortcut("F2").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::JumpBookmark { forward: true });
-                        }
-                        if MenuItem::new(tr("&Previous Bookmark")).shortcut("Shift+F2").show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::JumpBookmark { forward: false });
-                        }
-                        if MenuItem::new(tr("Clear All Bookmarks")).show(ui).ran {
-                            *p_search.borrow_mut() = Some(MenuAction::Command(Command::ClearBookmarks));
-                        }
-                    });
-                }),
-                MenuTitle::new(menu_title("&View"), move |ui| {
-                    with_accent_menu_items(ui, |ui| {
-                        if MenuItem::new(tr("Command &Palette…")).shortcut("Ctrl+Shift+P").show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::OpenCommandPalette);
-                        }
-                        if MenuItem::new(tr("Workspace File &Tree")).shortcut("Ctrl+B").check(tree_open).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ToggleFileTree);
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("&Word Wrap")).check(cfg.word_wrap).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ToggleWordWrap);
-                        }
-                        if MenuItem::new(tr("&Line Numbers")).check(cfg.show_gutter).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ToggleGutter);
-                        }
-                        if MenuItem::new(tr("Show &Whitespace")).check(cfg.show_whitespace).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ToggleWhitespace);
-                        }
-                        if MenuItem::new(tr("Insert &Spaces for Tab")).check(cfg.expand_tabs).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ToggleExpandTabs);
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        let _ = Menu::submenu_row(ui, tr("Split View"), |ui, _| {
-                            if MenuItem::new(tr("Split &Right")).shortcut("Ctrl+\\").show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Right));
-                            }
-                            if MenuItem::new(tr("Split &Down")).shortcut("Ctrl+Shift+\\").show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Down));
-                            }
-                            if MenuItem::new(tr("Split &Left")).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Left));
-                            }
-                            if MenuItem::new(tr("Split &Up")).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::SplitPane(SplitDirection::Up));
-                            }
-                            let _ = Divider::horizontal().show(ui);
-                            if MenuItem::new(tr("Sync Scroll Across Panes")).check(sync_scroll).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::ToggleSyncScroll);
-                            }
-                            if MenuItem::new(tr("Focus Next Pane")).shortcut("F6").enabled(is_split).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::FocusNextPane);
-                            }
-                            if MenuItem::new(tr("Close Active Pane")).enabled(is_split).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::CloseActivePane);
-                            }
-                            if MenuItem::new(tr("Reset to Single Pane")).enabled(is_split).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::ResetSinglePane);
-                            }
-                        });
-                        let _ = Menu::submenu_row(ui, tr("Compare (Diff)"), |ui, _| {
-                            if MenuItem::new(tr("Compare with Disk (Unsaved Changes)")).enabled(active_has_path).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::CompareWithDisk);
-                            }
-                            let _ = Menu::submenu_row_enabled(ui, tr("Compare with Tab"), !other_tabs_snap.is_empty(), |ui, _| {
-                                for (tab_id, tab_title) in &other_tabs_snap {
-                                    if MenuItem::new(tab_title.clone()).show(ui).ran {
-                                        *p_view.borrow_mut() = Some(MenuAction::CompareWithTab(*tab_id));
-                                    }
-                                }
-                            });
-                            if MenuItem::new(tr("Compare Split Panes")).enabled(is_split).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::CompareSplitPanes);
-                            }
-                            let _ = Divider::horizontal().show(ui);
-                            if MenuItem::new(tr("Next Diff Hunk")).shortcut("F7").enabled(diff_open).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::JumpDiffHunk { forward: true });
-                            }
-                            if MenuItem::new(tr("Previous Diff Hunk")).shortcut("Shift+F7").enabled(diff_open).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::JumpDiffHunk { forward: false });
-                            }
-                            if MenuItem::new(tr("Close Diff View")).shortcut("Esc").enabled(diff_open).show(ui).ran {
-                                *p_view.borrow_mut() = Some(MenuAction::CloseDiff);
-                            }
-                        });
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("Toggle &Fold at Caret")).shortcut("Ctrl+Shift+[").show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ToggleFoldAtCaret);
-                        }
-                        if MenuItem::new(tr("Fold All")).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::Command(Command::FoldAll));
-                        }
-                        if MenuItem::new(tr("Unfold All")).show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::Command(Command::UnfoldAll));
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("Zoom &In")).shortcut("Ctrl++").show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ZoomIn);
-                        }
-                        if MenuItem::new(tr("Zoom &Out")).shortcut("Ctrl+-").show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ZoomOut);
-                        }
-                        if MenuItem::new(tr("&Reset Zoom")).shortcut("Ctrl+0").show(ui).ran {
-                            *p_view.borrow_mut() = Some(MenuAction::ZoomReset);
-                        }
-                    });
-                }),
-                MenuTitle::new(menu_title("&Theme"), move |ui| {
-                    with_accent_menu_items(ui, |ui| {
-                        let _ = MenuItem::heading(tr("Appearance (Synced with Craft Suite)")).show(ui);
-                        for (label, mode) in [(tr("System"), ModeChoice::System), (tr("Light"), ModeChoice::Light), (tr("Dark"), ModeChoice::Dark)] {
-                            if MenuItem::new(label).radio_mark(active_mode == mode).show(ui).ran {
-                                *p_theme.borrow_mut() = Some(MenuAction::SetMode(mode));
-                            }
-                        }
-                        if MenuItem::new(tr("High Contrast")).check(high_contrast).show(ui).ran {
-                            *p_theme.borrow_mut() = Some(MenuAction::ToggleHighContrast);
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        let _ = MenuItem::heading(tr("ArtCraft Suite Themes")).show(ui);
-                        for (idx, theme) in builtins().iter().enumerate() {
-                            if MenuItem::new(theme.name.clone()).radio_mark(theme_id_snap == theme.id).show(ui).ran {
-                                *p_theme.borrow_mut() = Some(MenuAction::PickTheme(idx));
-                            }
-                        }
-                        let _ = Divider::horizontal().show(ui);
-                        if MenuItem::new(tr("Open Settings…")).shortcut("Ctrl+,").show(ui).ran {
-                            *p_theme.borrow_mut() = Some(MenuAction::OpenSettings);
-                        }
-                    });
-                }),
-            ];
-            with_env(
-                ui,
-                |o| {
-                    o.values.set(CommandHighlight::Hover);
-                },
-                |ui| {
-                    let _ = MenuBar::new("Menu", titles).show(ui);
-                },
-            );
+            if let Some(action) = show_unified_menu_bar(ui, &menus, &palette) {
+                chosen_action = Some(action);
+            }
         },
         |ui, _| {
             if let Some(manager) = &managed_by {
@@ -1882,7 +1755,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
         },
     );
 
-    if let Some(action) = pending.borrow_mut().take() {
+    if let Some(action) = chosen_action {
         app.apply_menu_action(&ctx, action);
     }
     if toggle_mode {
@@ -2069,7 +1942,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                         id_salt: "status_syntax_language",
                         anchor_rect: lang_btn.response.rect,
                         placement: PopupPlacement::Above,
-                        highlight: RowHighlight::Accent,
+                        highlight: RowHighlight::Soft,
                         min_width: 248.0,
                         searchable: true,
                         search_placeholder: tr("Search languages…"),

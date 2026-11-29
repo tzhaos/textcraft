@@ -142,7 +142,7 @@ mod tests {
         let i18n = catalog();
         let zh = i18n.from_code("zh").expect("zh locale");
         assert_eq!(i18n.t(Lang::EN, "&File"), "&File");
-        assert_eq!(i18n.t(zh, "&File"), "文件(&F)");
+        assert_eq!(i18n.t(zh, "&File"), "文件");
         assert_eq!(i18n.t(zh, "Settings"), "设置");
         assert_eq!(i18n.match_tag("zh-CN"), Some(zh));
         assert_eq!(i18n.match_tag("zh-Hans-SG"), Some(zh));
