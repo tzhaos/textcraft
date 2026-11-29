@@ -41,10 +41,12 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **ArtCraft 3-Color Geometric Stationery SVG App Icon** (notebook & pencil, `512x512`, `rx=112`, `#0b0b0c` ink + `#efe9dc` paper + `#0E8A8A` TextCraft teal) + pure-Rust Windows `.ico` resource embedding (`xtask icon` + `apps/textcraft/build.rs`)
 - [x] **Windows Explorer Context Menu (`以 TextCraft 编辑`) & HKCU Open-With Integration**: zero-admin user-scope (`HKCU`) `SystemFileAssociations` registration scoped strictly to 43 common text/note/log/config/code formats, manageable 1-click from Settings (`Ctrl+,`), Command Palette, or `textcraft-cli register-shell` / `unregister-shell` (no background tray residency by design)
 
-## P2 (v0.6) — Pragmatic Format Helpers (Non-IDE)
-- [ ] `.log` severity highlighting (`ERROR` / `WARN` / `INFO` / timestamps)
-- [ ] Built-in JSON pretty-print / minify & basic column/tab alignment tools
-- [ ] Column/block selection (`Alt+Shift+Drag`), macro recording/playback, and WebAssembly build (`apps/textcraft-web`)
+## P2 (v0.6) — Pragmatic Format Helpers & Power Editing (Complete, Desktop)
+- [x] `.log` severity highlighting (`ERROR` / `FATAL` / `WARN` / `INFO` / `DEBUG`, timestamps, structured `key=value`, IPv4/metrics, zero-scan Large File support)
+- [x] Built-in JSON pretty-print / minify (with syntax-error caret jump) & CJK-aware delimiter column alignment (`=`, `:`, `,`, `Tab`)
+- [x] Rectangular column/block selection (`Alt+Shift+Drag`, `Alt+Shift+Click`, `Alt+Shift+Arrows`) + multi-cursor block copy/cut/per-cursor paste
+- [x] Relative semantic macro recording & playback (`Ctrl+Shift+R`, `Ctrl+Shift+M`, 5× / play-to-EOF, atomic persistence)
+- [ ] WebAssembly preview build (`apps/textcraft-web`)
 
 ---
 

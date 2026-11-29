@@ -18,6 +18,7 @@ pub mod menu_bar;
 pub mod palette;
 pub mod panels;
 pub mod settings_view;
+pub mod shortcuts;
 pub mod single_instance;
 pub mod split;
 pub mod status_bar;
@@ -76,6 +77,7 @@ use crate::panels::{
     show_goto_line_overlay,
 };
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgba_for_preset};
+use crate::shortcuts::{ShortcutContext, resolve_global_shortcut};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
@@ -926,126 +928,10 @@ impl TextCraftApp {
                 })
                 .collect()
         });
-        for (key, m) in pressed {
-            let cmd = m.command || m.ctrl;
-            let shift = m.shift;
-            let alt = m.alt;
-
-            if key == Key::F1 && !cmd && !alt && !shift {
-                self.command_palette.open_fresh();
-                continue;
-            }
-            if key == Key::F7 {
-                if let Some(session) = self.diff_session.as_mut() {
-                    session.jump_hunk(!shift);
-                }
-                continue;
-            }
-            if key == Key::Escape && !cmd && !alt && !shift && !self.find_replace.open && !self.goto_line.open && self.diff_session.is_some() {
-                self.diff_session = None;
-                self.status_note = String::from("Closed diff viewer");
-                continue;
-            }
-            if key == Key::F6 {
-                self.focus_next_pane(!shift);
-                continue;
-            }
-            if key == Key::F2 {
-                if cmd {
-                    let line = self.active_caret_line();
-                    self.run_command(Command::ToggleBookmark { line });
-                } else {
-                    self.run_command(Command::JumpBookmark { forward: !shift });
-                }
-                continue;
-            }
-            if alt && cmd {
-                match key {
-                    Key::ArrowUp => self.run_command(Command::AddCursorVertical { up: true }),
-                    Key::ArrowDown => self.run_command(Command::AddCursorVertical { up: false }),
-                    _ => {}
-                }
-                continue;
-            }
-            if alt && !cmd && !shift {
-                match key {
-                    Key::ArrowUp => self.run_command(Command::MoveLines { up: true }),
-                    Key::ArrowDown => self.run_command(Command::MoveLines { up: false }),
-                    Key::J => self.run_command(Command::SelectNextOccurrence),
-                    Key::Z => {
-                        self.editor_config.word_wrap = !self.editor_config.word_wrap;
-                        self.settings_dirty = true;
-                        self.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", self.editor_config.word_wrap));
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            if !cmd {
-                continue;
-            }
-            match key {
-                Key::Comma => {
-                    self.diff_session = None;
-                    self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
-                }
-                Key::P if shift => self.command_palette.open_fresh(),
-                Key::R if shift => self.toggle_macro_recording(),
-                Key::M if shift => self.play_macro(1),
-                Key::N => self.run_command(Command::NewTab),
-                Key::O => self.spawn_open_dialog(ctx),
-                Key::S if shift => self.spawn_save_as_dialog(ctx),
-                Key::S => {
-                    if self.engine.active_document().is_some_and(|d| d.path.is_some()) {
-                        self.run_command(Command::Save { path_override: None });
-                    } else {
-                        self.spawn_save_as_dialog(ctx);
-                    }
-                }
-                Key::W => {
-                    if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
-                        let _ = self.split.close_tab_in_pane(self.split.active_pane(), SETTINGS_DOC_ID);
-                    } else if let Some(idx) = self.engine.active_index() {
-                        self.run_command(Command::CloseTab { index: idx });
-                    }
-                }
-                Key::D => self.run_command(Command::DuplicateLines),
-                Key::K if shift => self.run_command(Command::DeleteLines),
-                Key::L if shift => self.run_command(Command::SelectAllOccurrences),
-                Key::Slash => self.run_command(Command::ToggleLineComment),
-                Key::U => self.run_command(Command::TransformCase { uppercase: shift }),
-                Key::OpenBracket if shift => {
-                    let line = self.active_caret_line();
-                    self.run_command(Command::ToggleFold { line });
-                }
-                Key::F if shift => self.find_in_files.open = true,
-                Key::F => {
-                    self.open_find_with_selection(false);
-                }
-                Key::H => {
-                    self.open_find_with_selection(true);
-                }
-                Key::G => {
-                    self.goto_line.open = true;
-                    self.goto_line.focus_input = true;
-                }
-                Key::Backslash => {
-                    let dir = if shift { SplitDirection::Down } else { SplitDirection::Right };
-                    self.split_pane_in_direction(self.split.active_pane(), dir);
-                }
-                Key::Plus | Key::Equals => {
-                    self.editor_config.font_size = (self.editor_config.font_size + 1.0).min(32.0);
-                    self.settings_dirty = true;
-                }
-                Key::Minus => {
-                    self.editor_config.font_size = (self.editor_config.font_size - 1.0).max(9.0);
-                    self.settings_dirty = true;
-                }
-                Key::Num0 => {
-                    self.editor_config.font_size = 14.0;
-                    self.settings_dirty = true;
-                }
-                _ => {}
+        for (key, modifiers) in pressed {
+            let sctx = ShortcutContext { find_open: self.find_replace.open, goto_open: self.goto_line.open, diff_open: self.diff_session.is_some() };
+            if let Some(action) = resolve_global_shortcut(key, modifiers, sctx) {
+                self.apply_menu_action(ctx, action);
             }
         }
     }
@@ -1092,7 +978,9 @@ impl TextCraftApp {
                 self.diagnostics.record(LogCategory::UiAction, "settings.open", "tab");
             }
             MenuAction::CloseActiveTab => {
-                if let Some(idx) = self.engine.active_index() {
+                if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
+                    let _ = self.split.close_tab_in_pane(self.split.active_pane(), SETTINGS_DOC_ID);
+                } else if let Some(idx) = self.engine.active_index() {
                     self.run_command(Command::CloseTab { index: idx });
                 }
             }
@@ -1140,6 +1028,7 @@ impl TextCraftApp {
                 self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={}", self.split.sync_scroll));
             }
             MenuAction::FocusNextPane => self.focus_next_pane(true),
+            MenuAction::FocusPrevPane => self.focus_next_pane(false),
             MenuAction::CloseActivePane => self.close_split_pane(self.split.active_pane()),
             MenuAction::ResetSinglePane => {
                 if let Some(active_id) = self.engine.active_document().map(|d| d.id) {

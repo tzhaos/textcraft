@@ -79,6 +79,8 @@ pub enum MenuAction {
     ToggleSyncScroll,
     /// Cycle focus to the next split pane (`F6`).
     FocusNextPane,
+    /// Cycle focus to the previous split pane (`Shift+F6`).
+    FocusPrevPane,
     /// Close the currently focused split pane.
     CloseActivePane,
     /// Collapse all split panes back into a single pane.
