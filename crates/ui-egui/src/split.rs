@@ -1011,10 +1011,8 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
     }
 
     // Searchable Open Tabs quick switcher (`▾`) anchored cleanly at the right edge of the tab bar.
-    if show_switcher {
-        if let Some(picked_doc) = render_open_tabs_switcher(ui, tab_bar_rect, pane_id, &entries, active_doc, palette) {
-            pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: picked_doc });
-        }
+    if show_switcher && let Some(picked_doc) = render_open_tabs_switcher(ui, tab_bar_rect, pane_id, &entries, active_doc, palette) {
+        pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: picked_doc });
     }
 
     if new_tab_clicked {
