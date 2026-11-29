@@ -1530,7 +1530,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             let other_tabs_snap = other_tabs.clone();
 
             let titles = vec![
-                MenuTitle::new("&File", move |ui| {
+                MenuTitle::new("  &File  ", move |ui| {
                     with_accent_menu_items(ui, |ui| {
                         if MenuItem::new("&New Tab").shortcut("Ctrl+N").show(ui).ran {
                             *p_file.borrow_mut() = Some(MenuAction::Command(Command::NewTab));
@@ -1571,7 +1571,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                         }
                     });
                 }),
-                MenuTitle::new("&Edit", move |ui| {
+                MenuTitle::new("  &Edit  ", move |ui| {
                     with_accent_menu_items(ui, |ui| {
                         if MenuItem::new("&Undo").shortcut("Ctrl+Z").show(ui).ran {
                             *p_edit.borrow_mut() = Some(MenuAction::Command(Command::Undo));
@@ -1639,7 +1639,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                         }
                     });
                 }),
-                MenuTitle::new("&Search", move |ui| {
+                MenuTitle::new("  &Search  ", move |ui| {
                     with_accent_menu_items(ui, |ui| {
                         if MenuItem::new("&Find…").shortcut("Ctrl+F").show(ui).ran {
                             *p_search.borrow_mut() = Some(MenuAction::OpenFind { replace: false });
@@ -1669,7 +1669,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                         }
                     });
                 }),
-                MenuTitle::new("&View", move |ui| {
+                MenuTitle::new("  &View  ", move |ui| {
                     with_accent_menu_items(ui, |ui| {
                         if MenuItem::new("Command &Palette…").shortcut("Ctrl+Shift+P").show(ui).ran {
                             *p_view.borrow_mut() = Some(MenuAction::OpenCommandPalette);
@@ -1765,7 +1765,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                         }
                     });
                 }),
-                MenuTitle::new("&Theme", move |ui| {
+                MenuTitle::new("  &Theme  ", move |ui| {
                     with_accent_menu_items(ui, |ui| {
                         let _ = MenuItem::heading("Appearance (Synced with Craft Suite)").show(ui);
                         for (label, mode) in [("System", ModeChoice::System), ("Light", ModeChoice::Light), ("Dark", ModeChoice::Dark)] {

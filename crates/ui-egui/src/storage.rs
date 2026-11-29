@@ -159,25 +159,27 @@ pub fn record_recent_file(recent: &mut Vec<PathBuf>, path: PathBuf) {
 
 const TEXTCRAFT_SIZES_JSON: &[u8] = br#"{
     "all": {
-        "radius.button": 5.0,
-        "radius.control": 5.0,
-        "radius.pill": 5.0,
-        "radius.surface": 6.0,
+        "radius.button": 8.0,
+        "radius.control": 8.0,
+        "radius.pill": 7.0,
+        "radius.surface": 10.0,
         "size.bar.status": 30.0,
-        "space.pad.chip": 2.0,
+        "size.button": 26.0,
+        "space.pad.chip": 3.0,
+        "space.pad.control": 10.0,
         "space.gap.section": 12.0
     }
 }"#;
 
-/// TextCraft size overrides: unified 5px rounded-rectangle geometry across buttons, chips, and controls,
-/// plus a roomier 30px status bar so rounded-rectangle hover chips have clean top/bottom breathing room.
+/// TextCraft size overrides: generous 8px rounded-rectangle geometry and horizontal breathing room
+/// across buttons, dropdowns, chips, and controls, plus a roomy 30px status bar.
 #[must_use]
 pub fn textcraft_app_sizes() -> Arc<AppSizes> {
     Arc::new(AppSizes::parse_or_default(TEXTCRAFT_SIZES_JSON))
 }
 
 /// Applies `theme_id` (or `theme_def`) onto `env` while normalizing button corners to TextCraft's
-/// uniform 5px rounded-rectangle shape so every button, menu title, and status chip shares one geometry.
+/// uniform 8px rounded-rectangle shape so every button, menu title, and control shares one geometry.
 fn apply_rounded_theme(env: &mut RootEnv, theme_id: &ThemeId) {
     let all = builtins();
     let base = all.iter().find(|t| t.id == *theme_id).or_else(|| all.iter().find(|t| t.id.as_str() == "craft.pro")).unwrap_or(&all[0]);
@@ -192,7 +194,7 @@ fn apply_rounded_theme(env: &mut RootEnv, theme_id: &ThemeId) {
         grip: None,
         locator: None,
     });
-    shape.button_radius = Some(5.0);
+    shape.button_radius = Some(8.0);
     customized.shape = Some(shape);
     *env = env.clone().library_theme(Arc::new(customized));
 }
