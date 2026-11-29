@@ -19,6 +19,7 @@ use textcraft_search::MatchSpan;
 
 use crate::context_menus::{TabBarContextAction, TabContextAction, TabContextInfo, show_tab_bar_context_menu, show_tab_context_menu};
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
+use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 
@@ -663,8 +664,8 @@ fn compute_drop_zone(pointer: Pos2, source_pane: PaneId, geometries: &[LeafGeome
 
 fn paint_drop_zone_preview(ctx: &egui::Context, zone: DropZone, palette: &EditorPalette) {
     let (rect, label) = match zone {
-        DropZone::Split { dir, preview, .. } => (preview, dir.label()),
-        DropZone::Merge { preview, .. } => (preview, "Move Tab Here"),
+        DropZone::Split { dir, preview, .. } => (preview, tr(dir.label())),
+        DropZone::Merge { preview, .. } => (preview, tr("Move Tab Here")),
         DropZone::Cancel => return,
     };
     let fill = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 44);
@@ -864,9 +865,9 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
             if id == SETTINGS_DOC_ID {
                 return Some(GroupTabEntry {
                     id: SETTINGS_DOC_ID,
-                    title: String::from("Settings"),
+                    title: tr("Settings").to_owned(),
                     modified: false,
-                    tooltip: Some(String::from("TextCraft Settings (Ctrl+,)")),
+                    tooltip: Some(tr("TextCraft Settings (Ctrl+,)").to_owned()),
                 });
             }
             pass.doc_index.get(&id).and_then(|&idx| pass.ctx.documents.get(idx)).map(|doc| GroupTabEntry {
@@ -911,7 +912,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
                 ui.painter().rect_filled(bar, 0.0, accent);
             }
 
-            if IconButton::new(IconId::new("plus")).label("New Tab").tooltip("New Tab (Ctrl+N)").show(ui).clicked() {
+            if IconButton::new(IconId::new("plus")).label(tr("New Tab")).tooltip(tr("New Tab (Ctrl+N)")).show(ui).clicked() {
                 new_tab_clicked = true;
             }
             strip_out = Some(out);

@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeId};
 use textcraft_engine::Command;
 use textcraft_ui_egui::automation::UiDriver;
+use textcraft_ui_egui::i18n::{LanguagePref, set_language_pref};
 use textcraft_ui_egui::split::SplitDirection;
 
 fn main() -> ExitCode {
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
     }
 
     let mut driver = UiDriver::new(initial, 1280.0, 800.0);
+    set_language_pref(LanguagePref::En);
 
     // 1. Dark theme (ArtCraft Pro default) with Rust code open + multi-tab.
     driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
@@ -166,6 +168,18 @@ fn main() -> ExitCode {
         }
     };
     let _ = settings_editor_report;
+
+    // 10. Simplified Chinese (`zh`) i18n verification: Appearance settings + Chinese MenuBar & Status Bar.
+    set_language_pref(LanguagePref::Zh);
+    driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Appearance);
+    let settings_zh_report = match driver.capture_png(&out_dir.join("10_settings_zh_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture settings zh light failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let _ = settings_zh_report;
 
     println!(
         "Captured 8 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, tree_palette={}, settings={}",

@@ -99,7 +99,7 @@ pub fn tr(source: &'static str) -> &'static str {
 
 /// Translates a borrowed English UI string into the active language.
 #[must_use]
-pub fn tr_str<'a>(source: &'a str) -> &'a str {
+pub fn tr_str(source: &str) -> &str {
     catalog().t(active_lang(), source)
 }
 

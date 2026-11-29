@@ -13,6 +13,8 @@ use craft_ui::primitives::HAlign;
 use craft_ui::text::TextField;
 use egui::{ScrollArea, Ui};
 
+use crate::i18n::tr;
+
 const DEFAULT_IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules", ".idea", ".vscode", "dist", "build"];
 const MAX_ENTRIES_PER_DIR: usize = 300;
 
@@ -133,19 +135,19 @@ pub fn show_file_tree_sidebar(ui: &mut Ui, state: &mut FileTreeState, active_pat
     ui.vertical(|ui| {
         ui.add_space(4.0);
         let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            let _ = Text::new("Explorer").show(ui);
-            if Button::new("Folder…").variant(Variant::GHOST).tooltip("Open Workspace Folder").show(ui).clicked() {
+            let _ = Text::new(tr("Explorer")).show(ui);
+            if Button::new(tr("Folder…")).variant(Variant::GHOST).tooltip(tr("Open Workspace Folder")).show(ui).clicked() {
                 event = Some(FileTreeEvent::BrowseRoot);
             }
-            if Button::new("Reload").variant(Variant::GHOST).tooltip("Refresh Workspace Tree").show(ui).clicked() {
+            if Button::new(tr("Reload")).variant(Variant::GHOST).tooltip(tr("Refresh Workspace Tree")).show(ui).clicked() {
                 state.refresh();
             }
-            if IconButton::new(IconId::new("close")).label("Close Explorer").tooltip("Hide Sidebar (Ctrl+B)").show(ui).clicked() {
+            if IconButton::new(IconId::new("close")).label(tr("Close")).tooltip(tr("Hide Sidebar (Ctrl+B)")).show(ui).clicked() {
                 event = Some(FileTreeEvent::Close);
             }
         });
         let _ = Text::new(root_name).shade(Shade::Muted).elide(Elide::Middle).show(ui);
-        let _ = TextField::search("Filter files", Bind::bound(&mut state.filter)).placeholder("Filter files…").width_chars(24).show(ui);
+        let _ = TextField::search("Filter files", Bind::bound(&mut state.filter)).placeholder(tr("Filter files…")).width_chars(24).show(ui);
         let _ = Divider::horizontal().show(ui);
 
         let filter_lower = state.filter.trim().to_lowercase();

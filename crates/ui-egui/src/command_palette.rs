@@ -5,6 +5,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::text::TextField;
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Key, Margin, Order, Pos2, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
 
+use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
 
@@ -194,15 +195,24 @@ pub fn fuzzy_score(query: &str, haystack: &str) -> Option<i32> {
     if qi == q_chars.len() { Some(score - (h_chars.len() as i32 / 8)) } else { None }
 }
 
-/// Returns catalog entries matching `query`, sorted by descending fuzzy match score.
+/// Returns catalog entries matching `query` (matching both English and active translated labels),
+/// sorted by descending fuzzy match score.
 #[must_use]
 pub fn filter_catalog(query: &str) -> Vec<&'static PaletteEntry> {
     let mut scored: Vec<(i32, usize, &'static PaletteEntry)> = CATALOG
         .iter()
         .enumerate()
         .filter_map(|(idx, entry)| {
-            let full = format!("{}: {}", entry.category, entry.title);
-            fuzzy_score(query, &full).map(|s| (s, idx, entry))
+            let en_full = format!("{}: {}", entry.category, entry.title);
+            let loc_full = format!("{}: {}", tr(entry.category), tr(entry.title));
+            let score_en = fuzzy_score(query, &en_full);
+            let score_loc = fuzzy_score(query, &loc_full);
+            let best = match (score_en, score_loc) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            };
+            best.map(|s| (s, idx, entry))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -265,7 +275,7 @@ pub fn show_command_palette(ctx: &egui::Context, state: &mut CommandPaletteState
             frame.show(ui, |ui| {
                 ui.set_width(modal_w - 20.0);
                 let input = TextField::search("Command Palette", Bind::bound(&mut state.query))
-                    .placeholder("Type a command (e.g. split, diff, wrap, tree)…")
+                    .placeholder(tr("Type a command (e.g. split, diff, wrap, tree)…"))
                     .width_chars(56)
                     .keeps_on_escape()
                     .show(ui);
@@ -279,7 +289,7 @@ pub fn show_command_palette(ctx: &egui::Context, state: &mut CommandPaletteState
 
                 ui.add_space(8.0);
                 if matches.is_empty() {
-                    let _ = Text::new("No matching commands").shade(Shade::Muted).show(ui);
+                    let _ = Text::new(tr("No matching commands")).shade(Shade::Muted).show(ui);
                 } else {
                     render_palette_list(ui, &matches, state.selected, palette, &mut executed, &mut close_now);
                 }
@@ -326,13 +336,13 @@ fn render_palette_list(
 
             let mid_y = rect.center().y;
             let cat_color = if is_sel { Color32::from_rgba_unmultiplied(255, 255, 255, 210) } else { palette.text_muted };
-            let cat_text = format!("{}: ", entry.category);
+            let cat_text = format!("{}: ", tr(entry.category));
             let cat_galley = ui.fonts_mut(|f| f.layout_no_wrap(cat_text, row_font.clone(), cat_color));
             let cat_w = cat_galley.size().x;
             painter.galley(Pos2::new(rect.min.x + 12.0, mid_y - cat_galley.size().y * 0.5), cat_galley, cat_color);
 
             let title_color = if is_sel { Color32::WHITE } else { palette.text_normal };
-            let title_galley = ui.fonts_mut(|f| f.layout_no_wrap(entry.title.to_owned(), row_font.clone(), title_color));
+            let title_galley = ui.fonts_mut(|f| f.layout_no_wrap(tr(entry.title).to_owned(), row_font.clone(), title_color));
             painter.galley(Pos2::new(rect.min.x + 12.0 + cat_w, mid_y - title_galley.size().y * 0.5), title_galley, title_color);
 
             if !entry.shortcut.is_empty() {

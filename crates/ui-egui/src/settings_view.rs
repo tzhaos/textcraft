@@ -16,6 +16,7 @@ use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEX
 use crate::dropdown::show_select_dropdown;
 use crate::editor_view::EditorConfig;
 use crate::fonts::available_mono_fonts;
+use crate::i18n::{LanguagePref, tr, tr_fmt};
 use crate::palette::EditorPalette;
 
 /// Reserved virtual [`DocumentId`] representing the built-in Settings tab inside any tab strip.
@@ -66,10 +67,10 @@ pub enum SettingsSection {
 impl SettingsSection {
     fn title(self) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
-            Self::Editor => "Editor",
-            Self::Workspace => "Workspace",
-            Self::Windows => "Windows",
+            Self::Appearance => tr("Appearance"),
+            Self::Editor => tr("Editor"),
+            Self::Workspace => tr("Workspace"),
+            Self::Windows => tr("Windows"),
         }
     }
 }
@@ -79,6 +80,8 @@ impl SettingsSection {
 pub struct SettingsSnapshot {
     /// Currently selected Settings sidebar category.
     pub active_section: SettingsSection,
+    /// Active UI language preference (`System` / `En` / `Zh`).
+    pub language: LanguagePref,
     /// Active ArtCraft suite theme ID.
     pub theme_id: ThemeId,
     /// Active appearance mode (`System` / `Light` / `Dark`).
@@ -107,6 +110,7 @@ pub struct SettingsSnapshot {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsAction {
     SelectSection(SettingsSection),
+    SetLanguage(LanguagePref),
     SetMode(ModeChoice),
     SetHighContrast(bool),
     PickTheme(usize),
@@ -160,7 +164,7 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
         actions.push(SettingsAction::SelectSection(active_section));
     }
 
-    let filter = query.trim().to_ascii_lowercase();
+    let filter = query.trim().to_lowercase();
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
     ScrollArea::vertical().id_salt("textcraft_settings_tab_scroll").auto_shrink([false, false]).show(&mut content_ui, |ui| {
         ui.add_space(28.0);
@@ -171,7 +175,7 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
             ui.add_space(side_pad);
             ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
                 if !filter.is_empty() {
-                    render_page_title(ui, "Search Results", palette);
+                    render_page_title(ui, tr("Search Results"), palette);
                     render_appearance_cards(ui, snap, &filter, palette, &mut actions);
                     render_editor_cards(ui, snap, &filter, palette, &mut actions);
                     render_workspace_cards(ui, snap, &filter, palette, &mut actions);
@@ -206,22 +210,23 @@ fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection,
         ui.painter().text(
             Pos2::new(title_rect.min.x + 6.0, title_rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "Settings",
+            tr("Settings"),
             FontId::proportional(16.0),
             palette.text_normal,
         );
         ui.add_space(10.0);
 
-        let _ = TextField::search("Search settings", Bind::bound(query)).id_salt("settings_search_input").placeholder("Search settings…").show(ui);
+        let _ =
+            TextField::search("Search settings", Bind::bound(query)).id_salt("settings_search_input").placeholder(tr("Search settings…")).show(ui);
         ui.add_space(16.0);
 
-        render_nav_group_label(ui, "General", palette);
+        render_nav_group_label(ui, tr("General"), palette);
         render_nav_item(ui, SettingsSection::Appearance, active, palette);
         render_nav_item(ui, SettingsSection::Editor, active, palette);
         render_nav_item(ui, SettingsSection::Workspace, active, palette);
 
         ui.add_space(14.0);
-        render_nav_group_label(ui, "Integration", palette);
+        render_nav_group_label(ui, tr("Integration"), palette);
         render_nav_item(ui, SettingsSection::Windows, active, palette);
     });
 }
@@ -458,12 +463,13 @@ fn card_dropdown_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, spe
 }
 
 fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    let show_theme_card = matches_filter(filter, &["appearance", "color mode", "dark", "light", "theme", "suite", "accent"]);
+    let show_theme_card =
+        matches_filter(filter, &["appearance", "color mode", "dark", "light", "theme", "suite", "accent", "外观", "主题", "颜色", "强调色"]);
     if show_theme_card {
-        grouped_card(ui, "Theme & Colors", palette, |ui| {
+        grouped_card(ui, tr("Theme & Colors"), palette, |ui| {
             let mut first = true;
-            if matches_filter(filter, &["color mode", "dark", "light", "system", "appearance"]) {
-                let mode_labels = vec![String::from("System"), String::from("Light"), String::from("Dark")];
+            if matches_filter(filter, &["color mode", "dark", "light", "system", "appearance", "颜色", "深色", "浅色"]) {
+                let mode_labels = vec![tr("System").to_owned(), tr("Light").to_owned(), tr("Dark").to_owned()];
                 let current_mode: usize = match snap.mode {
                     ModeChoice::System => 0,
                     ModeChoice::Light => 1,
@@ -475,8 +481,8 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                     palette,
                     &DropdownSpec {
                         menu_title: "Color Mode",
-                        title: "Color Mode",
-                        description: "Choose Light, Dark, or follow the operating system.",
+                        title: tr("Color Mode"),
+                        description: tr("Choose Light, Dark, or follow the operating system."),
                         options: &mode_labels,
                         current_idx: current_mode,
                     },
@@ -490,7 +496,7 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                 }
             }
 
-            if matches_filter(filter, &["suite theme", "artcraft", "pro", "graphite", "solarized", "appearance"]) {
+            if matches_filter(filter, &["suite theme", "artcraft", "pro", "graphite", "solarized", "appearance", "主题", "套件"]) {
                 let all_themes = builtins();
                 let theme_labels: Vec<String> = all_themes.iter().map(|t| t.name.clone()).collect();
                 let current_theme = all_themes.iter().position(|t| t.id == snap.theme_id).unwrap_or(0);
@@ -500,8 +506,8 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                     palette,
                     &DropdownSpec {
                         menu_title: "Suite Theme",
-                        title: "ArtCraft Suite Theme",
-                        description: "Shared color palette synchronized across all ArtCraft apps.",
+                        title: tr("ArtCraft Suite Theme"),
+                        description: tr("Shared color palette synchronized across all ArtCraft apps."),
                         options: &theme_labels,
                         current_idx: current_theme,
                     },
@@ -510,8 +516,8 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                 }
             }
 
-            if matches_filter(filter, &["accent", "color", "teal", "blue", "emerald", "appearance"]) {
-                let accent_labels: Vec<String> = ACCENT_PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect();
+            if matches_filter(filter, &["accent", "color", "teal", "blue", "emerald", "appearance", "强调色", "配色"]) {
+                let accent_labels: Vec<String> = ACCENT_PRESETS.iter().map(|(name, _)| tr(name).to_owned()).collect();
                 let current_accent = ACCENT_PRESETS.iter().position(|(name, _)| *name == snap.accent_preset).unwrap_or(0);
                 if let Some(picked) = card_dropdown_row(
                     ui,
@@ -519,8 +525,8 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                     palette,
                     &DropdownSpec {
                         menu_title: "Accent Color",
-                        title: "Accent Color",
-                        description: "Override the theme accent ramp with automatic WCAG contrast checks.",
+                        title: tr("Accent Color"),
+                        description: tr("Override the theme accent ramp with automatic WCAG contrast checks."),
                         options: &accent_labels,
                         current_idx: current_accent,
                     },
@@ -531,12 +537,58 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
         });
     }
 
-    let show_interface_card = matches_filter(filter, &["density", "compact", "comfortable", "high contrast", "accessibility", "interface"]);
+    let show_interface_card = matches_filter(
+        filter,
+        &[
+            "language",
+            "i18n",
+            "english",
+            "chinese",
+            "中文",
+            "语言",
+            "density",
+            "compact",
+            "comfortable",
+            "high contrast",
+            "accessibility",
+            "interface",
+            "密度",
+            "对比度",
+        ],
+    );
     if show_interface_card {
-        grouped_card(ui, "Interface & Accessibility", palette, |ui| {
+        grouped_card(ui, tr("Interface & Accessibility"), palette, |ui| {
             let mut first = true;
-            if matches_filter(filter, &["density", "compact", "comfortable", "interface"]) {
-                let density_labels = vec![String::from("Compact"), String::from("Comfortable")];
+            if matches_filter(filter, &["language", "i18n", "english", "chinese", "中文", "语言", "interface"]) {
+                let lang_labels = vec![tr("System (Auto)").to_owned(), String::from("English"), String::from("简体中文")];
+                let current_lang = match snap.language {
+                    LanguagePref::System => 0,
+                    LanguagePref::En => 1,
+                    LanguagePref::Zh => 2,
+                };
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Language",
+                        title: tr("Language"),
+                        description: tr("Choose the display language for menus, settings, and dialogs."),
+                        options: &lang_labels,
+                        current_idx: current_lang,
+                    },
+                ) {
+                    let pref = match picked {
+                        1 => LanguagePref::En,
+                        2 => LanguagePref::Zh,
+                        _ => LanguagePref::System,
+                    };
+                    actions.push(SettingsAction::SetLanguage(pref));
+                }
+            }
+
+            if matches_filter(filter, &["density", "compact", "comfortable", "interface", "密度", "紧凑", "舒适"]) {
+                let density_labels = vec![tr("Compact").to_owned(), tr("Comfortable").to_owned()];
                 let current_density = usize::from(snap.density == Size::Comfortable);
                 if let Some(picked) = card_dropdown_row(
                     ui,
@@ -544,8 +596,8 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                     palette,
                     &DropdownSpec {
                         menu_title: "Interface Density",
-                        title: "Interface Density",
-                        description: "Adjust spacing and control heights across menus, bars, and panels.",
+                        title: tr("Interface Density"),
+                        description: tr("Adjust spacing and control heights across menus, bars, and panels."),
                         options: &density_labels,
                         current_idx: current_density,
                     },
@@ -554,14 +606,14 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
                 }
             }
 
-            if matches_filter(filter, &["high contrast", "accessibility", "contrast"])
+            if matches_filter(filter, &["high contrast", "accessibility", "contrast", "对比度"])
                 && let Some(high) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_high_contrast",
-                    "High Contrast",
-                    "Boost text and border contrast for improved legibility.",
+                    tr("High Contrast"),
+                    tr("Boost text and border contrast for improved legibility."),
                     snap.contrast == ContrastChoice::High,
                 )
             {
@@ -572,51 +624,53 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
 }
 
 fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    let show_typo = matches_filter(filter, &["font", "size", "line height", "typography", "editor"]);
+    let show_typo = matches_filter(filter, &["font", "size", "line height", "typography", "editor", "字体", "字号", "行高", "排版"]);
     if show_typo {
-        grouped_card(ui, "Typography", palette, |ui| {
+        grouped_card(ui, tr("Typography"), palette, |ui| {
             let mut first = true;
-            if matches_filter(filter, &["font family", "monospace", "cascadia", "consolas", "jetbrains", "typography", "editor"]) {
-                let mut font_labels = vec![String::from("System Default")];
+            if matches_filter(filter, &["font family", "monospace", "cascadia", "consolas", "jetbrains", "typography", "editor", "字体"]) {
+                let mut font_keys = vec![String::from("System Default")];
+                let mut font_labels = vec![tr("System Default").to_owned()];
                 for font in available_mono_fonts() {
+                    font_keys.push(font.label.clone());
                     font_labels.push(font.label.clone());
                 }
-                let current_font_idx = font_labels.iter().position(|l| l == &snap.font_family).unwrap_or(0);
+                let current_font_idx = font_keys.iter().position(|l| l == &snap.font_family).unwrap_or(0);
                 if let Some(picked) = card_dropdown_row(
                     ui,
                     &mut first,
                     palette,
                     &DropdownSpec {
                         menu_title: "Font Family",
-                        title: "Editor Font Family",
-                        description: "Choose an OS-installed monospace font for the editor canvas.",
+                        title: tr("Editor Font Family"),
+                        description: tr("Choose an OS-installed monospace font for the editor canvas."),
                         options: &font_labels,
                         current_idx: current_font_idx,
                     },
                 ) {
-                    actions.push(SettingsAction::SetFontFamily(font_labels[picked].clone()));
+                    actions.push(SettingsAction::SetFontFamily(font_keys[picked].clone()));
                 }
             }
 
-            if matches_filter(filter, &["font size", "zoom", "typography", "editor"]) {
-                card_setting_row(ui, &mut first, palette, "Font Size", "Editor monospace typography size (9–32 pt).", |ui| {
+            if matches_filter(filter, &["font size", "zoom", "typography", "editor", "字号", "缩放"]) {
+                card_setting_row(ui, &mut first, palette, tr("Font Size"), tr("Editor monospace typography size (9–32 pt)."), |ui| {
                     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                        if Button::new("-").variant(FILLED).tooltip("Decrease Font Size").show(ui).clicked() {
+                        if Button::new("-").variant(FILLED).tooltip(tr("Decrease Font Size")).show(ui).clicked() {
                             actions.push(SettingsAction::SetFontSize((snap.editor.font_size - 1.0).max(9.0)));
                         }
                         let _ = Text::new(format!("{:.0} pt", snap.editor.font_size)).sample("14 pt").show(ui);
-                        if Button::new("+").variant(FILLED).tooltip("Increase Font Size").show(ui).clicked() {
+                        if Button::new("+").variant(FILLED).tooltip(tr("Increase Font Size")).show(ui).clicked() {
                             actions.push(SettingsAction::SetFontSize((snap.editor.font_size + 1.0).min(32.0)));
                         }
-                        if Button::new("Reset").variant(Variant::GHOST).tooltip("Reset to 14 pt").show(ui).clicked() {
+                        if Button::new(tr("Reset")).variant(Variant::GHOST).tooltip(tr("Reset to 14 pt")).show(ui).clicked() {
                             actions.push(SettingsAction::SetFontSize(14.0));
                         }
                     });
                 });
             }
 
-            if matches_filter(filter, &["line height", "spacing", "typography", "editor"]) {
-                let lh_labels: Vec<String> = LINE_HEIGHT_PRESETS.iter().map(|(label, _)| (*label).to_owned()).collect();
+            if matches_filter(filter, &["line height", "spacing", "typography", "editor", "行高", "行距"]) {
+                let lh_labels: Vec<String> = LINE_HEIGHT_PRESETS.iter().map(|(label, _)| tr(label).to_owned()).collect();
                 let current_lh = LINE_HEIGHT_PRESETS
                     .iter()
                     .enumerate()
@@ -630,8 +684,8 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                     palette,
                     &DropdownSpec {
                         menu_title: "Line Height",
-                        title: "Line Height",
-                        description: "Vertical spacing multiplier between editor lines.",
+                        title: tr("Line Height"),
+                        description: tr("Vertical spacing multiplier between editor lines."),
                         options: &lh_labels,
                         current_idx: current_lh,
                     },
@@ -642,13 +696,14 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
         });
     }
 
-    let show_editing = matches_filter(filter, &["tab", "wrap", "line numbers", "gutter", "whitespace", "spaces", "editor"]);
+    let show_editing =
+        matches_filter(filter, &["tab", "wrap", "line numbers", "gutter", "whitespace", "spaces", "editor", "制表符", "换行", "行号", "空白"]);
     if show_editing {
-        grouped_card(ui, "Formatting & Guides", palette, |ui| {
+        grouped_card(ui, tr("Formatting & Guides"), palette, |ui| {
             let mut first = true;
-            if matches_filter(filter, &["tab width", "indent", "spaces", "editor"]) {
+            if matches_filter(filter, &["tab width", "indent", "spaces", "editor", "制表符", "缩进"]) {
                 let tab_values = [2usize, 4, 8];
-                let tab_labels = vec![String::from("2 spaces"), String::from("4 spaces"), String::from("8 spaces")];
+                let tab_labels = vec![tr("2 spaces").to_owned(), tr("4 spaces").to_owned(), tr("8 spaces").to_owned()];
                 let current_tab_idx = tab_values.iter().position(|&w| w == snap.editor.tab_width).unwrap_or(1);
                 if let Some(picked) = card_dropdown_row(
                     ui,
@@ -656,8 +711,8 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                     palette,
                     &DropdownSpec {
                         menu_title: "Tab Width",
-                        title: "Tab Width",
-                        description: "Number of spaces displayed per indentation stop.",
+                        title: tr("Tab Width"),
+                        description: tr("Number of spaces displayed per indentation stop."),
                         options: &tab_labels,
                         current_idx: current_tab_idx,
                     },
@@ -666,56 +721,56 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                 }
             }
 
-            if matches_filter(filter, &["word wrap", "wrap", "editor"])
+            if matches_filter(filter, &["word wrap", "wrap", "editor", "换行"])
                 && let Some(wrap) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_word_wrap",
-                    "Word Wrap",
-                    "Wrap long lines within the editor viewport width.",
+                    tr("Word Wrap"),
+                    tr("Wrap long lines within the editor viewport width."),
                     snap.editor.word_wrap,
                 )
             {
                 actions.push(SettingsAction::SetWordWrap(wrap));
             }
 
-            if matches_filter(filter, &["line numbers", "gutter", "fold", "editor"])
+            if matches_filter(filter, &["line numbers", "gutter", "fold", "editor", "行号", "折叠"])
                 && let Some(gutter) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_line_numbers",
-                    "Line Numbers",
-                    "Show the line-number and code-folding gutter.",
+                    tr("Line Numbers"),
+                    tr("Show the line-number and code-folding gutter."),
                     snap.editor.show_gutter,
                 )
             {
                 actions.push(SettingsAction::SetShowGutter(gutter));
             }
 
-            if matches_filter(filter, &["whitespace", "spaces", "tabs", "editor"])
+            if matches_filter(filter, &["whitespace", "spaces", "tabs", "editor", "空白"])
                 && let Some(ws) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_whitespace",
-                    "Show Whitespace",
-                    "Render subtle dots and arrows for spaces and tab characters.",
+                    tr("Show Whitespace"),
+                    tr("Render subtle dots and arrows for spaces and tab characters."),
                     snap.editor.show_whitespace,
                 )
             {
                 actions.push(SettingsAction::SetShowWhitespace(ws));
             }
 
-            if matches_filter(filter, &["insert spaces", "expand tabs", "tab", "editor"])
+            if matches_filter(filter, &["insert spaces", "expand tabs", "tab", "editor", "空格", "制表符"])
                 && let Some(expand) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_expand_tabs",
-                    "Insert Spaces for Tab",
-                    "Insert soft spaces instead of a literal tab character when pressing Tab.",
+                    tr("Insert Spaces for Tab"),
+                    tr("Insert soft spaces instead of a literal tab character when pressing Tab."),
                     snap.editor.expand_tabs,
                 )
             {
@@ -726,31 +781,31 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
 }
 
 fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    if matches_filter(filter, &["sync scroll", "split", "file tree", "workspace", "sidebar"]) {
-        grouped_card(ui, "Split View & Navigation", palette, |ui| {
+    if matches_filter(filter, &["sync scroll", "split", "file tree", "workspace", "sidebar", "分屏", "同步", "文件树", "工作区"]) {
+        grouped_card(ui, tr("Split View & Navigation"), palette, |ui| {
             let mut first = true;
-            if matches_filter(filter, &["sync scroll", "split", "workspace"])
+            if matches_filter(filter, &["sync scroll", "split", "workspace", "分屏", "同步"])
                 && let Some(sync) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_sync_scroll",
-                    "Sync Scroll Across Split Panes",
-                    "Synchronize vertical scroll offsets across side-by-side panes.",
+                    tr("Sync Scroll Across Split Panes"),
+                    tr("Synchronize vertical scroll offsets across side-by-side panes."),
                     snap.sync_scroll,
                 )
             {
                 actions.push(SettingsAction::SetSyncScroll(sync));
             }
 
-            if matches_filter(filter, &["file tree", "explorer", "sidebar", "workspace"])
+            if matches_filter(filter, &["file tree", "explorer", "sidebar", "workspace", "文件树", "资源管理器"])
                 && let Some(tree) = card_switch_row(
                     ui,
                     &mut first,
                     palette,
                     "settings_file_tree",
-                    "Workspace File Tree",
-                    "Show the collapsible workspace folder explorer sidebar (Ctrl+B).",
+                    tr("Workspace File Tree"),
+                    tr("Show the collapsible workspace folder explorer sidebar (Ctrl+B)."),
                     snap.file_tree_open,
                 )
             {
@@ -759,27 +814,27 @@ fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pa
         });
     }
 
-    if matches_filter(filter, &["large file", "performance", "drag", "split", "workspace"]) {
-        grouped_card(ui, "Performance Safeguards", palette, |ui| {
+    if matches_filter(filter, &["large file", "performance", "drag", "split", "workspace", "大文件", "性能", "拖拽"]) {
+        grouped_card(ui, tr("Performance Safeguards"), palette, |ui| {
             let mut first = true;
             card_setting_row(
                 ui,
                 &mut first,
                 palette,
-                "Large File Protection",
-                "Auto-activates above 16 MiB with zero-copy Rope streaming search and 8,192-char line slicing.",
+                tr("Large File Protection"),
+                tr("Auto-activates above 16 MiB with zero-copy Rope streaming search and 8,192-char line slicing."),
                 |ui| {
-                    let _ = Badge::new("Automatic · 16 MiB").variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
+                    let _ = Badge::new(tr("Automatic · 16 MiB")).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
                 },
             );
             card_setting_row(
                 ui,
                 &mut first,
                 palette,
-                "Drag-to-Split Gestures",
-                "Drag any tab toward a pane edge to split directly from the tab bar; drag back to merge.",
+                tr("Drag-to-Split Gestures"),
+                tr("Drag any tab toward a pane edge to split directly from the tab bar; drag back to merge."),
                 |ui| {
-                    let _ = Badge::new("Enabled").variant(Variant::look(Emphasis::Soft, Tone::Good)).show(ui);
+                    let _ = Badge::new(tr("Enabled")).variant(Variant::look(Emphasis::Soft, Tone::Good)).show(ui);
                 },
             );
         });
@@ -787,64 +842,67 @@ fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pa
 }
 
 fn render_windows_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    if !matches_filter(filter, &["windows", "explorer", "context menu", "hkcu", "register", "textcraft"]) {
+    if !matches_filter(filter, &["windows", "explorer", "context menu", "hkcu", "register", "textcraft", "右键", "资源管理器", "集成"]) {
         return;
     }
 
     let (status_badge, badge_tone) = match &snap.shell_status {
-        ShellIntegrationStatus::Registered { .. } => ("Registered", Tone::Good),
-        ShellIntegrationStatus::NotRegistered => ("Not Registered", Tone::Neutral),
-        ShellIntegrationStatus::UnsupportedPlatform => ("Windows Only", Tone::Neutral),
+        ShellIntegrationStatus::Registered { .. } => (tr("Registered"), Tone::Good),
+        ShellIntegrationStatus::NotRegistered => (tr("Not Registered"), Tone::Neutral),
+        ShellIntegrationStatus::UnsupportedPlatform => (tr("Windows Only"), Tone::Neutral),
     };
 
-    grouped_card(ui, "Windows Explorer Context Menu", palette, |ui| {
+    grouped_card(ui, tr("Windows Explorer Context Menu"), palette, |ui| {
         let mut first = true;
-        card_setting_row(
-            ui,
-            &mut first,
-            palette,
-            "Context Menu Status",
-            &format!("Adds \"{DEFAULT_CONTEXT_MENU_LABEL}\" under HKCU (no admin required) to Windows Explorer."),
-            |ui| {
-                let _ = Badge::new(status_badge).variant(Variant::look(Emphasis::Soft, badge_tone)).show(ui);
-            },
-        );
+        let status_desc = tr_fmt("Adds \"{label}\" under HKCU (no admin required) to Windows Explorer.", &[("label", DEFAULT_CONTEXT_MENU_LABEL)]);
+        card_setting_row(ui, &mut first, palette, tr("Context Menu Status"), &status_desc, |ui| {
+            let _ = Badge::new(status_badge).variant(Variant::look(Emphasis::Soft, badge_tone)).show(ui);
+        });
 
         if !matches!(snap.shell_status, ShellIntegrationStatus::UnsupportedPlatform) {
             let is_registered = snap.shell_status.is_registered();
-            card_setting_row(ui, &mut first, palette, "Registration", "Register or cleanly remove only TextCraft's per-user registry keys.", |ui| {
-                let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    let register_variant = if is_registered { FILLED } else { Variant::PRIMARY };
-                    let register_label = if is_registered {
-                        format!("Re-register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
-                    } else {
-                        format!("Register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
-                    };
-                    if Button::new(register_label).variant(register_variant).show(ui).clicked() {
-                        actions.push(SettingsAction::RegisterShellContextMenu);
-                    }
-                    if Button::new("Unregister").variant(Variant::GHOST).enabled(is_registered).show(ui).clicked() {
-                        actions.push(SettingsAction::UnregisterShellContextMenu);
-                    }
-                });
-            });
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Registration"),
+                tr("Register or cleanly remove only TextCraft's per-user registry keys."),
+                |ui| {
+                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        let register_variant = if is_registered { FILLED } else { Variant::PRIMARY };
+                        let register_label = if is_registered {
+                            tr_fmt("Re-register \"{label}\"", &[("label", DEFAULT_CONTEXT_MENU_LABEL)])
+                        } else {
+                            tr_fmt("Register \"{label}\"", &[("label", DEFAULT_CONTEXT_MENU_LABEL)])
+                        };
+                        if Button::new(register_label).variant(register_variant).show(ui).clicked() {
+                            actions.push(SettingsAction::RegisterShellContextMenu);
+                        }
+                        if Button::new(tr("Unregister")).variant(Variant::GHOST).enabled(is_registered).show(ui).clicked() {
+                            actions.push(SettingsAction::UnregisterShellContextMenu);
+                        }
+                    });
+                },
+            );
         }
 
+        let formats_count = COMMON_TEXT_EXTENSIONS.len().to_string();
         card_setting_row(
             ui,
             &mut first,
             palette,
-            "Scoped Text Formats",
-            "Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched).",
+            tr("Scoped Text Formats"),
+            tr("Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched)."),
             |ui| {
-                let _ =
-                    Badge::new(format!("{} formats", COMMON_TEXT_EXTENSIONS.len())).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
+                let _ = Badge::new(tr_fmt("{count} formats", &[("count", &formats_count)]))
+                    .variant(Variant::look(Emphasis::Soft, Tone::Neutral))
+                    .show(ui);
             },
         );
     });
 
     if let ShellIntegrationStatus::Registered { command } = &snap.shell_status {
-        let _ = Text::new(format!("Active command: {command}")).shade(Shade::Muted).show(ui);
+        let _ = Text::new(tr_fmt("Active command: {cmd}", &[("cmd", command)])).shade(Shade::Muted).show(ui);
     }
     if let Some(feedback) = &snap.shell_feedback {
         ui.add_space(4.0);

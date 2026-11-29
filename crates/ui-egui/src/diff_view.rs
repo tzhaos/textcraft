@@ -11,6 +11,7 @@ use egui::text::LayoutJob;
 use egui::{Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
 use textcraft_search::{DiffLine, DiffTag, InlineSegment, SideBySideDiff, diff_texts, side_by_side_diff};
 
+use crate::i18n::{tr, tr_fmt};
 use crate::palette::EditorPalette;
 
 /// Presentation mode of the built-in diff viewer.
@@ -139,15 +140,19 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
 
     let hunk_total = session.hunk_count();
     let hunk_label = match session.current_hunk {
-        Some(idx) if hunk_total > 0 => format!("Hunk {} / {hunk_total}", idx + 1),
-        _ => String::from("Identical"),
+        Some(idx) if hunk_total > 0 => {
+            let cur = (idx + 1).to_string();
+            let total = hunk_total.to_string();
+            tr_fmt("Hunk {cur} / {total}", &[("cur", &cur), ("total", &total)])
+        }
+        _ => tr("Identical").to_owned(),
     };
     let ins_label = format!("+{}", session.side_by_side.insertions);
     let del_label = format!("-{}", session.side_by_side.deletions);
     let title_label = format!("{}  vs  {}", session.left_title, session.right_title);
 
     let _ = Bar::new("Diff Toolbar", BarKind::Options).show(ui, |ui, _| {
-        let _ = Badge::new("Diff").show(ui);
+        let _ = Badge::new(tr("Diff")).show(ui);
         let _ = Text::new(title_label.clone()).elide(Elide::Middle).show(ui);
         let _ = Divider::vertical().show(ui);
         let _ = Text::new(ins_label.clone()).show(ui);
@@ -155,30 +160,30 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
         let _ = Divider::vertical().show(ui);
 
         let sbs_variant = if session.mode == DiffViewMode::SideBySide { Variant::PRIMARY } else { Variant::GHOST };
-        if Button::new("Side-by-Side").variant(sbs_variant).show(ui).clicked() {
+        if Button::new(tr("Side-by-Side")).variant(sbs_variant).show(ui).clicked() {
             next_mode = Some(DiffViewMode::SideBySide);
         }
         let uni_variant = if session.mode == DiffViewMode::Unified { Variant::PRIMARY } else { Variant::GHOST };
-        if Button::new("Unified").variant(uni_variant).show(ui).clicked() {
+        if Button::new(tr("Unified")).variant(uni_variant).show(ui).clicked() {
             next_mode = Some(DiffViewMode::Unified);
         }
 
         let _ = Divider::vertical().show(ui);
         let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            if Button::new("Prev").variant(Variant::GHOST).tooltip("Previous Hunk (Shift+F7)").show(ui).clicked() {
+            if Button::new(tr("Prev")).variant(Variant::GHOST).tooltip(tr("Previous Hunk (Shift+F7)")).show(ui).clicked() {
                 jump_dir = Some(false);
             }
             let _ = Text::new(hunk_label.clone()).shade(Shade::Muted).show(ui);
-            if Button::new("Next").variant(Variant::GHOST).tooltip("Next Hunk (F7)").show(ui).clicked() {
+            if Button::new(tr("Next")).variant(Variant::GHOST).tooltip(tr("Next Hunk (F7)")).show(ui).clicked() {
                 jump_dir = Some(true);
             }
         });
 
         let _ = Divider::vertical().show(ui);
-        if Button::new("Swap").variant(Variant::GHOST).tooltip("Swap Left and Right").show(ui).clicked() {
+        if Button::new(tr("Swap")).variant(Variant::GHOST).tooltip(tr("Swap Left and Right")).show(ui).clicked() {
             swap_clicked = true;
         }
-        if Button::new("Close").variant(Variant::GHOST).tooltip("Close Diff View (Esc)").show(ui).clicked() {
+        if Button::new(tr("Close")).variant(Variant::GHOST).tooltip(tr("Close Diff View (Esc)")).show(ui).clicked() {
             close_clicked = true;
         }
     });

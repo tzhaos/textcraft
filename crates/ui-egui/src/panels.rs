@@ -18,6 +18,7 @@ use egui::{
 use textcraft_search::{DirectorySearchSummary, FileMatch, MatchSpan, SearchMode, SearchOptions};
 
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
+use crate::i18n::{tr, tr_fmt};
 use crate::palette::EditorPalette;
 
 /// State for the floating Find & Replace overlay.
@@ -141,35 +142,35 @@ pub fn show_find_replace_overlay(
                             show_match_counter(ui, state, palette);
 
                             let has_matches = !state.matches.is_empty();
-                            if find_icon_button(ui, FindGlyph::ArrowUp, "Previous Match (Shift+Enter)", has_matches, palette).clicked() {
+                            if find_icon_button(ui, FindGlyph::ArrowUp, tr("Previous Match (Shift+Enter)"), has_matches, palette).clicked() {
                                 event = Some(FindReplaceEvent::Prev);
                             }
-                            if find_icon_button(ui, FindGlyph::ArrowDown, "Next Match (Enter)", has_matches, palette).clicked() {
+                            if find_icon_button(ui, FindGlyph::ArrowDown, tr("Next Match (Enter)"), has_matches, palette).clicked() {
                                 event = Some(FindReplaceEvent::Next);
                             }
 
                             let has_query = !state.query.is_empty();
                             let actions_resp =
-                                find_icon_button(ui, FindGlyph::LineActions, "Line Actions (Mark / Extract / Filter)", has_query, palette);
+                                find_icon_button(ui, FindGlyph::LineActions, tr("Line Actions (Mark / Extract / Filter)"), has_query, palette);
                             if actions_resp.clicked() {
                                 toggle_dropdown(ui.ctx(), FIND_ACTIONS_MENU_ID);
                             }
                             if is_dropdown_open(ui.ctx(), FIND_ACTIONS_MENU_ID) {
                                 let mut entries = vec![
                                     DropdownEntry::Item {
-                                        label: String::from("Bookmark All Matching Lines"),
+                                        label: tr("Bookmark All Matching Lines").to_owned(),
                                         value: FindReplaceEvent::BookmarkAll,
                                         checked: false,
                                     },
                                     DropdownEntry::Item {
-                                        label: String::from("Extract Matching Lines to New Tab"),
+                                        label: tr("Extract Matching Lines to New Tab").to_owned(),
                                         value: FindReplaceEvent::ExtractLines,
                                         checked: false,
                                     },
                                 ];
                                 if !read_only {
                                     entries.push(DropdownEntry::Item {
-                                        label: String::from("Filter: Keep Matching Lines"),
+                                        label: tr("Filter: Keep Matching Lines").to_owned(),
                                         value: FindReplaceEvent::FilterKeepMatching,
                                         checked: false,
                                     });
@@ -188,7 +189,7 @@ pub fn show_find_replace_overlay(
                                 }
                             }
 
-                            if find_icon_button(ui, FindGlyph::Close, "Close (Esc)", true, palette).clicked()
+                            if find_icon_button(ui, FindGlyph::Close, tr("Close (Esc)"), true, palette).clicked()
                                 || ui.input(|i| i.key_pressed(Key::Escape))
                             {
                                 event = Some(FindReplaceEvent::Close);
@@ -204,10 +205,10 @@ pub fn show_find_replace_overlay(
                                 }
                                 ui.add_space(2.0);
                                 let can_replace = !read_only && !state.query.is_empty();
-                                if find_icon_button(ui, FindGlyph::ReplaceOne, "Replace (Enter)", can_replace, palette).clicked() {
+                                if find_icon_button(ui, FindGlyph::ReplaceOne, tr("Replace (Enter)"), can_replace, palette).clicked() {
                                     event = Some(FindReplaceEvent::ReplaceOne);
                                 }
-                                if find_icon_button(ui, FindGlyph::ReplaceAll, "Replace All", can_replace, palette).clicked() {
+                                if find_icon_button(ui, FindGlyph::ReplaceAll, tr("Replace All"), can_replace, palette).clicked() {
                                     event = Some(FindReplaceEvent::ReplaceAll);
                                 }
                             });
@@ -230,7 +231,7 @@ fn find_chevron_toggle(ui: &mut Ui, height: f32, glyph: FindGlyph, palette: &Edi
     }
     paint_find_glyph(ui.painter(), rect.center(), glyph, palette.text_muted);
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text("Toggle Replace (Ctrl+H)");
+    let _ = resp.on_hover_text(tr("Toggle Replace (Ctrl+H)"));
     clicked
 }
 
@@ -258,7 +259,7 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut state.query)
                         .id(edit_id)
-                        .hint_text("Find")
+                        .hint_text(tr("Find"))
                         .frame(Frame::NONE)
                         .desired_width(text_w)
                         .font(FontId::proportional(13.0)),
@@ -308,7 +309,7 @@ fn show_replace_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32,
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut state.replacement)
                         .id(edit_id)
-                        .hint_text("Replace")
+                        .hint_text(tr("Replace"))
                         .frame(Frame::NONE)
                         .desired_width(ui.available_width())
                         .font(FontId::proportional(13.0)),
@@ -325,9 +326,9 @@ fn show_replace_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32,
 
 fn show_match_counter(ui: &mut Ui, state: &FindReplaceState, palette: &EditorPalette) {
     let (text, color, tip) = match (&state.error, state.matches.len(), state.active_match) {
-        (Some(err), _, _) => (String::from("Invalid"), palette.diff_del_fg, Some(err.as_str())),
+        (Some(err), _, _) => (tr("Invalid").to_owned(), palette.diff_del_fg, Some(err.as_str())),
         (None, 0, _) if state.query.is_empty() => (String::new(), palette.text_muted, None),
-        (None, 0, _) => (String::from("No results"), palette.text_muted, None),
+        (None, 0, _) => (tr("No results").to_owned(), palette.text_muted, None),
         (None, total, Some(idx)) => {
             let suffix = if state.truncated { "+" } else { "" };
             (format!("{}/{total}{suffix}", idx + 1), palette.text_muted, None)
@@ -364,10 +365,11 @@ fn inline_option_chrome(ui: &mut Ui, active: bool, label: &str, palette: &Editor
 }
 
 fn inline_case_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -> bool {
-    let (rect, resp, ink) = inline_option_chrome(ui, *active, "Match Case", palette);
+    let tip = tr("Match Case");
+    let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Aa", FontId::proportional(11.5), ink);
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text("Match Case");
+    let _ = resp.on_hover_text(tip);
     if clicked {
         *active = !*active;
     }
@@ -375,7 +377,8 @@ fn inline_case_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -
 }
 
 fn inline_word_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -> bool {
-    let (rect, resp, ink) = inline_option_chrome(ui, *active, "Match Whole Word", palette);
+    let tip = tr("Match Whole Word");
+    let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
     let c = rect.center();
     ui.painter().text(Pos2::new(c.x, c.y - 1.5), Align2::CENTER_CENTER, "ab", FontId::proportional(11.0), ink);
     // VS Code-style bracketed underline under "ab".
@@ -385,7 +388,7 @@ fn inline_word_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -
     ui.painter().line_segment([Pos2::new(c.x - 6.5, y - 2.0), Pos2::new(c.x - 6.5, y)], stroke);
     ui.painter().line_segment([Pos2::new(c.x + 6.5, y - 2.0), Pos2::new(c.x + 6.5, y)], stroke);
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text("Match Whole Word");
+    let _ = resp.on_hover_text(tip);
     if clicked {
         *active = !*active;
     }
@@ -395,9 +398,9 @@ fn inline_word_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -
 fn inline_mode_toggle(ui: &mut Ui, mode: &mut SearchMode, palette: &EditorPalette) -> bool {
     let active = *mode != SearchMode::Literal;
     let (glyph, tip) = match *mode {
-        SearchMode::Literal => (".*", "Use Regular Expression (click cycles Regex / Extended \\n / Literal)"),
-        SearchMode::Regex => (".*", "Regular Expression Active (click for Extended \\n)"),
-        SearchMode::Extended => (r"\n", "Extended Escapes (\\n, \\t) Active (click for Literal)"),
+        SearchMode::Literal => (".*", tr("Use Regular Expression (click cycles Regex / Extended \\n / Literal)")),
+        SearchMode::Regex => (".*", tr("Regular Expression Active (click for Extended \\n)")),
+        SearchMode::Extended => (r"\n", tr("Extended Escapes (\\n, \\t) Active (click for Literal)")),
     };
     let (rect, resp, ink) = inline_option_chrome(ui, active, tip, palette);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::monospace(11.0), ink);
@@ -566,18 +569,19 @@ pub fn show_goto_line_overlay(ctx: &egui::Context, state: &mut GoToLineState, ma
                 .inner_margin(Margin::same(10));
             frame.show(ui, |ui| {
                 let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    let _ = Text::new(format!("Line (1..={max_lines})")).shade(Shade::Muted).show(ui);
+                    let max_s = max_lines.to_string();
+                    let _ = Text::new(tr_fmt("Line (1..={max})", &[("max", &max_s)])).shade(Shade::Muted).show(ui);
                     let resp = TextField::new("Line number", Bind::bound(&mut state.input)).width_chars(10).keeps_on_escape().show(ui);
                     if state.focus_input {
                         resp.response.request_focus();
                         state.focus_input = false;
                     }
-                    let submit = Button::new("Go").variant(Variant::PRIMARY).show(ui).clicked() || resp.submitted;
+                    let submit = Button::new(tr("Go")).variant(Variant::PRIMARY).show(ui).clicked() || resp.submitted;
                     if submit && let Ok(one_based) = state.input.trim().parse::<usize>() {
                         target = Some(one_based.saturating_sub(1).min(max_lines.saturating_sub(1)));
                         state.open = false;
                     }
-                    if IconButton::new(IconId::new("close")).label("Close Go to Line").tooltip("Close (Esc)").show(ui).clicked()
+                    if IconButton::new(IconId::new("close")).label(tr("Close")).tooltip(tr("Close (Esc)")).show(ui).clicked()
                         || ui.input(|i| i.key_pressed(Key::Escape))
                     {
                         state.open = false;
@@ -651,20 +655,21 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
 
     let _ = Stack::new().fill_width().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
         let _ = Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
-            let _ = Text::new("Find in Files").show(ui);
-            let _ = TextField::new("Folder", Bind::bound(&mut state.directory)).placeholder("Folder path…").width_chars(24).show(ui);
-            if Button::new("Browse…").icon(IconId::new("folder")).show(ui).clicked() {
+            let _ = Text::new(tr("Find in Files")).show(ui);
+            let _ = TextField::new("Folder", Bind::bound(&mut state.directory)).placeholder(tr("Folder path…")).width_chars(24).show(ui);
+            if Button::new(tr("Browse…")).icon(IconId::new("folder")).show(ui).clicked() {
                 event = Some(FindInFilesEvent::BrowseDirectory);
             }
-            let query_resp = TextField::search("Query", Bind::bound(&mut state.query)).placeholder("Search across files…").width_chars(22).show(ui);
+            let query_resp =
+                TextField::search("Query", Bind::bound(&mut state.query)).placeholder(tr("Search across files…")).width_chars(22).show(ui);
             if state.searching {
-                if Button::new("Cancel").show(ui).clicked() {
+                if Button::new(tr("Cancel")).show(ui).clicked() {
                     event = Some(FindInFilesEvent::CancelSearch);
                 }
-            } else if Button::new("Search").variant(Variant::PRIMARY).show(ui).clicked() || query_resp.submitted {
+            } else if Button::new(tr("Search")).variant(Variant::PRIMARY).show(ui).clicked() || query_resp.submitted {
                 event = Some(FindInFilesEvent::RunSearch);
             }
-            if IconButton::new(IconId::new("close")).label("Close Find in Files").tooltip("Close").show(ui).clicked() {
+            if IconButton::new(IconId::new("close")).label(tr("Close")).tooltip(tr("Close")).show(ui).clicked() {
                 state.open = false;
                 if state.searching {
                     event = Some(FindInFilesEvent::CancelSearch);
@@ -673,20 +678,20 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
         });
 
         let _ = Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
-            let _ = Text::new("Files").shade(Shade::Muted).show(ui);
+            let _ = Text::new(tr("Files")).shade(Shade::Muted).show(ui);
             let glob_resp = TextField::new("File Globs", Bind::bound(&mut state.globs)).placeholder("*.rs, !target/**").width_chars(24).show(ui);
             if glob_resp.submitted && !state.searching {
                 event = Some(FindInFilesEvent::RunSearch);
             }
             let fif_palette = EditorPalette::resolve_from_ui(ui);
-            let _ = soft_toggle_button(ui, "Aa", &mut state.options.case_sensitive, "Match case", &fif_palette);
-            let _ = soft_toggle_button(ui, "Word", &mut state.options.whole_word, "Match whole word", &fif_palette);
+            let _ = soft_toggle_button(ui, "Aa", &mut state.options.case_sensitive, tr("Match Case"), &fif_palette);
+            let _ = soft_toggle_button(ui, "ab", &mut state.options.whole_word, tr("Match Whole Word"), &fif_palette);
             let mode_label = match state.options.mode {
-                SearchMode::Literal => "Literal",
-                SearchMode::Extended => r"Extended (\n)",
-                SearchMode::Regex => "Regex",
+                SearchMode::Literal => tr("Literal"),
+                SearchMode::Extended => tr(r"Extended (\n)"),
+                SearchMode::Regex => tr("Regex"),
             };
-            if Button::new(mode_label).tooltip("Cycle Literal / Extended / Regex").show(ui).clicked() {
+            if Button::new(mode_label).tooltip(tr("Cycle Literal / Extended / Regex")).show(ui).clicked() {
                 state.options.mode = match state.options.mode {
                     SearchMode::Literal => SearchMode::Extended,
                     SearchMode::Extended => SearchMode::Regex,
@@ -697,19 +702,21 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
             if let Some(err) = &state.error {
                 let _ = Text::new(format!("Error: {err}")).tone(Tone::Bad).elide(Elide::End).show(ui);
             } else if state.searching {
-                let _ = Text::new(format!("Searching… {} match(es) found", state.matches.len())).shade(Shade::Muted).show(ui);
+                let count = state.matches.len().to_string();
+                let _ = Text::new(tr_fmt("Searching… {count} match(es) found", &[("count", &count)])).shade(Shade::Muted).show(ui);
             } else if let Some(summary) = state.summary {
                 let suffix = match (summary.truncated, summary.cancelled) {
-                    (_, true) => ", cancelled",
-                    (true, false) => ", truncated",
+                    (_, true) => tr(", cancelled"),
+                    (true, false) => tr(", truncated"),
                     (false, false) => "",
                 };
-                let _ = Text::new(format!(
-                    "{} match(es) across {} file(s) (skipped {} binary, {} large{suffix})",
-                    state.matches.len(),
-                    summary.files_searched,
-                    summary.files_skipped_binary,
-                    summary.files_skipped_large,
+                let matches = state.matches.len().to_string();
+                let files = summary.files_searched.to_string();
+                let binary = summary.files_skipped_binary.to_string();
+                let large = summary.files_skipped_large.to_string();
+                let _ = Text::new(tr_fmt(
+                    "{matches} match(es) across {files} file(s) (skipped {binary} binary, {large} large{suffix})",
+                    &[("matches", &matches), ("files", &files), ("binary", &binary), ("large", &large), ("suffix", suffix)],
                 ))
                 .shade(Shade::Muted)
                 .elide(Elide::End)

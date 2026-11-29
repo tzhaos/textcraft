@@ -8,6 +8,7 @@ use egui::{
     StrokeKind, Ui, Vec2,
 };
 
+use crate::i18n::tr;
 use crate::palette::EditorPalette;
 
 const CARD_RADIUS: u8 = 12;
@@ -189,7 +190,7 @@ pub fn show_select_dropdown(
         highlight: RowHighlight::Soft,
         min_width: trigger_rect.width().max(196.0),
         searchable,
-        search_placeholder: "Filter…",
+        search_placeholder: tr("Filter…"),
     };
     show_dropdown_popup(ui.ctx(), &cfg, &entries, palette)
 }
@@ -326,7 +327,7 @@ pub fn show_dropdown_popup<T: Clone>(
                     ui.painter().text(
                         Pos2::new(rect.min.x + 10.0, rect.center().y),
                         Align2::LEFT_CENTER,
-                        "No matching items",
+                        tr("No matching items"),
                         FontId::proportional(12.5),
                         palette.text_muted,
                     );
