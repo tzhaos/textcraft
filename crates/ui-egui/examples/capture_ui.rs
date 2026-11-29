@@ -143,7 +143,7 @@ fn main() -> ExitCode {
         }
     };
 
-    // 8. Stage B Polish: First-class Settings tab (`Ctrl+,`).
+    // 8. Settings tab (Dark, Appearance section with Select dropdowns & Switch).
     driver.app_mut().set_file_tree_for_automation(false, None);
     driver.app_mut().open_settings_for_automation();
     let settings_report = match driver.capture_png(&out_dir.join("08_settings_tab.png")) {
@@ -153,6 +153,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    // 9. Settings tab (Light, Editor section + Read-Only status bar chip verification).
+    driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Editor);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    driver.execute_command(Command::SetReadOnly { read_only: true });
+    let settings_editor_report = match driver.capture_png(&out_dir.join("09_settings_editor_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture settings editor light failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let _ = settings_editor_report;
 
     println!(
         "Captured 8 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, tree_palette={}, settings={}",

@@ -73,7 +73,7 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
     show_goto_line_overlay,
 };
-use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot};
+use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::storage::{
@@ -222,6 +222,7 @@ pub struct TextCraftApp {
     recent_files: Vec<PathBuf>,
     ipc_server: Option<SingleInstanceServer>,
     diagnostics: DiagnosticLog,
+    settings_section: SettingsSection,
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
 }
@@ -317,6 +318,7 @@ impl TextCraftApp {
             recent_files,
             ipc_server,
             diagnostics: DiagnosticLog::default(),
+            settings_section: SettingsSection::default(),
             shell_status: None,
             shell_feedback: None,
         }
@@ -395,6 +397,11 @@ impl TextCraftApp {
         let active_id = self.engine.active_document().map_or(SETTINGS_DOC_ID, |d| d.id);
         self.split.reset_single(&all_ids, active_id);
         self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
+    }
+
+    /// Selects a specific Settings sidebar category for automated visual testing.
+    pub fn set_settings_section_for_automation(&mut self, section: SettingsSection) {
+        self.settings_section = section;
     }
 
     /// Returns all structured diagnostic log entries.
@@ -1297,6 +1304,7 @@ impl TextCraftApp {
 
     fn apply_settings_action(&mut self, ctx: &egui::Context, action: SettingsAction) {
         match action {
+            SettingsAction::SelectSection(section) => self.settings_section = section,
             SettingsAction::SetMode(mode) => self.set_suite_mode(ctx, mode),
             SettingsAction::SetHighContrast(high) => {
                 self.set_suite_contrast(ctx, if high { ContrastChoice::High } else { ContrastChoice::Standard });
@@ -1914,6 +1922,7 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         active_match: app.find_replace.active_match,
         search_doc_id,
         settings: SettingsSnapshot {
+            active_section: app.settings_section,
             theme_id: app.env.theme_id().clone(),
             mode: app.env.mode,
             contrast: app.env.contrast,
