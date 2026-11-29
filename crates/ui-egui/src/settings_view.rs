@@ -1,5 +1,6 @@
-//! First-class Settings tab (`Ctrl+,`) featuring a two-column navigation layout,
-//! left-aligned labels with right-aligned native `craft-ui` controls (`Select`, `Switch`, `Button`, `Badge`).
+//! First-class Settings tab (`Ctrl+,`) featuring a modern grouped-card macOS/ChatGPT-style layout:
+//! searchable left navigation sidebar with monochrome icons, bold page headings, and 12px grouped
+//! rounded cards with left-aligned labels and right-aligned native `craft-ui` controls.
 
 use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
@@ -7,16 +8,27 @@ use craft_theme::{ContrastChoice, ModeChoice, Rgba, Size, ThemeId, Variant, buil
 use craft_ui::buttons::Button;
 use craft_ui::choice::Switch;
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft_ui::display::{Badge, Divider, Shade, Text};
+use craft_ui::display::{Badge, Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
-use egui::{Align, CornerRadius, FontId, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
+use craft_ui::text::TextField;
+use egui::{Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 use textcraft_engine::DocumentId;
 use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus};
 
 use crate::editor_view::EditorConfig;
 use crate::fonts::available_mono_fonts;
 use crate::palette::EditorPalette;
+
+/// Reserved virtual [`DocumentId`] representing the built-in Settings tab inside any tab strip.
+pub const SETTINGS_DOC_ID: DocumentId = DocumentId(u64::MAX);
+
+const SIDEBAR_WIDTH: f32 = 228.0;
+const CONTENT_MAX_WIDTH: f32 = 720.0;
+const NAV_ITEM_HEIGHT: f32 = 34.0;
+const NAV_ITEM_RADIUS: u8 = 8;
+const CARD_RADIUS: u8 = 12;
+const SETTINGS_SEARCH_KEY: &str = "textcraft_settings_search_query";
 
 /// Curated WCAG-checked accent color overrides applied cleanly via `RootEnv::accent` (`ThemeDef::with_accent`).
 pub const ACCENT_PRESETS: &[(&str, Option<[u8; 3]>)] = &[
@@ -39,21 +51,13 @@ pub fn accent_rgba_for_preset(name: &str) -> Option<Rgba> {
     ACCENT_PRESETS.iter().find(|(label, _)| *label == name).and_then(|(_, rgb)| rgb.map(|[r, g, b]| Rgba::rgb(r, g, b)))
 }
 
-/// Reserved virtual [`DocumentId`] representing the built-in Settings tab inside any tab strip.
-pub const SETTINGS_DOC_ID: DocumentId = DocumentId(u64::MAX);
-
-const SIDEBAR_WIDTH: f32 = 196.0;
-const CONTENT_MAX_WIDTH: f32 = 680.0;
-const NAV_ITEM_HEIGHT: f32 = 32.0;
-const NAV_ITEM_RADIUS: f32 = 5.0;
-
 /// Top-level category displayed in the Settings left navigation sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
-    /// Theme, color mode, and accessibility contrast.
+    /// Theme, color mode, accent color, density, and contrast.
     #[default]
     Appearance,
-    /// Typography, indentation, wrapping, and editor indicators.
+    /// Typography, font family, line height, indentation, and editor guides.
     Editor,
     /// Split panes, file tree sidebar, and large-file protection.
     Workspace,
@@ -62,32 +66,12 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 4] = [Self::Appearance, Self::Editor, Self::Workspace, Self::Windows];
-
     fn title(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Editor => "Editor",
             Self::Workspace => "Workspace",
             Self::Windows => "Windows",
-        }
-    }
-
-    fn heading(self) -> &'static str {
-        match self {
-            Self::Appearance => "Appearance & Suite Themes",
-            Self::Editor => "Editor & Typography",
-            Self::Workspace => "Workspace & Performance",
-            Self::Windows => "Windows Explorer Integration",
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            Self::Appearance => "Changes apply immediately and synchronize across the ArtCraft Suite.",
-            Self::Editor => "Configure typography, indentation, and visual editing guides.",
-            Self::Workspace => "Manage split panes, workspace explorer, and large-file safeguards.",
-            Self::Windows => "User-scope HKCU shell menu integration for common text formats (no admin required).",
         }
     }
 }
@@ -144,7 +128,7 @@ pub enum SettingsAction {
     UnregisterShellContextMenu,
 }
 
-/// Renders the two-column Settings tab view (left category rail + right setting rows) inside a pane body.
+/// Renders the grouped-card two-column Settings tab inside a pane body rect.
 pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &EditorPalette) -> Vec<SettingsAction> {
     if ui.is_sizing_pass() {
         let _ = ui.allocate_space(ui.available_size());
@@ -152,146 +136,283 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
     }
 
     let rect = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(rect, 0.0, palette.editor_bg);
+    let page_bg = if palette.is_dark { palette.editor_bg } else { blend_rgb(palette.editor_bg, palette.chrome_bg, 0.35) };
+    let sidebar_bg = if palette.is_dark { palette.gutter_bg } else { blend_rgb(palette.chrome_bg, palette.editor_bg, 0.45) };
+    ui.painter().rect_filled(rect, 0.0, page_bg);
 
+    let search_id = egui::Id::NULL.with(SETTINGS_SEARCH_KEY);
+    let mut query = ui.ctx().data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
     let mut active_section = snap.active_section;
 
-    let sidebar_w = SIDEBAR_WIDTH.min((rect.width() * 0.32).max(140.0));
+    let sidebar_w = SIDEBAR_WIDTH.min((rect.width() * 0.30).max(168.0));
     let sidebar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.min.x + sidebar_w, rect.max.y));
     let content_rect = Rect::from_min_max(Pos2::new(sidebar_rect.max.x, rect.min.y), rect.max);
 
-    // Paint recessed sidebar surface and crisp vertical separator.
-    ui.painter().rect_filled(sidebar_rect, 0.0, palette.gutter_bg);
+    ui.painter().rect_filled(sidebar_rect, 0.0, sidebar_bg);
     ui.painter().line_segment(
         [Pos2::new(sidebar_rect.max.x, sidebar_rect.min.y), Pos2::new(sidebar_rect.max.x, sidebar_rect.max.y)],
         Stroke::new(1.0, palette.gutter_divider),
     );
 
-    render_sidebar(ui, sidebar_rect, &mut active_section, palette);
+    render_sidebar(ui, sidebar_rect, &mut active_section, &mut query, palette);
+    ui.ctx().data_mut(|d| d.insert_temp(search_id, query.clone()));
 
     let mut actions = Vec::new();
     if active_section != snap.active_section {
         actions.push(SettingsAction::SelectSection(active_section));
     }
+
+    let filter = query.trim().to_ascii_lowercase();
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
     ScrollArea::vertical().id_salt("textcraft_settings_tab_scroll").auto_shrink([false, false]).show(&mut content_ui, |ui| {
-        ui.add_space(24.0);
+        ui.add_space(28.0);
         ui.horizontal(|ui| {
             let avail = ui.available_width();
-            let col_w = CONTENT_MAX_WIDTH.min((avail - 56.0).max(320.0));
-            let side_pad = ((avail - col_w) * 0.5).max(28.0);
+            let col_w = CONTENT_MAX_WIDTH.min((avail - 64.0).max(320.0));
+            let side_pad = ((avail - col_w) * 0.5).max(32.0);
             ui.add_space(side_pad);
             ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
-                render_section_header(ui, active_section);
-                match active_section {
-                    SettingsSection::Appearance => render_appearance_section(ui, snap, &mut actions),
-                    SettingsSection::Editor => render_editor_section(ui, snap, &mut actions),
-                    SettingsSection::Workspace => render_workspace_section(ui, snap, &mut actions),
-                    SettingsSection::Windows => render_windows_section(ui, snap, &mut actions),
+                if !filter.is_empty() {
+                    render_page_title(ui, "Search Results", palette);
+                    render_appearance_cards(ui, snap, &filter, palette, &mut actions);
+                    render_editor_cards(ui, snap, &filter, palette, &mut actions);
+                    render_workspace_cards(ui, snap, &filter, palette, &mut actions);
+                    render_windows_cards(ui, snap, &filter, palette, &mut actions);
+                } else {
+                    render_page_title(ui, active_section.title(), palette);
+                    match active_section {
+                        SettingsSection::Appearance => render_appearance_cards(ui, snap, "", palette, &mut actions),
+                        SettingsSection::Editor => render_editor_cards(ui, snap, "", palette, &mut actions),
+                        SettingsSection::Workspace => render_workspace_cards(ui, snap, "", palette, &mut actions),
+                        SettingsSection::Windows => render_windows_cards(ui, snap, "", palette, &mut actions),
+                    }
                 }
             });
         });
-        ui.add_space(28.0);
+        ui.add_space(36.0);
     });
 
     actions
 }
 
-fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection, palette: &EditorPalette) {
-    let inner = sidebar_rect.shrink2(Vec2::new(12.0, 18.0));
+fn blend_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| -> u8 { (f32::from(x) * (1.0 - t) + f32::from(y) * t).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection, query: &mut String, palette: &EditorPalette) {
+    let inner = sidebar_rect.shrink2(Vec2::new(14.0, 18.0));
     let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     side_ui.vertical(|ui| {
-        ui.add_space(2.0);
-        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            let _ = Text::new("Settings").show(ui);
-            let _ = Badge::new("Auto-Saved").variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
-        });
+        let (title_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+        ui.painter().text(
+            Pos2::new(title_rect.min.x + 6.0, title_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Settings",
+            FontId::proportional(16.0),
+            palette.text_normal,
+        );
+        ui.add_space(10.0);
+
+        let _ = TextField::search("Search settings", Bind::bound(query)).id_salt("settings_search_input").placeholder("Search settings…").show(ui);
+        ui.add_space(16.0);
+
+        render_nav_group_label(ui, "General", palette);
+        render_nav_item(ui, SettingsSection::Appearance, active, palette);
+        render_nav_item(ui, SettingsSection::Editor, active, palette);
+        render_nav_item(ui, SettingsSection::Workspace, active, palette);
+
         ui.add_space(14.0);
-
-        for section in SettingsSection::ALL {
-            let is_active = *active == section;
-            let (item_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_HEIGHT), Sense::click());
-            let hovered = resp.hovered();
-
-            if is_active {
-                ui.painter().rect_filled(item_rect, CornerRadius::same(NAV_ITEM_RADIUS as u8), palette.selection_bg);
-                let accent_bar = Rect::from_min_max(
-                    Pos2::new(item_rect.min.x + 1.0, item_rect.min.y + 6.0),
-                    Pos2::new(item_rect.min.x + 4.0, item_rect.max.y - 6.0),
-                );
-                ui.painter().rect_filled(accent_bar, CornerRadius::same(2), palette.caret);
-            } else if hovered {
-                ui.painter().rect_filled(item_rect, CornerRadius::same(NAV_ITEM_RADIUS as u8), palette.current_line_bg);
-            }
-
-            let text_color = if is_active || hovered { palette.gutter_active_text } else { palette.gutter_text };
-            ui.painter().text(
-                Pos2::new(item_rect.min.x + 14.0, item_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                section.title(),
-                FontId::proportional(13.0),
-                text_color,
-            );
-            if resp.clicked() {
-                *active = section;
-            }
-            ui.add_space(4.0);
-        }
+        render_nav_group_label(ui, "Integration", palette);
+        render_nav_item(ui, SettingsSection::Windows, active, palette);
     });
 }
 
-fn render_section_header(ui: &mut Ui, section: SettingsSection) {
-    let _ = Text::new(section.heading()).show(ui);
-    ui.add_space(4.0);
-    let _ = Text::new(section.subtitle()).shade(Shade::Muted).show(ui);
-    ui.add_space(12.0);
-    let _ = Divider::horizontal().show(ui);
-    ui.add_space(6.0);
+fn render_nav_group_label(ui: &mut Ui, label: &str, palette: &EditorPalette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.min.x + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(11.5),
+        palette.gutter_text,
+    );
+    ui.add_space(2.0);
 }
 
-/// Renders one clean two-column setting row: left-aligned label + description, right-aligned control.
-fn setting_row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui)) {
-    ui.add_space(10.0);
+fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsSection, palette: &EditorPalette) {
+    let is_active = *active == section;
+    let (item_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_HEIGHT), Sense::click());
+    let hovered = resp.hovered();
+
+    let active_fill = if palette.is_dark {
+        blend_rgb(palette.gutter_bg, palette.text_normal, 0.11)
+    } else {
+        blend_rgb(palette.chrome_bg, palette.text_normal, 0.08)
+    };
+    let hover_fill = if palette.is_dark {
+        blend_rgb(palette.gutter_bg, palette.text_normal, 0.06)
+    } else {
+        blend_rgb(palette.chrome_bg, palette.text_normal, 0.04)
+    };
+
+    if is_active {
+        ui.painter().rect_filled(item_rect, CornerRadius::same(NAV_ITEM_RADIUS), active_fill);
+    } else if hovered {
+        ui.painter().rect_filled(item_rect, CornerRadius::same(NAV_ITEM_RADIUS), hover_fill);
+    }
+
+    let ink = if is_active || hovered { palette.text_normal } else { palette.text_muted };
+    paint_nav_icon(ui.painter(), Pos2::new(item_rect.min.x + 17.0, item_rect.center().y), section, ink);
+    ui.painter().text(
+        Pos2::new(item_rect.min.x + 34.0, item_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        section.title(),
+        FontId::proportional(13.0),
+        ink,
+    );
+    if resp.clicked() {
+        *active = section;
+    }
+    ui.add_space(3.0);
+}
+
+/// Draws a crisp 14px vector monochrome icon for each sidebar category (zero font-glyph dependency).
+fn paint_nav_icon(painter: &egui::Painter, c: Pos2, section: SettingsSection, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    match section {
+        SettingsSection::Appearance => {
+            painter.circle_stroke(c, 3.6, stroke);
+            for (dx, dy) in [(0.0, -6.2), (0.0, 6.2), (-6.2, 0.0), (6.2, 0.0), (-4.4, -4.4), (4.4, -4.4), (-4.4, 4.4), (4.4, 4.4)] {
+                let p0 = Pos2::new(c.x + dx * 0.78, c.y + dy * 0.78);
+                let p1 = Pos2::new(c.x + dx, c.y + dy);
+                painter.line_segment([p0, p1], stroke);
+            }
+        }
+        SettingsSection::Editor => {
+            let r = Rect::from_center_size(c, Vec2::new(12.0, 12.0));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            painter.line_segment([Pos2::new(r.min.x + 2.5, c.y - 2.2), Pos2::new(r.max.x - 2.5, c.y - 2.2)], stroke);
+            painter.line_segment([Pos2::new(r.min.x + 2.5, c.y + 0.5), Pos2::new(r.max.x - 3.5, c.y + 0.5)], stroke);
+            painter.line_segment([Pos2::new(r.min.x + 2.5, c.y + 3.2), Pos2::new(r.max.x - 5.0, c.y + 3.2)], stroke);
+        }
+        SettingsSection::Workspace => {
+            let r = Rect::from_center_size(c, Vec2::new(12.5, 11.5));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            painter.line_segment([Pos2::new(c.x - 1.5, r.min.y), Pos2::new(c.x - 1.5, r.max.y)], stroke);
+        }
+        SettingsSection::Windows => {
+            for (ox, oy) in [(-3.2, -3.2), (3.2, -3.2), (-3.2, 3.2), (3.2, 3.2)] {
+                let sq = Rect::from_center_size(Pos2::new(c.x + ox, c.y + oy), Vec2::splat(4.8));
+                painter.rect_stroke(sq, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            }
+        }
+    }
+}
+
+fn render_page_title(ui: &mut Ui, title: &str, palette: &EditorPalette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
+    ui.painter().text(Pos2::new(rect.min.x, rect.center().y), egui::Align2::LEFT_CENTER, title, FontId::proportional(22.0), palette.text_normal);
+    ui.add_space(18.0);
+}
+
+fn matches_filter(filter: &str, haystack: &[&str]) -> bool {
+    filter.is_empty() || haystack.iter().any(|s| s.to_ascii_lowercase().contains(filter))
+}
+
+/// Renders one titled grouped rounded card (12px corners, subtle border, inset hairline dividers).
+fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalette, body: impl FnOnce(&mut Ui)) {
+    let (hdr_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(hdr_rect.min.x + 2.0, hdr_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        group_title,
+        FontId::proportional(13.0),
+        palette.text_normal,
+    );
+    ui.add_space(6.0);
+
+    let card_fill = if palette.is_dark { palette.raised_bg } else { Color32::WHITE };
+    let card_border = if palette.is_dark {
+        blend_rgb(palette.raised_bg, palette.text_normal, 0.12)
+    } else {
+        blend_rgb(palette.chrome_bg, palette.text_normal, 0.11)
+    };
+
+    Frame::new()
+        .fill(card_fill)
+        .stroke(Stroke::new(1.0, card_border))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .inner_margin(Margin::symmetric(18, 4))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width()).max(260.0));
+            body(ui);
+        });
+    ui.add_space(22.0);
+}
+
+fn card_row_divider(ui: &mut Ui, palette: &EditorPalette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    let line_color =
+        if palette.is_dark { blend_rgb(palette.raised_bg, palette.text_normal, 0.08) } else { blend_rgb(Color32::WHITE, palette.text_normal, 0.08) };
+    ui.painter().line_segment([Pos2::new(rect.min.x, rect.center().y), Pos2::new(rect.max.x, rect.center().y)], Stroke::new(1.0, line_color));
+}
+
+/// Renders one clean two-column setting row inside a grouped card.
+fn card_setting_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, title: &str, description: &str, control: impl FnOnce(&mut Ui)) {
+    if !*first {
+        card_row_divider(ui, palette);
+    }
+    *first = false;
+
+    ui.add_space(12.0);
     let row_w = ui.available_width();
     let title_owned = title.to_owned();
     let desc_owned = description.to_owned();
     ui.allocate_ui_with_layout(Vec2::new(row_w, 0.0), Layout::left_to_right(Align::Center), |ui| {
-        let label_w = (row_w * 0.56).clamp(180.0, 420.0);
+        let label_w = (row_w * 0.58).clamp(180.0, 420.0);
         ui.allocate_ui_with_layout(Vec2::new(label_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
             let _ = Text::new(title_owned).show(ui);
-            ui.add_space(2.0);
+            ui.add_space(3.0);
             let _ = Text::new(desc_owned).shade(Shade::Muted).show(ui);
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
-    ui.add_space(10.0);
-    let _ = Divider::horizontal().show(ui);
+    ui.add_space(12.0);
 }
 
-fn switch_setting_row(ui: &mut Ui, id: &str, title: &'static str, description: &str, current: bool) -> Option<bool> {
+fn card_switch_row(
+    ui: &mut Ui,
+    first: &mut bool,
+    palette: &EditorPalette,
+    id: &str,
+    title: &'static str,
+    description: &str,
+    current: bool,
+) -> Option<bool> {
     let mut next = current;
-    setting_row(ui, title, description, |ui| {
+    card_setting_row(ui, first, palette, title, description, |ui| {
         let _ = Switch::new(Bind::bound(&mut next)).id_salt(id).tooltip(title).show(ui);
     });
     (next != current).then_some(next)
 }
 
-fn dropdown_setting_row(
-    ui: &mut Ui,
+struct DropdownSpec<'a> {
     menu_title: &'static str,
-    title: &str,
-    description: &str,
-    options: &[String],
+    title: &'a str,
+    description: &'a str,
+    options: &'a [String],
     current_idx: usize,
-    room_for: &'static str,
-) -> Option<usize> {
-    let current_label = options.get(current_idx).cloned().unwrap_or_default();
+}
+
+fn card_dropdown_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, spec: &DropdownSpec<'_>) -> Option<usize> {
+    let current_label = spec.options.get(spec.current_idx).cloned().unwrap_or_default();
     let mut picked = None;
-    setting_row(ui, title, description, |ui| {
-        let trigger = Button::new(current_label).trailing_icon(IconId::new("chevron_down")).variant(Variant::SECONDARY).room_for(room_for).show(ui);
-        let _ = Menu::new(menu_title).values().opened_by(&trigger.response, Trigger::Press).show(ui, |ui, _| {
-            for (idx, label) in options.iter().enumerate() {
-                if MenuItem::new(label.clone()).radio_mark(idx == current_idx).show(ui).ran && idx != current_idx {
+    card_setting_row(ui, first, palette, spec.title, spec.description, |ui| {
+        let trigger = Button::new(current_label).trailing_icon(IconId::new("chevron_down")).variant(Variant::SECONDARY).show(ui);
+        let _ = Menu::new(spec.menu_title).values().opened_by(&trigger.response, Trigger::Press).show(ui, |ui, _| {
+            for (idx, label) in spec.options.iter().enumerate() {
+                if MenuItem::new(label.clone()).radio_mark(idx == spec.current_idx).show(ui).ran && idx != spec.current_idx {
                     picked = Some(idx);
                 }
             }
@@ -300,274 +421,397 @@ fn dropdown_setting_row(
     picked
 }
 
-fn render_appearance_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
-    let mode_labels = vec![String::from("System"), String::from("Light"), String::from("Dark")];
-    let current_mode: usize = match snap.mode {
-        ModeChoice::System => 0,
-        ModeChoice::Light => 1,
-        ModeChoice::Dark => 2,
-    };
-    if let Some(picked_mode) = dropdown_setting_row(
-        ui,
-        "Color Mode",
-        "Color Mode",
-        "Choose Light, Dark, or follow the operating system.",
-        &mode_labels,
-        current_mode,
-        "System",
-    ) {
-        let mode = match picked_mode {
-            1 => ModeChoice::Light,
-            2 => ModeChoice::Dark,
-            _ => ModeChoice::System,
-        };
-        actions.push(SettingsAction::SetMode(mode));
-    }
-
-    let all_themes = builtins();
-    let theme_labels: Vec<String> = all_themes.iter().map(|t| t.name.clone()).collect();
-    let current_theme = all_themes.iter().position(|t| t.id == snap.theme_id).unwrap_or(0);
-    if let Some(picked_theme) = dropdown_setting_row(
-        ui,
-        "Suite Theme",
-        "ArtCraft Suite Theme",
-        "Shared palette synced live with other ArtCraft applications.",
-        &theme_labels,
-        current_theme,
-        "VectorCraft Modern",
-    ) {
-        actions.push(SettingsAction::PickTheme(picked_theme));
-    }
-
-    let accent_labels: Vec<String> = ACCENT_PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect();
-    let current_accent = ACCENT_PRESETS.iter().position(|(name, _)| *name == snap.accent_preset).unwrap_or(0);
-    if let Some(picked_accent) = dropdown_setting_row(
-        ui,
-        "Accent Color",
-        "Accent Color",
-        "Override the active theme's accent ramp with automatic WCAG contrast checks.",
-        &accent_labels,
-        current_accent,
-        "Stationery Teal",
-    ) {
-        actions.push(SettingsAction::SetAccentPreset(ACCENT_PRESETS[picked_accent].0.to_owned()));
-    }
-
-    let density_labels = vec![String::from("Compact"), String::from("Comfortable")];
-    let current_density = usize::from(snap.density == Size::Comfortable);
-    if let Some(picked_density) = dropdown_setting_row(
-        ui,
-        "UI Density",
-        "Interface Density",
-        "Adjust spacing and control height across bars, menus, and panels.",
-        &density_labels,
-        current_density,
-        "Comfortable",
-    ) {
-        actions.push(SettingsAction::SetDensity(if picked_density == 1 { Size::Comfortable } else { Size::Compact }));
-    }
-
-    if let Some(high) = switch_setting_row(
-        ui,
-        "settings_high_contrast",
-        "High Contrast",
-        "Increase text and border contrast for improved legibility.",
-        snap.contrast == ContrastChoice::High,
-    ) {
-        actions.push(SettingsAction::SetHighContrast(high));
-    }
-}
-
-fn render_editor_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
-    let mut font_labels = vec![String::from("System Default")];
-    for font in available_mono_fonts() {
-        font_labels.push(font.label.clone());
-    }
-    let current_font_idx = font_labels.iter().position(|l| l == &snap.font_family).unwrap_or(0);
-    if let Some(picked_font) = dropdown_setting_row(
-        ui,
-        "Font Family",
-        "Editor Font Family",
-        "Choose an OS-installed monospace font for the editor canvas.",
-        &font_labels,
-        current_font_idx,
-        "JetBrains Mono",
-    ) {
-        actions.push(SettingsAction::SetFontFamily(font_labels[picked_font].clone()));
-    }
-
-    setting_row(ui, "Font Size", "Editor monospace typography size (9–32 pt).", |ui| {
-        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            if Button::new("-").variant(Variant::SECONDARY).tooltip("Decrease Font Size").show(ui).clicked() {
-                actions.push(SettingsAction::SetFontSize((snap.editor.font_size - 1.0).max(9.0)));
+fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    let show_theme_card = matches_filter(filter, &["appearance", "color mode", "dark", "light", "theme", "suite", "accent"]);
+    if show_theme_card {
+        grouped_card(ui, "Theme & Colors", palette, |ui| {
+            let mut first = true;
+            if matches_filter(filter, &["color mode", "dark", "light", "system", "appearance"]) {
+                let mode_labels = vec![String::from("System"), String::from("Light"), String::from("Dark")];
+                let current_mode: usize = match snap.mode {
+                    ModeChoice::System => 0,
+                    ModeChoice::Light => 1,
+                    ModeChoice::Dark => 2,
+                };
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Color Mode",
+                        title: "Color Mode",
+                        description: "Choose Light, Dark, or follow the operating system.",
+                        options: &mode_labels,
+                        current_idx: current_mode,
+                    },
+                ) {
+                    let mode = match picked {
+                        1 => ModeChoice::Light,
+                        2 => ModeChoice::Dark,
+                        _ => ModeChoice::System,
+                    };
+                    actions.push(SettingsAction::SetMode(mode));
+                }
             }
-            let _ = Text::new(format!("{:.0} pt", snap.editor.font_size)).sample("14 pt").show(ui);
-            if Button::new("+").variant(Variant::SECONDARY).tooltip("Increase Font Size").show(ui).clicked() {
-                actions.push(SettingsAction::SetFontSize((snap.editor.font_size + 1.0).min(32.0)));
+
+            if matches_filter(filter, &["suite theme", "artcraft", "pro", "graphite", "solarized", "appearance"]) {
+                let all_themes = builtins();
+                let theme_labels: Vec<String> = all_themes.iter().map(|t| t.name.clone()).collect();
+                let current_theme = all_themes.iter().position(|t| t.id == snap.theme_id).unwrap_or(0);
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Suite Theme",
+                        title: "ArtCraft Suite Theme",
+                        description: "Shared color palette synchronized across all ArtCraft apps.",
+                        options: &theme_labels,
+                        current_idx: current_theme,
+                    },
+                ) {
+                    actions.push(SettingsAction::PickTheme(picked));
+                }
             }
-            if Button::new("Reset").variant(Variant::GHOST).tooltip("Reset to 14 pt").show(ui).clicked() {
-                actions.push(SettingsAction::SetFontSize(14.0));
+
+            if matches_filter(filter, &["accent", "color", "teal", "blue", "emerald", "appearance"]) {
+                let accent_labels: Vec<String> = ACCENT_PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect();
+                let current_accent = ACCENT_PRESETS.iter().position(|(name, _)| *name == snap.accent_preset).unwrap_or(0);
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Accent Color",
+                        title: "Accent Color",
+                        description: "Override the theme accent ramp with automatic WCAG contrast checks.",
+                        options: &accent_labels,
+                        current_idx: current_accent,
+                    },
+                ) {
+                    actions.push(SettingsAction::SetAccentPreset(ACCENT_PRESETS[picked].0.to_owned()));
+                }
             }
         });
-    });
-
-    let lh_labels: Vec<String> = LINE_HEIGHT_PRESETS.iter().map(|(label, _)| (*label).to_owned()).collect();
-    let current_lh = LINE_HEIGHT_PRESETS
-        .iter()
-        .enumerate()
-        .min_by(|(_, (_, a)), (_, (_, b))| (a - snap.editor.line_height_scale).abs().total_cmp(&(b - snap.editor.line_height_scale).abs()))
-        .map_or(1, |(idx, _)| idx);
-    if let Some(picked_lh) = dropdown_setting_row(
-        ui,
-        "Line Height",
-        "Line Height",
-        "Vertical spacing multiplier between editor text lines.",
-        &lh_labels,
-        current_lh,
-        "Standard (1.48×)",
-    ) {
-        actions.push(SettingsAction::SetLineHeight(LINE_HEIGHT_PRESETS[picked_lh].1));
     }
 
-    let tab_values = [2usize, 4, 8];
-    let tab_labels = vec![String::from("2 spaces"), String::from("4 spaces"), String::from("8 spaces")];
-    let current_tab_idx = tab_values.iter().position(|&w| w == snap.editor.tab_width).unwrap_or(1);
-    if let Some(picked) = dropdown_setting_row(
-        ui,
-        "Tab Width",
-        "Tab Width",
-        "Number of spaces displayed per indentation stop.",
-        &tab_labels,
-        current_tab_idx,
-        "4 spaces",
-    ) {
-        actions.push(SettingsAction::SetTabWidth(tab_values[picked]));
-    }
+    let show_interface_card = matches_filter(filter, &["density", "compact", "comfortable", "high contrast", "accessibility", "interface"]);
+    if show_interface_card {
+        grouped_card(ui, "Interface & Accessibility", palette, |ui| {
+            let mut first = true;
+            if matches_filter(filter, &["density", "compact", "comfortable", "interface"]) {
+                let density_labels = vec![String::from("Compact"), String::from("Comfortable")];
+                let current_density = usize::from(snap.density == Size::Comfortable);
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Interface Density",
+                        title: "Interface Density",
+                        description: "Adjust spacing and control heights across menus, bars, and panels.",
+                        options: &density_labels,
+                        current_idx: current_density,
+                    },
+                ) {
+                    actions.push(SettingsAction::SetDensity(if picked == 1 { Size::Comfortable } else { Size::Compact }));
+                }
+            }
 
-    if let Some(wrap) =
-        switch_setting_row(ui, "settings_word_wrap", "Word Wrap", "Wrap long lines within the editor viewport width.", snap.editor.word_wrap)
-    {
-        actions.push(SettingsAction::SetWordWrap(wrap));
-    }
-
-    if let Some(gutter) =
-        switch_setting_row(ui, "settings_line_numbers", "Line Numbers", "Show the line-number and code-folding gutter.", snap.editor.show_gutter)
-    {
-        actions.push(SettingsAction::SetShowGutter(gutter));
-    }
-
-    if let Some(ws) = switch_setting_row(
-        ui,
-        "settings_whitespace",
-        "Show Whitespace",
-        "Render subtle dots and arrows for spaces and tab characters.",
-        snap.editor.show_whitespace,
-    ) {
-        actions.push(SettingsAction::SetShowWhitespace(ws));
-    }
-
-    if let Some(expand) = switch_setting_row(
-        ui,
-        "settings_expand_tabs",
-        "Insert Spaces for Tab",
-        "Insert soft spaces instead of a literal tab character when pressing Tab.",
-        snap.editor.expand_tabs,
-    ) {
-        actions.push(SettingsAction::SetExpandTabs(expand));
+            if matches_filter(filter, &["high contrast", "accessibility", "contrast"])
+                && let Some(high) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_high_contrast",
+                    "High Contrast",
+                    "Boost text and border contrast for improved legibility.",
+                    snap.contrast == ContrastChoice::High,
+                )
+            {
+                actions.push(SettingsAction::SetHighContrast(high));
+            }
+        });
     }
 }
 
-fn render_workspace_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
-    if let Some(sync) = switch_setting_row(
-        ui,
-        "settings_sync_scroll",
-        "Sync Scroll Across Split Panes",
-        "Synchronize vertical scroll offsets across side-by-side panes.",
-        snap.sync_scroll,
-    ) {
-        actions.push(SettingsAction::SetSyncScroll(sync));
+fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    let show_typo = matches_filter(filter, &["font", "size", "line height", "typography", "editor"]);
+    if show_typo {
+        grouped_card(ui, "Typography", palette, |ui| {
+            let mut first = true;
+            if matches_filter(filter, &["font family", "monospace", "cascadia", "consolas", "jetbrains", "typography", "editor"]) {
+                let mut font_labels = vec![String::from("System Default")];
+                for font in available_mono_fonts() {
+                    font_labels.push(font.label.clone());
+                }
+                let current_font_idx = font_labels.iter().position(|l| l == &snap.font_family).unwrap_or(0);
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Font Family",
+                        title: "Editor Font Family",
+                        description: "Choose an OS-installed monospace font for the editor canvas.",
+                        options: &font_labels,
+                        current_idx: current_font_idx,
+                    },
+                ) {
+                    actions.push(SettingsAction::SetFontFamily(font_labels[picked].clone()));
+                }
+            }
+
+            if matches_filter(filter, &["font size", "zoom", "typography", "editor"]) {
+                card_setting_row(ui, &mut first, palette, "Font Size", "Editor monospace typography size (9–32 pt).", |ui| {
+                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        if Button::new("-").variant(Variant::SECONDARY).tooltip("Decrease Font Size").show(ui).clicked() {
+                            actions.push(SettingsAction::SetFontSize((snap.editor.font_size - 1.0).max(9.0)));
+                        }
+                        let _ = Text::new(format!("{:.0} pt", snap.editor.font_size)).sample("14 pt").show(ui);
+                        if Button::new("+").variant(Variant::SECONDARY).tooltip("Increase Font Size").show(ui).clicked() {
+                            actions.push(SettingsAction::SetFontSize((snap.editor.font_size + 1.0).min(32.0)));
+                        }
+                        if Button::new("Reset").variant(Variant::GHOST).tooltip("Reset to 14 pt").show(ui).clicked() {
+                            actions.push(SettingsAction::SetFontSize(14.0));
+                        }
+                    });
+                });
+            }
+
+            if matches_filter(filter, &["line height", "spacing", "typography", "editor"]) {
+                let lh_labels: Vec<String> = LINE_HEIGHT_PRESETS.iter().map(|(label, _)| (*label).to_owned()).collect();
+                let current_lh = LINE_HEIGHT_PRESETS
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, (_, a)), (_, (_, b))| {
+                        (a - snap.editor.line_height_scale).abs().total_cmp(&(b - snap.editor.line_height_scale).abs())
+                    })
+                    .map_or(1, |(idx, _)| idx);
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Line Height",
+                        title: "Line Height",
+                        description: "Vertical spacing multiplier between editor lines.",
+                        options: &lh_labels,
+                        current_idx: current_lh,
+                    },
+                ) {
+                    actions.push(SettingsAction::SetLineHeight(LINE_HEIGHT_PRESETS[picked].1));
+                }
+            }
+        });
     }
 
-    if let Some(tree) = switch_setting_row(
-        ui,
-        "settings_file_tree",
-        "Workspace File Tree",
-        "Show the collapsible workspace folder explorer sidebar (Ctrl+B).",
-        snap.file_tree_open,
-    ) {
-        actions.push(SettingsAction::SetFileTreeOpen(tree));
+    let show_editing = matches_filter(filter, &["tab", "wrap", "line numbers", "gutter", "whitespace", "spaces", "editor"]);
+    if show_editing {
+        grouped_card(ui, "Formatting & Guides", palette, |ui| {
+            let mut first = true;
+            if matches_filter(filter, &["tab width", "indent", "spaces", "editor"]) {
+                let tab_values = [2usize, 4, 8];
+                let tab_labels = vec![String::from("2 spaces"), String::from("4 spaces"), String::from("8 spaces")];
+                let current_tab_idx = tab_values.iter().position(|&w| w == snap.editor.tab_width).unwrap_or(1);
+                if let Some(picked) = card_dropdown_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    &DropdownSpec {
+                        menu_title: "Tab Width",
+                        title: "Tab Width",
+                        description: "Number of spaces displayed per indentation stop.",
+                        options: &tab_labels,
+                        current_idx: current_tab_idx,
+                    },
+                ) {
+                    actions.push(SettingsAction::SetTabWidth(tab_values[picked]));
+                }
+            }
+
+            if matches_filter(filter, &["word wrap", "wrap", "editor"])
+                && let Some(wrap) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_word_wrap",
+                    "Word Wrap",
+                    "Wrap long lines within the editor viewport width.",
+                    snap.editor.word_wrap,
+                )
+            {
+                actions.push(SettingsAction::SetWordWrap(wrap));
+            }
+
+            if matches_filter(filter, &["line numbers", "gutter", "fold", "editor"])
+                && let Some(gutter) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_line_numbers",
+                    "Line Numbers",
+                    "Show the line-number and code-folding gutter.",
+                    snap.editor.show_gutter,
+                )
+            {
+                actions.push(SettingsAction::SetShowGutter(gutter));
+            }
+
+            if matches_filter(filter, &["whitespace", "spaces", "tabs", "editor"])
+                && let Some(ws) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_whitespace",
+                    "Show Whitespace",
+                    "Render subtle dots and arrows for spaces and tab characters.",
+                    snap.editor.show_whitespace,
+                )
+            {
+                actions.push(SettingsAction::SetShowWhitespace(ws));
+            }
+
+            if matches_filter(filter, &["insert spaces", "expand tabs", "tab", "editor"])
+                && let Some(expand) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_expand_tabs",
+                    "Insert Spaces for Tab",
+                    "Insert soft spaces instead of a literal tab character when pressing Tab.",
+                    snap.editor.expand_tabs,
+                )
+            {
+                actions.push(SettingsAction::SetExpandTabs(expand));
+            }
+        });
     }
-
-    setting_row(
-        ui,
-        "Large File Protection",
-        "Auto-activates above 16 MiB with zero-copy Rope streaming search and 8,192-char viewport line slicing.",
-        |ui| {
-            let _ = Badge::new("Automatic · 16 MiB").variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
-        },
-    );
-
-    setting_row(
-        ui,
-        "Drag-to-Split Gestures",
-        "Drag any tab toward a pane edge (left, right, top, or bottom) to split directly from the tab bar.",
-        |ui| {
-            let _ = Badge::new("Enabled").variant(Variant::look(Emphasis::Soft, Tone::Good)).show(ui);
-        },
-    );
 }
 
-fn render_windows_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
+fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    if matches_filter(filter, &["sync scroll", "split", "file tree", "workspace", "sidebar"]) {
+        grouped_card(ui, "Split View & Navigation", palette, |ui| {
+            let mut first = true;
+            if matches_filter(filter, &["sync scroll", "split", "workspace"])
+                && let Some(sync) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_sync_scroll",
+                    "Sync Scroll Across Split Panes",
+                    "Synchronize vertical scroll offsets across side-by-side panes.",
+                    snap.sync_scroll,
+                )
+            {
+                actions.push(SettingsAction::SetSyncScroll(sync));
+            }
+
+            if matches_filter(filter, &["file tree", "explorer", "sidebar", "workspace"])
+                && let Some(tree) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_file_tree",
+                    "Workspace File Tree",
+                    "Show the collapsible workspace folder explorer sidebar (Ctrl+B).",
+                    snap.file_tree_open,
+                )
+            {
+                actions.push(SettingsAction::SetFileTreeOpen(tree));
+            }
+        });
+    }
+
+    if matches_filter(filter, &["large file", "performance", "drag", "split", "workspace"]) {
+        grouped_card(ui, "Performance Safeguards", palette, |ui| {
+            let mut first = true;
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                "Large File Protection",
+                "Auto-activates above 16 MiB with zero-copy Rope streaming search and 8,192-char line slicing.",
+                |ui| {
+                    let _ = Badge::new("Automatic · 16 MiB").variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
+                },
+            );
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                "Drag-to-Split Gestures",
+                "Drag any tab toward a pane edge to split directly from the tab bar; drag back to merge.",
+                |ui| {
+                    let _ = Badge::new("Enabled").variant(Variant::look(Emphasis::Soft, Tone::Good)).show(ui);
+                },
+            );
+        });
+    }
+}
+
+fn render_windows_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    if !matches_filter(filter, &["windows", "explorer", "context menu", "hkcu", "register", "textcraft"]) {
+        return;
+    }
+
     let (status_badge, badge_tone) = match &snap.shell_status {
         ShellIntegrationStatus::Registered { .. } => ("Registered", Tone::Good),
         ShellIntegrationStatus::NotRegistered => ("Not Registered", Tone::Neutral),
         ShellIntegrationStatus::UnsupportedPlatform => ("Windows Only", Tone::Neutral),
     };
 
-    setting_row(
-        ui,
-        "Explorer Context Menu",
-        &format!("Adds \"{DEFAULT_CONTEXT_MENU_LABEL}\" under HKCU (no admin required) to Windows Explorer."),
-        |ui| {
-            let _ = Badge::new(status_badge).variant(Variant::look(Emphasis::Soft, badge_tone)).show(ui);
-        },
-    );
+    grouped_card(ui, "Windows Explorer Context Menu", palette, |ui| {
+        let mut first = true;
+        card_setting_row(
+            ui,
+            &mut first,
+            palette,
+            "Context Menu Status",
+            &format!("Adds \"{DEFAULT_CONTEXT_MENU_LABEL}\" under HKCU (no admin required) to Windows Explorer."),
+            |ui| {
+                let _ = Badge::new(status_badge).variant(Variant::look(Emphasis::Soft, badge_tone)).show(ui);
+            },
+        );
 
-    if !matches!(snap.shell_status, ShellIntegrationStatus::UnsupportedPlatform) {
-        let is_registered = snap.shell_status.is_registered();
-        setting_row(ui, "Registration", "Register or cleanly remove only TextCraft's per-user registry keys.", |ui| {
-            let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                let register_variant = if is_registered { Variant::SECONDARY } else { Variant::PRIMARY };
-                let register_label = if is_registered {
-                    format!("Re-register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
-                } else {
-                    format!("Register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
-                };
-                if Button::new(register_label).variant(register_variant).show(ui).clicked() {
-                    actions.push(SettingsAction::RegisterShellContextMenu);
-                }
-                if Button::new("Unregister").variant(Variant::GHOST).enabled(is_registered).show(ui).clicked() {
-                    actions.push(SettingsAction::UnregisterShellContextMenu);
-                }
+        if !matches!(snap.shell_status, ShellIntegrationStatus::UnsupportedPlatform) {
+            let is_registered = snap.shell_status.is_registered();
+            card_setting_row(ui, &mut first, palette, "Registration", "Register or cleanly remove only TextCraft's per-user registry keys.", |ui| {
+                let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    let register_variant = if is_registered { Variant::SECONDARY } else { Variant::PRIMARY };
+                    let register_label = if is_registered {
+                        format!("Re-register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
+                    } else {
+                        format!("Register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
+                    };
+                    if Button::new(register_label).variant(register_variant).show(ui).clicked() {
+                        actions.push(SettingsAction::RegisterShellContextMenu);
+                    }
+                    if Button::new("Unregister").variant(Variant::GHOST).enabled(is_registered).show(ui).clicked() {
+                        actions.push(SettingsAction::UnregisterShellContextMenu);
+                    }
+                });
             });
-        });
-    }
+        }
 
-    setting_row(
-        ui,
-        "Scoped Text Formats",
-        "Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched).",
-        |ui| {
-            let _ = Badge::new(format!("{} formats", COMMON_TEXT_EXTENSIONS.len())).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
-        },
-    );
+        card_setting_row(
+            ui,
+            &mut first,
+            palette,
+            "Scoped Text Formats",
+            "Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched).",
+            |ui| {
+                let _ =
+                    Badge::new(format!("{} formats", COMMON_TEXT_EXTENSIONS.len())).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
+            },
+        );
+    });
 
     if let ShellIntegrationStatus::Registered { command } = &snap.shell_status {
-        ui.add_space(10.0);
         let _ = Text::new(format!("Active command: {command}")).shade(Shade::Muted).show(ui);
     }
     if let Some(feedback) = &snap.shell_feedback {
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         let _ = Text::new(feedback.clone()).shade(Shade::Muted).show(ui);
     }
 }
