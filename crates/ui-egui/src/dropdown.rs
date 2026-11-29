@@ -10,7 +10,7 @@ use egui::{
 
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
-use crate::tooltip::paint_smooth_rounded_rect;
+use crate::ui_kit::paint_smooth_rounded_rect;
 
 const CARD_RADIUS: u8 = 12;
 const ROW_RADIUS: u8 = 8;

@@ -21,6 +21,7 @@ pub mod single_instance;
 pub mod split;
 pub mod storage;
 pub mod tooltip;
+pub mod ui_kit;
 pub mod watcher;
 
 use std::cell::RefCell;
@@ -66,8 +67,8 @@ use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextA
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::dropdown::{
-    DropdownConfig, DropdownEntry, MenuRow, PopupPlacement, RowHighlight, TopMenu, chrome_bar_hover_bg, is_dropdown_open, show_dropdown_popup,
-    show_unified_menu_bar, toggle_dropdown,
+    DropdownConfig, DropdownEntry, MenuRow, PopupPlacement, RowHighlight, TopMenu, is_dropdown_open, show_dropdown_popup, show_unified_menu_bar,
+    toggle_dropdown,
 };
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
@@ -83,7 +84,8 @@ use crate::storage::{
     PersistedSettings, SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file,
     save_persisted_settings,
 };
-use crate::tooltip::{TooltipPlacement, paint_smooth_rounded_rect, show_codex_tooltip_placed};
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
+use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 use crate::watcher::FileWatcher;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
@@ -1808,7 +1810,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            paint_smooth_rounded_rect(ui.painter(), rect, 7.0, chrome_bar_hover_bg(&palette), egui::Stroke::NONE);
+            paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.chrome_hover_bg, egui::Stroke::NONE);
         }
         let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, palette.text_normal);

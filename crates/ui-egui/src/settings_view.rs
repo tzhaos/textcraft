@@ -17,8 +17,9 @@ use crate::dropdown::show_select_dropdown;
 use crate::editor_view::EditorConfig;
 use crate::fonts::available_mono_fonts;
 use crate::i18n::{LanguagePref, tr, tr_fmt};
-use crate::palette::EditorPalette;
+use crate::palette::{EditorPalette, blend_rgb};
 use crate::tooltip::show_codex_tooltip;
+use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
 /// Reserved virtual [`DocumentId`] representing the built-in Settings tab inside any tab strip.
 pub const SETTINGS_DOC_ID: DocumentId = DocumentId(u64::MAX);
@@ -26,7 +27,6 @@ pub const SETTINGS_DOC_ID: DocumentId = DocumentId(u64::MAX);
 const SIDEBAR_WIDTH: f32 = 228.0;
 const CONTENT_MAX_WIDTH: f32 = 720.0;
 const NAV_ITEM_HEIGHT: f32 = 34.0;
-const NAV_ITEM_RADIUS: u8 = 8;
 const CARD_RADIUS: u8 = 12;
 const SETTINGS_SEARCH_KEY: &str = "textcraft_settings_search_query";
 
@@ -195,11 +195,6 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
     actions
 }
 
-fn blend_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
-    let mix = |x: u8, y: u8| -> u8 { (f32::from(x) * (1.0 - t) + f32::from(y) * t).round().clamp(0.0, 255.0) as u8 };
-    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
-}
-
 fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection, query: &mut String, palette: &EditorPalette) {
     let inner = sidebar_rect.shrink2(Vec2::new(14.0, 18.0));
     let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
@@ -209,7 +204,7 @@ fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection,
             Pos2::new(title_rect.min.x + 6.0, title_rect.center().y),
             egui::Align2::LEFT_CENTER,
             tr("Settings"),
-            FontId::proportional(17.0),
+            UiType::proportional(UiType::SIDEBAR_TITLE),
             palette.text_normal,
         );
         ui.add_space(10.0);
@@ -258,9 +253,9 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
     };
 
     if is_active {
-        ui.painter().rect_filled(item_rect, CornerRadius::same(NAV_ITEM_RADIUS), active_fill);
+        paint_smooth_rounded_rect(ui.painter(), item_rect, UiRadius::CONTROL, active_fill, Stroke::NONE);
     } else if hovered {
-        ui.painter().rect_filled(item_rect, CornerRadius::same(NAV_ITEM_RADIUS), hover_fill);
+        paint_smooth_rounded_rect(ui.painter(), item_rect, UiRadius::CONTROL, hover_fill, Stroke::NONE);
     }
 
     let ink = if is_active || hovered { palette.text_normal } else { palette.text_muted };
@@ -333,12 +328,8 @@ fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalette, body: i
     );
     ui.add_space(6.0);
 
-    let card_fill = if palette.is_dark { palette.raised_bg } else { Color32::WHITE };
-    let card_border = if palette.is_dark {
-        blend_rgb(palette.raised_bg, palette.text_normal, 0.12)
-    } else {
-        blend_rgb(palette.chrome_bg, palette.text_normal, 0.11)
-    };
+    let card_fill = palette.card_bg;
+    let card_border = palette.card_border;
 
     Frame::new()
         .fill(card_fill)
@@ -354,9 +345,8 @@ fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalette, body: i
 
 fn card_row_divider(ui: &mut Ui, palette: &EditorPalette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    let line_color =
-        if palette.is_dark { blend_rgb(palette.raised_bg, palette.text_normal, 0.08) } else { blend_rgb(Color32::WHITE, palette.text_normal, 0.08) };
-    ui.painter().line_segment([Pos2::new(rect.min.x, rect.center().y), Pos2::new(rect.max.x, rect.center().y)], Stroke::new(1.0, line_color));
+    ui.painter()
+        .line_segment([Pos2::new(rect.min.x, rect.center().y), Pos2::new(rect.max.x, rect.center().y)], Stroke::new(1.0, palette.card_divider));
 }
 
 /// Renders one clean two-column setting row inside a grouped card.

@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
-use egui::epaint::PathShape;
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, Response, Shadow, Stroke, Ui, Vec2};
 
 use crate::palette::EditorPalette;
+use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect, update_temp_state};
 
 const TOOLTIP_STATE_KEY: &str = "textcraft_codex_tooltip_hover_state";
 const HOVER_DELAY_SECS: f64 = 0.24;
@@ -87,55 +87,26 @@ pub fn show_codex_tooltip_rect(
     }
 
     let state_id = Id::NULL.with(TOOLTIP_STATE_KEY);
-    let mut tracker = ctx.data(|d| d.get_temp::<HoverTracker>(state_id)).unwrap_or_default();
-    let switched_while_warm = now - tracker.last_visible_at <= HANDOFF_WINDOW_SECS;
-
-    if tracker.active_id != Some(anchor_id) {
-        tracker.active_id = Some(anchor_id);
-        tracker.hover_since = if switched_while_warm { now - HOVER_DELAY_SECS } else { now };
-    }
-
-    let elapsed = now - tracker.hover_since;
-    if elapsed < HOVER_DELAY_SECS {
-        ctx.data_mut(|d| d.insert_temp(state_id, tracker));
-        let remaining = (HOVER_DELAY_SECS - elapsed).max(0.016);
-        ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+    let ready = update_temp_state::<HoverTracker, bool>(ctx, state_id, |tracker| {
+        let switched_while_warm = now - tracker.last_visible_at <= HANDOFF_WINDOW_SECS;
+        if tracker.active_id != Some(anchor_id) {
+            tracker.active_id = Some(anchor_id);
+            tracker.hover_since = if switched_while_warm { now - HOVER_DELAY_SECS } else { now };
+        }
+        let elapsed = now - tracker.hover_since;
+        if elapsed < HOVER_DELAY_SECS {
+            let remaining = (HOVER_DELAY_SECS - elapsed).max(0.016);
+            ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+            return false;
+        }
+        tracker.last_visible_at = now;
+        true
+    });
+    if !ready {
         return;
     }
-
-    tracker.last_visible_at = now;
-    ctx.data_mut(|d| d.insert_temp(state_id, tracker));
 
     paint_tooltip_pill(ctx, anchor_id, anchor_rect, label, shortcut, placement, palette);
-}
-
-/// Paints a high-resolution anti-aliased rounded rectangle (16 arc segments per corner, <0.02px
-/// chord deviation) to eliminate the polygonal faceting of `egui`'s default coarse corner tessellation.
-pub fn paint_smooth_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32, stroke: Stroke) {
-    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
-    if r <= 0.5 {
-        painter.rect_filled(rect, 0.0, fill);
-        if stroke.width > 0.0 {
-            painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
-        }
-        return;
-    }
-    const SEGMENTS_PER_CORNER: usize = 16;
-    let mut pts = Vec::with_capacity((SEGMENTS_PER_CORNER + 1) * 4);
-    let corners = [
-        (Pos2::new(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0),
-        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0, std::f32::consts::FRAC_PI_2),
-        (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
-        (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, std::f32::consts::PI + std::f32::consts::FRAC_PI_2),
-    ];
-    for (center, start_angle, end_angle) in corners {
-        for i in 0..=SEGMENTS_PER_CORNER {
-            let t = i as f32 / SEGMENTS_PER_CORNER as f32;
-            let angle = start_angle + (end_angle - start_angle) * t;
-            pts.push(Pos2::new(center.x + r * angle.cos(), center.y + r * angle.sin()));
-        }
-    }
-    painter.add(PathShape::convex_polygon(pts, fill, stroke));
 }
 
 fn paint_tooltip_pill(
@@ -147,8 +118,8 @@ fn paint_tooltip_pill(
     placement: TooltipPlacement,
     palette: &EditorPalette,
 ) {
-    let label_font = FontId::proportional(13.0);
-    let key_font = FontId::proportional(12.0);
+    let label_font = UiType::proportional(UiType::TOOLTIP);
+    let key_font = UiType::proportional(UiType::CAPTION);
     let label_color = Color32::from_rgb(248, 249, 252);
     let key_color = Color32::from_rgb(232, 236, 244);
 
@@ -189,7 +160,7 @@ fn paint_tooltip_pill(
             let painter = ui.painter();
             let shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(shadow_alpha) };
             painter.add(shadow.as_shape(rect, CornerRadius::same(10)));
-            paint_smooth_rounded_rect(painter, rect, 10.0, bg, border);
+            paint_smooth_rounded_rect(painter, rect, UiRadius::TOOLTIP, bg, border);
 
             let label_pos = Pos2::new(rect.min.x + pad_l, rect.center().y - label_galley.size().y * 0.5);
             painter.galley(label_pos, label_galley, label_color);
@@ -197,8 +168,8 @@ fn paint_tooltip_pill(
             if let (Some(kg), Some(ks)) = (key_galley, key_size) {
                 let key_x = rect.max.x - pad_r - ks.x;
                 let key_rect = Rect::from_min_size(Pos2::new(key_x, rect.center().y - ks.y * 0.5), ks);
-                paint_smooth_rounded_rect(painter, key_rect, 6.0, key_bg, Stroke::NONE);
-                painter.text(key_rect.center(), Align2::CENTER_CENTER, kg.text(), FontId::proportional(12.0), key_color);
+                paint_smooth_rounded_rect(painter, key_rect, UiRadius::SM, key_bg, Stroke::NONE);
+                painter.text(key_rect.center(), Align2::CENTER_CENTER, kg.text(), FontId::proportional(UiType::CAPTION), key_color);
             }
         });
     ctx.move_to_top(area.response.layer_id);

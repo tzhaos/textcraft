@@ -8,6 +8,7 @@ use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Key, Margin, Orde
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
+use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
 /// High-level workbench command invokable from the Command Palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,14 +260,14 @@ pub fn show_command_palette(ctx: &egui::Context, state: &mut CommandPaletteState
             }
         });
 
-    let opaque_bg = Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b());
+    let opaque_bg = palette.card_bg;
     let modal_w = 540.0f32.min((screen.width() - 32.0).max(320.0));
     let modal_pos = Pos2::new((screen.min.x + (screen.width() - modal_w) * 0.5).round(), screen.min.y + 58.0);
     let modal =
         Area::new(egui::Id::NULL.with("textcraft_command_palette")).order(Order::Tooltip).fade_in(false).fixed_pos(modal_pos).show(ctx, |ui| {
             let frame = Frame::NONE
                 .fill(opaque_bg)
-                .stroke(Stroke::new(1.0, palette.border))
+                .stroke(Stroke::new(1.0, palette.card_border))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
                 .inner_margin(Margin::same(10));
@@ -312,7 +313,7 @@ fn render_palette_list(
     if ui.is_sizing_pass() {
         return;
     }
-    let row_font = FontId::proportional(13.5);
+    let row_font = UiType::proportional(UiType::BODY);
     let key_font = FontId::monospace(11.5);
     let row_height = 28.0;
 
@@ -327,9 +328,9 @@ fn render_palette_list(
 
             let painter = ui.painter_at(rect);
             if is_sel {
-                painter.rect_filled(rect, CornerRadius::same(8), palette.caret);
+                paint_smooth_rounded_rect(&painter, rect, UiRadius::CONTROL, palette.caret, Stroke::NONE);
             } else if resp.hovered() {
-                painter.rect_filled(rect, CornerRadius::same(8), palette.hover_bg);
+                paint_smooth_rounded_rect(&painter, rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
             }
 
             let mid_y = rect.center().y;

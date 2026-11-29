@@ -12,9 +12,16 @@ pub fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// Linearly blends `base` toward `target` by `factor` in `0.0..=1.0`, returning an opaque sRGB color.
+#[must_use]
+pub fn blend_rgb(base: Color32, target: Color32, factor: f32) -> Color32 {
+    let t = factor.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| -> u8 { (f32::from(a) * (1.0 - t) + f32::from(b) * t).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgb(mix(base.r(), target.r()), mix(base.g(), target.g()), mix(base.b(), target.b()))
+}
+
 fn opaque_blend(fg: Color32, bg: Color32, alpha: f32) -> Color32 {
-    let mix = |a: u8, b: u8| -> u8 { (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8 };
-    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+    blend_rgb(bg, fg, alpha)
 }
 
 fn to_opaque_color32(c: Rgba, base: Rgba) -> Color32 {
@@ -64,8 +71,24 @@ pub struct EditorPalette {
     pub border: Color32,
     /// Surface chrome for bars (`surface.chrome`).
     pub chrome_bg: Color32,
+    /// Distinct pill hover fill over chrome surfaces (TitleBar & Status Bar).
+    pub chrome_hover_bg: Color32,
     /// Raised popup fill (`surface.raised`).
     pub raised_bg: Color32,
+    /// Opaque floating card / Settings grouped card surface.
+    pub card_bg: Color32,
+    /// Subtle 1px floating card & Settings card border.
+    pub card_border: Color32,
+    /// Soft rounded-rectangle row hover fill inside cards and menus.
+    pub card_row_hover_bg: Color32,
+    /// Hairline horizontal divider inside cards and menus.
+    pub card_divider: Color32,
+    /// Soft filled control trigger background (Select dropdowns, search pills).
+    pub control_fill: Color32,
+    /// Hovered/active soft control trigger background.
+    pub control_hover_fill: Color32,
+    /// Delicate 1px control trigger border.
+    pub control_border: Color32,
     /// Neutral hover fill (`state.hover`).
     pub hover_bg: Color32,
     /// Primary text ink (`text.normal`).
@@ -156,6 +179,18 @@ impl EditorPalette {
         let row_alpha = if is_dark { 0.16 } else { 0.14 };
         let emph_alpha = if is_dark { 0.34 } else { 0.30 };
 
+        let chrome_bg = to_color32(c.surface.chrome);
+        let raised_bg = to_color32(c.surface.raised);
+        let text_normal = to_color32(c.text.normal);
+        let chrome_hover_bg = blend_rgb(chrome_bg, text_normal, if is_dark { 0.11 } else { 0.08 });
+        let card_bg = if is_dark { Color32::from_rgb(raised_bg.r(), raised_bg.g(), raised_bg.b()) } else { Color32::WHITE };
+        let card_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(225, 228, 234) };
+        let card_row_hover_bg = if is_dark { blend_rgb(raised_bg, text_normal, 0.11) } else { Color32::from_rgb(239, 241, 245) };
+        let card_divider = if is_dark { blend_rgb(raised_bg, text_normal, 0.10) } else { Color32::from_rgb(235, 237, 241) };
+        let control_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.08) } else { Color32::from_rgb(242, 244, 247) };
+        let control_hover_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(233, 236, 241) };
+        let control_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.16) } else { Color32::from_rgb(220, 224, 231) };
+
         Self {
             is_dark,
             editor_bg: to_opaque_color32(bg_rgba, bg_rgba),
@@ -170,10 +205,18 @@ impl EditorPalette {
             caret: to_color32(c.accent.solid),
             whitespace_ink: to_color32(c.text.faint),
             border: to_color32(c.line.border),
-            chrome_bg: to_color32(c.surface.chrome),
-            raised_bg: to_color32(c.surface.raised),
+            chrome_bg,
+            chrome_hover_bg,
+            raised_bg,
+            card_bg,
+            card_border,
+            card_row_hover_bg,
+            card_divider,
+            control_fill,
+            control_hover_fill,
+            control_border,
             hover_bg: to_color32(c.state.hover),
-            text_normal: to_color32(c.text.normal),
+            text_normal,
             text_muted: to_color32(c.text.muted),
             accent_text: to_color32(c.accent.text),
             accent_soft: to_color32(c.accent.soft),
