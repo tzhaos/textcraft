@@ -3,7 +3,7 @@
 
 use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{ContrastChoice, ModeChoice, ThemeId, Variant, builtins};
+use craft_theme::{ContrastChoice, ModeChoice, Rgba, Size, ThemeId, Variant, builtins};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Switch;
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -15,7 +15,29 @@ use textcraft_engine::DocumentId;
 use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus};
 
 use crate::editor_view::EditorConfig;
+use crate::fonts::available_mono_fonts;
 use crate::palette::EditorPalette;
+
+/// Curated WCAG-checked accent color overrides applied cleanly via `RootEnv::accent` (`ThemeDef::with_accent`).
+pub const ACCENT_PRESETS: &[(&str, Option<[u8; 3]>)] = &[
+    ("Theme Default", None),
+    ("ArtCraft Blue", Some([0x2B, 0x70, 0xE4])),
+    ("Stationery Teal", Some([0x0E, 0x8A, 0x8A])),
+    ("Emerald", Some([0x1F, 0x9D, 0x55])),
+    ("Persimmon", Some([0xE8, 0x62, 0x1A])),
+    ("Violet", Some([0x7C, 0x5C, 0xFF])),
+    ("Crimson", Some([0xD9, 0x3B, 0x4E])),
+];
+
+/// Line-height multipliers selectable in Editor settings.
+pub const LINE_HEIGHT_PRESETS: &[(&str, f32)] =
+    &[("Compact (1.25×)", 1.25), ("Standard (1.48×)", 1.48), ("Relaxed (1.65×)", 1.65), ("Spacious (1.85×)", 1.85)];
+
+/// Resolves an accent preset label into an optional `craft_theme::Rgba` seed.
+#[must_use]
+pub fn accent_rgba_for_preset(name: &str) -> Option<Rgba> {
+    ACCENT_PRESETS.iter().find(|(label, _)| *label == name).and_then(|(_, rgb)| rgb.map(|[r, g, b]| Rgba::rgb(r, g, b)))
+}
 
 /// Reserved virtual [`DocumentId`] representing the built-in Settings tab inside any tab strip.
 pub const SETTINGS_DOC_ID: DocumentId = DocumentId(u64::MAX);
@@ -81,6 +103,12 @@ pub struct SettingsSnapshot {
     pub mode: ModeChoice,
     /// Active contrast mode (`Standard` / `High`).
     pub contrast: ContrastChoice,
+    /// Active accent color override preset name (`"Theme Default"` or preset label).
+    pub accent_preset: String,
+    /// Active UI density preset (`Compact` / `Comfortable`).
+    pub density: Size,
+    /// Selected OS monospace font family label (`"System Default"` or installed font label).
+    pub font_family: String,
     /// Editor visual and indentation settings.
     pub editor: EditorConfig,
     /// Whether synchronized scrolling across split panes is enabled.
@@ -94,13 +122,17 @@ pub struct SettingsSnapshot {
 }
 
 /// Immediate setting mutation emitted by [`show_settings_view`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SettingsAction {
     SelectSection(SettingsSection),
     SetMode(ModeChoice),
     SetHighContrast(bool),
     PickTheme(usize),
+    SetAccentPreset(String),
+    SetDensity(Size),
+    SetFontFamily(String),
     SetFontSize(f32),
+    SetLineHeight(f32),
     SetWordWrap(bool),
     SetShowGutter(bool),
     SetShowWhitespace(bool),
@@ -307,6 +339,34 @@ fn render_appearance_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut
         actions.push(SettingsAction::PickTheme(picked_theme));
     }
 
+    let accent_labels: Vec<String> = ACCENT_PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let current_accent = ACCENT_PRESETS.iter().position(|(name, _)| *name == snap.accent_preset).unwrap_or(0);
+    if let Some(picked_accent) = dropdown_setting_row(
+        ui,
+        "Accent Color",
+        "Accent Color",
+        "Override the active theme's accent ramp with automatic WCAG contrast checks.",
+        &accent_labels,
+        current_accent,
+        "Stationery Teal",
+    ) {
+        actions.push(SettingsAction::SetAccentPreset(ACCENT_PRESETS[picked_accent].0.to_owned()));
+    }
+
+    let density_labels = vec![String::from("Compact"), String::from("Comfortable")];
+    let current_density = usize::from(snap.density == Size::Comfortable);
+    if let Some(picked_density) = dropdown_setting_row(
+        ui,
+        "UI Density",
+        "Interface Density",
+        "Adjust spacing and control height across bars, menus, and panels.",
+        &density_labels,
+        current_density,
+        "Comfortable",
+    ) {
+        actions.push(SettingsAction::SetDensity(if picked_density == 1 { Size::Comfortable } else { Size::Compact }));
+    }
+
     if let Some(high) = switch_setting_row(
         ui,
         "settings_high_contrast",
@@ -319,6 +379,23 @@ fn render_appearance_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut
 }
 
 fn render_editor_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
+    let mut font_labels = vec![String::from("System Default")];
+    for font in available_mono_fonts() {
+        font_labels.push(font.label.clone());
+    }
+    let current_font_idx = font_labels.iter().position(|l| l == &snap.font_family).unwrap_or(0);
+    if let Some(picked_font) = dropdown_setting_row(
+        ui,
+        "Font Family",
+        "Editor Font Family",
+        "Choose an OS-installed monospace font for the editor canvas.",
+        &font_labels,
+        current_font_idx,
+        "JetBrains Mono",
+    ) {
+        actions.push(SettingsAction::SetFontFamily(font_labels[picked_font].clone()));
+    }
+
     setting_row(ui, "Font Size", "Editor monospace typography size (9–32 pt).", |ui| {
         let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
             if Button::new("-").variant(Variant::SECONDARY).tooltip("Decrease Font Size").show(ui).clicked() {
@@ -333,6 +410,24 @@ fn render_editor_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec
             }
         });
     });
+
+    let lh_labels: Vec<String> = LINE_HEIGHT_PRESETS.iter().map(|(label, _)| (*label).to_owned()).collect();
+    let current_lh = LINE_HEIGHT_PRESETS
+        .iter()
+        .enumerate()
+        .min_by(|(_, (_, a)), (_, (_, b))| (a - snap.editor.line_height_scale).abs().total_cmp(&(b - snap.editor.line_height_scale).abs()))
+        .map_or(1, |(idx, _)| idx);
+    if let Some(picked_lh) = dropdown_setting_row(
+        ui,
+        "Line Height",
+        "Line Height",
+        "Vertical spacing multiplier between editor text lines.",
+        &lh_labels,
+        current_lh,
+        "Standard (1.48×)",
+    ) {
+        actions.push(SettingsAction::SetLineHeight(LINE_HEIGHT_PRESETS[picked_lh].1));
+    }
 
     let tab_values = [2usize, 4, 8];
     let tab_labels = vec![String::from("2 spaces"), String::from("4 spaces"), String::from("8 spaces")];

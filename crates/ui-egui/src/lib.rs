@@ -73,11 +73,12 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
     show_goto_line_overlay,
 };
-use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot};
+use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgba_for_preset};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::storage::{
-    SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file, save_persisted_settings,
+    PersistedSettings, SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file,
+    save_persisted_settings,
 };
 use crate::watcher::FileWatcher;
 
@@ -223,6 +224,8 @@ pub struct TextCraftApp {
     ipc_server: Option<SingleInstanceServer>,
     diagnostics: DiagnosticLog,
     settings_section: SettingsSection,
+    font_family: String,
+    accent_preset: String,
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
 }
@@ -241,8 +244,13 @@ impl TextCraftApp {
 
         let settings_path = if options.no_session { None } else { default_settings_path() };
         let session_path = if options.no_session { None } else { default_session_path() };
-        let (editor_config, mut recent_files) =
-            settings_path.as_deref().map_or_else(|| (EditorConfig::default(), Vec::new()), load_persisted_settings);
+        let persisted = settings_path.as_deref().map_or_else(PersistedSettings::default, load_persisted_settings);
+        let editor_config = persisted.to_editor_config();
+        let font_family = persisted.font_family.clone();
+        let accent_preset = persisted.accent_preset.clone();
+        env.density = persisted.density();
+        env = env.accent(accent_rgba_for_preset(&accent_preset));
+        let mut recent_files = persisted.recent_files;
 
         let mut engine = session_path.as_deref().and_then(|p| Engine::load_session(p).ok()).unwrap_or_else(Engine::new);
         let restored_tabs = engine.documents().len();
@@ -318,6 +326,8 @@ impl TextCraftApp {
             ipc_server,
             diagnostics: DiagnosticLog::default(),
             settings_section: SettingsSection::default(),
+            font_family,
+            accent_preset,
             shell_status: None,
             shell_feedback: None,
         }
@@ -589,7 +599,14 @@ impl TextCraftApp {
         if self.settings_dirty
             && let Some(path) = &self.settings_path
         {
-            let _ = save_persisted_settings(path, self.editor_config, &self.recent_files);
+            let snapshot = PersistedSettings::from_state(
+                self.editor_config,
+                self.font_family.clone(),
+                self.accent_preset.clone(),
+                self.env.density,
+                self.recent_files.clone(),
+            );
+            let _ = save_persisted_settings(path, &snapshot);
             self.settings_dirty = false;
         }
     }
@@ -1365,8 +1382,30 @@ impl TextCraftApp {
                     self.pick_suite_theme(ctx, theme);
                 }
             }
+            SettingsAction::SetAccentPreset(preset) => {
+                self.accent_preset = preset;
+                self.env = self.env.clone().accent(accent_rgba_for_preset(&self.accent_preset));
+                self.settings_dirty = true;
+                ctx.request_repaint();
+            }
+            SettingsAction::SetDensity(density) => {
+                self.env.density = density;
+                self.settings_dirty = true;
+                ctx.request_repaint();
+            }
+            SettingsAction::SetFontFamily(family) => {
+                self.font_family = family;
+                self.editor_config.font_revision = self.editor_config.font_revision.wrapping_add(1);
+                self.settings_dirty = true;
+                fonts::ensure_os_fonts_installed(ctx, &self.font_family);
+                ctx.request_repaint();
+            }
             SettingsAction::SetFontSize(size) => {
                 self.editor_config.font_size = size.clamp(9.0, 32.0);
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetLineHeight(scale) => {
+                self.editor_config.line_height_scale = scale.clamp(1.15, 2.2);
                 self.settings_dirty = true;
             }
             SettingsAction::SetWordWrap(on) => {
@@ -2020,6 +2059,9 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             theme_id: app.env.theme_id().clone(),
             mode: app.env.mode,
             contrast: app.env.contrast,
+            accent_preset: app.accent_preset.clone(),
+            density: app.env.density,
+            font_family: app.font_family.clone(),
             editor: app.editor_config,
             sync_scroll: app.split.sync_scroll,
             file_tree_open: app.file_tree.open,
@@ -2275,7 +2317,7 @@ impl ShellApp for TextCraftApp {
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         app_icon::ensure_window_icon_installed(&ctx);
-        fonts::ensure_os_fonts_installed(&ctx, "System Default");
+        fonts::ensure_os_fonts_installed(&ctx, &self.font_family);
         let warmup_ctx = ctx.clone();
         warm_up_background(move || warmup_ctx.request_repaint());
         self.poll_ipc_requests(&ctx);
@@ -2370,5 +2412,57 @@ mod tests {
         let target = &builtins()[1];
         bridge.pick_theme(target, &mut env);
         assert_eq!(env.theme_id(), &target.id);
+    }
+
+    #[test]
+    fn multi_doc_syntax_cache_retains_tabs_across_rapid_switching() {
+        let _ = textcraft_syntax::syntax_set();
+        let rust_a = TextBuffer::from_text("fn alpha() -> usize { 1 }\n");
+        let rust_b = TextBuffer::from_text("fn beta() -> usize { 2 }\n");
+        let mut cache = SyntaxCache::default();
+        cache.ensure_through(DocumentId(1), &rust_a, "Rust", 0);
+        assert_eq!(cache.cached_line_count(DocumentId(1)), 1);
+        cache.ensure_through(DocumentId(2), &rust_b, "Rust", 0);
+        assert_eq!(cache.cached_line_count(DocumentId(2)), 1);
+        // Switching back to DocumentId(1) keeps its cached highlight spans intact (O(1) hit).
+        assert_eq!(cache.cached_line_count(DocumentId(1)), 1);
+        cache.ensure_through(DocumentId(1), &rust_a, "Rust", 0);
+        assert!(cache.line_spans(0).is_some());
+    }
+
+    #[test]
+    fn rapid_sixty_tab_churn_and_settings_roundtrip() {
+        let mut app = crate::TextCraftApp::open_with_options(crate::LaunchOptions {
+            initial_files: Vec::new(),
+            no_session: true,
+            new_window: true,
+            managed_by: None,
+        });
+        for _ in 0..60 {
+            app.run_command(textcraft_engine::Command::NewTab);
+        }
+        assert_eq!(app.engine.documents().len(), 61);
+        for idx in (1..61).rev() {
+            app.run_command(textcraft_engine::Command::SwitchTab { index: idx });
+            app.run_command(textcraft_engine::Command::CloseTab { index: idx });
+        }
+        assert_eq!(app.engine.documents().len(), 1);
+        assert_eq!(app.split.pane_count(), 1);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings_file = dir.path().join("settings.json");
+        let persisted = crate::storage::PersistedSettings::from_state(
+            crate::editor_view::EditorConfig { font_size: 16.0, line_height_scale: 1.65, ..Default::default() },
+            String::from("Consolas"),
+            String::from("Stationery Teal"),
+            craft_theme::Size::Comfortable,
+            Vec::new(),
+        );
+        crate::storage::save_persisted_settings(&settings_file, &persisted).expect("save settings");
+        let loaded = crate::storage::load_persisted_settings(&settings_file);
+        assert_eq!(loaded.font_family, "Consolas");
+        assert_eq!(loaded.accent_preset, "Stationery Teal");
+        assert_eq!(loaded.density(), craft_theme::Size::Comfortable);
+        assert!((loaded.to_editor_config().line_height_scale - 1.65).abs() < 1e-4);
     }
 }

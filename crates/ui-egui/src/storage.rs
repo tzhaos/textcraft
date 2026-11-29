@@ -16,12 +16,20 @@ const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 /// Maximum number of recently opened/saved files retained in `settings.json`.
 pub const MAX_RECENT_FILES: usize = 15;
 
-/// Serializable subset of [`EditorConfig`] plus recent-files MRU history persisted across restarts.
+/// Serializable subset of [`EditorConfig`], typography/theme customization, and recent-files MRU history.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedSettings {
     /// Monospace font size in points.
     pub font_size: f32,
+    /// Selected OS monospace font family (`"System Default"` or installed font label).
+    pub font_family: String,
+    /// Line-height multiplier relative to `font_size`.
+    pub line_height_scale: f32,
+    /// Optional accent color preset name (`"Theme Default"` keeps the active Suite Theme accent).
+    pub accent_preset: String,
+    /// UI density preset (`"Compact"` or `"Comfortable"`).
+    pub ui_density: String,
     /// Show space and tab markers.
     pub show_whitespace: bool,
     /// Show line-number gutter.
@@ -38,16 +46,35 @@ pub struct PersistedSettings {
 
 impl Default for PersistedSettings {
     fn default() -> Self {
-        Self::from_config_and_recent(EditorConfig::default(), Vec::new())
+        Self {
+            font_size: 14.0,
+            font_family: String::from("System Default"),
+            line_height_scale: 1.48,
+            accent_preset: String::from("Theme Default"),
+            ui_density: String::from("Compact"),
+            show_whitespace: false,
+            show_gutter: true,
+            word_wrap: false,
+            tab_width: 4,
+            expand_tabs: true,
+            recent_files: Vec::new(),
+        }
     }
 }
 
 impl PersistedSettings {
-    /// Combines editor config and recent files list into a serializable settings struct.
+    /// Combines editor config, customization tokens, and recent files into a serializable settings struct.
     #[must_use]
-    pub fn from_config_and_recent(c: EditorConfig, recent_files: Vec<PathBuf>) -> Self {
+    pub fn from_state(c: EditorConfig, font_family: String, accent_preset: String, ui_density: Size, recent_files: Vec<PathBuf>) -> Self {
         Self {
             font_size: c.font_size,
+            font_family,
+            line_height_scale: c.line_height_scale,
+            accent_preset,
+            ui_density: match ui_density {
+                Size::Compact => String::from("Compact"),
+                Size::Comfortable => String::from("Comfortable"),
+            },
             show_whitespace: c.show_whitespace,
             show_gutter: c.show_gutter,
             word_wrap: c.word_wrap,
@@ -62,7 +89,7 @@ impl PersistedSettings {
     pub fn to_editor_config(&self) -> EditorConfig {
         EditorConfig {
             font_size: self.font_size.clamp(9.0, 32.0),
-            line_height_scale: 1.48,
+            line_height_scale: self.line_height_scale.clamp(1.15, 2.2),
             font_revision: 0,
             show_whitespace: self.show_whitespace,
             show_gutter: self.show_gutter,
@@ -70,6 +97,12 @@ impl PersistedSettings {
             tab_width: self.tab_width.clamp(1, 16),
             expand_tabs: self.expand_tabs,
         }
+    }
+
+    /// Resolves persisted UI density string into [`craft_theme::Size`].
+    #[must_use]
+    pub fn density(&self) -> Size {
+        if self.ui_density.eq_ignore_ascii_case("comfortable") { Size::Comfortable } else { Size::Compact }
     }
 }
 
@@ -91,31 +124,29 @@ pub fn default_settings_path() -> Option<PathBuf> {
     app_config_dir().map(|dir| dir.join(SETTINGS_FILE))
 }
 
-/// Loads persisted editor settings and recent files if present and valid, falling back to defaults.
+/// Loads persisted settings if present and valid, falling back to defaults.
 #[must_use]
-pub fn load_persisted_settings(path: &Path) -> (EditorConfig, Vec<PathBuf>) {
+pub fn load_persisted_settings(path: &Path) -> PersistedSettings {
     let Ok(meta) = std::fs::metadata(path) else {
-        return (EditorConfig::default(), Vec::new());
+        return PersistedSettings::default();
     };
     if meta.len() > MAX_SETTINGS_BYTES {
-        return (EditorConfig::default(), Vec::new());
+        return PersistedSettings::default();
     }
     let Ok(bytes) = std::fs::read(path) else {
-        return (EditorConfig::default(), Vec::new());
+        return PersistedSettings::default();
     };
-    serde_json::from_slice::<PersistedSettings>(&bytes)
-        .map_or_else(|_| (EditorConfig::default(), Vec::new()), |p| (p.to_editor_config(), p.recent_files))
+    serde_json::from_slice::<PersistedSettings>(&bytes).unwrap_or_default()
 }
 
-/// Atomically persists editor settings and recent files to `path`.
-pub fn save_persisted_settings(path: &Path, config: EditorConfig, recent_files: &[PathBuf]) -> std::io::Result<()> {
+/// Atomically persists settings and recent files to `path`.
+pub fn save_persisted_settings(path: &Path, persisted: &PersistedSettings) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let persisted = PersistedSettings::from_config_and_recent(config, recent_files.to_vec());
-    let bytes = serde_json::to_vec_pretty(&persisted).map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec_pretty(persisted).map_err(std::io::Error::other)?;
     craft_atomic::atomic_write(path, &bytes)
 }
 
