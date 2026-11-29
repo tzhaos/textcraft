@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04", "windows-latest"]'
+      command: "cargo xtask ci"
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      targets: ""
+      tools: ""
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
+        libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev
+        libfreetype-dev libgl1-mesa-dev libvulkan1

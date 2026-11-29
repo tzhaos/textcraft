@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="TextCraft"
+      Manufacturer="TextCraft"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="8A7F9B14-6E2D-4C3B-9F5E-1A2B3C4D5E6F"
+      Scope="perUserOrMachine"
+      Compressed="yes"
+      Language="1033">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of TextCraft is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- MSI caches this icon using its Id as the filename; advertised shortcuts to an .exe require an .exe Id (ICE50). -->
+    <Icon Id="TextCraftIcon.exe" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="TextCraftIcon.exe" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/tzhaos/textcraft" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="TextCraft" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B5D3A721-9E44-4B18-A7C0-2F49E81C6A12">
+        <File Id="TextCraftExe" Source="$(var.GuiExe)" KeyPath="yes">
+          <Shortcut
+              Id="StartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="TextCraft"
+              Description="Fast plain text and code editor in pure Rust"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="TextCraftIcon.exe"
+              IconIndex="0"
+              Advertise="yes" />
+        </File>
+      </Component>
+      <Component Id="CliExecutable" Guid="E82C61F9-3D14-4A7B-85F1-7C9E2B4D10A8">
+        <File Id="TextCraftCliExe" Source="$(var.CliExe)" KeyPath="yes" />
+      </Component>
+      <Component Id="LegalNotices" Guid="D19A4B38-7F22-4E65-9C31-5A8D6F0E4B29">
+        <File Id="LicenseMit" Source="$(var.LicenseMit)" KeyPath="yes" />
+        <File Id="LicenseApache" Source="$(var.LicenseApache)" />
+        <File Id="NoticeFile" Source="$(var.NoticeFile)" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="TextCraft" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+</Wix>

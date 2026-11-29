@@ -90,7 +90,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        "check" => {
+        "check" | "ci" => {
             if !run_audit() {
                 return ExitCode::FAILURE;
             }
@@ -137,9 +137,59 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        "version" => {
+            let sub = std::env::args().nth(2).unwrap_or_default();
+            let next_ver = std::env::args().nth(3).unwrap_or_default();
+            if sub == "set" && !next_ver.is_empty() && set_workspace_version(next_ver.trim_start_matches('v')) {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("usage: cargo xtask version set <semver>");
+                ExitCode::FAILURE
+            }
+        }
         other => {
-            eprintln!("unknown xtask command `{other}` (supported: check, audit, screenshot, bench, icon)");
+            eprintln!("unknown xtask command `{other}` (supported: check, ci, audit, screenshot, bench, icon, version)");
             ExitCode::FAILURE
         }
     }
+}
+
+fn set_workspace_version(new_version: &str) -> bool {
+    let path = Path::new("Cargo.toml");
+    let Ok(content) = std::fs::read_to_string(path) else {
+        eprintln!("failed to read Cargo.toml");
+        return false;
+    };
+    let mut in_workspace_pkg = false;
+    let mut replaced = false;
+    let mut out = String::with_capacity(content.len() + 16);
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_workspace_pkg = trimmed == "[workspace.package]";
+        }
+        if in_workspace_pkg && !replaced && trimmed.starts_with("version") && trimmed.contains('=') {
+            let eol = if line.ends_with("\r\n") {
+                "\r\n"
+            } else if line.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            out.push_str(&format!("version = \"{new_version}\"{eol}"));
+            replaced = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    if !replaced {
+        eprintln!("could not locate [workspace.package] version in Cargo.toml");
+        return false;
+    }
+    if let Err(err) = std::fs::write(path, out) {
+        eprintln!("failed to write Cargo.toml: {err}");
+        return false;
+    }
+    eprintln!(">>> Updated [workspace.package] version to {new_version}");
+    true
 }
