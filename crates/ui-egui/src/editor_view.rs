@@ -352,7 +352,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
     scroll.show_viewport(ui, |ui, viewport| {
         scroll_y = viewport.min.y;
-        let content_height = (display_row_count as f32 * row_height).max(available.y);
+        let content_height = compute_editor_content_height(frame.buffer.is_empty(), display_row_count, row_height, available.y);
         let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
         let wrap_width = if frame.config.word_wrap { Some((viewport.width() - gutter_width - text_pad_x * 2.0).max(120.0)) } else { None };
         let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
@@ -1155,4 +1155,40 @@ fn next_word_boundary(buffer: &TextBuffer, offset: usize) -> usize {
         i += 1;
     }
     offset + i
+}
+
+/// Computes scrollable vertical canvas height for the editor:
+/// - Empty files (`is_empty == true`) stay flush with `viewport_height` (no vertical scroll).
+/// - Any non-empty file (even a single line) gets natural downward overscroll past the last line.
+#[must_use]
+fn compute_editor_content_height(is_empty: bool, display_row_count: usize, row_height: f32, viewport_height: f32) -> f32 {
+    if is_empty {
+        return viewport_height;
+    }
+    let raw_height = display_row_count as f32 * row_height;
+    let beyond_last = (viewport_height * 0.65).max(row_height * 6.0);
+    let short_doc_slack = (viewport_height * 0.22).clamp(row_height * 4.0, row_height * 7.0);
+    (raw_height + beyond_last).max(viewport_height + short_doc_slack)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_editor_content_height;
+
+    #[test]
+    fn non_empty_documents_scroll_beyond_last_line_while_empty_stays_fixed() {
+        let vp = 700.0;
+        let row = 21.0;
+
+        // Completely empty file -> exact viewport height (no scrollbar / no scrolling).
+        assert_eq!(compute_editor_content_height(true, 1, row, vp), vp);
+
+        // Even a 1-line non-empty file scrolls comfortably below the viewport.
+        let one_line = compute_editor_content_height(false, 1, row, vp);
+        assert!(one_line > vp + row * 3.0);
+
+        // Large file -> scrolls comfortably past the final line.
+        let big = compute_editor_content_height(false, 500, row, vp);
+        assert!(big > 500.0 * row + vp * 0.5);
+    }
 }
