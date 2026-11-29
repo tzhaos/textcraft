@@ -1,6 +1,9 @@
-//! Pragmatic pure-Rust structured text formatting and column alignment utilities:
-//! - JSON pretty-printing and minification with exact 1-based line/column parse diagnostics.
-//! - CJK-aware alignment by delimiter (`=`, `:`, `,`, `\t`, `|`).
+//! Pragmatic pure-Rust structured text formatting, encoding transforms, and column alignment utilities:
+//! - JSON and XML pretty-printing / minification with structured parse diagnostics.
+//! - Base64, RFC 3986 URL percent-encoding, and `\uXXXX` Unicode escape transforms.
+//! - Line deduplication, line reversal, and CJK-aware alignment by delimiter (`=`, `:`, `,`, `\t`, `|`).
+
+use std::collections::HashSet;
 
 use serde::Serialize;
 use serde_json::ser::{PrettyFormatter, Serializer};
@@ -215,9 +218,379 @@ const fn is_wide_char(ch: char) -> bool {
     )
 }
 
+/// Pretty-prints or minifies well-formed XML using a pure-Rust zero-unsafe tokenizer.
+pub fn format_xml(input: &str, pretty: bool, indent_spaces: usize) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let tokens = tokenize_xml(trimmed)?;
+    if !pretty {
+        return Ok(minify_xml_tokens(&tokens));
+    }
+    pretty_xml_tokens(&tokens, indent_spaces.clamp(1, 8))
+}
+
+#[derive(Clone, Debug)]
+enum XmlToken {
+    Decl(String),
+    Comment(String),
+    Cdata(String),
+    Open { raw: String, name: String },
+    SelfClose(String),
+    Close { raw: String, name: String },
+    Text(String),
+}
+
+fn tokenize_xml(input: &str) -> Result<Vec<XmlToken>, String> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut tokens = Vec::new();
+    while i < len {
+        if bytes[i] == b'<' {
+            let rest = &input[i..];
+            if rest.starts_with("<!--") {
+                let end = rest.find("-->").ok_or_else(|| "unterminated XML comment".to_owned())?;
+                tokens.push(XmlToken::Comment(rest[..end + 3].to_owned()));
+                i += end + 3;
+            } else if rest.starts_with("<![CDATA[") {
+                let end = rest.find("]]>").ok_or_else(|| "unterminated XML CDATA section".to_owned())?;
+                tokens.push(XmlToken::Cdata(rest[..end + 3].to_owned()));
+                i += end + 3;
+            } else if rest.starts_with("<?") {
+                let end = rest.find("?>").ok_or_else(|| "unterminated XML processing instruction".to_owned())?;
+                tokens.push(XmlToken::Decl(rest[..end + 2].to_owned()));
+                i += end + 2;
+            } else if rest.starts_with("<!") {
+                let end = find_tag_end(rest).ok_or_else(|| "unterminated XML declaration".to_owned())?;
+                tokens.push(XmlToken::Decl(rest[..=end].to_owned()));
+                i += end + 1;
+            } else {
+                let end = find_tag_end(rest).ok_or_else(|| "unterminated XML tag".to_owned())?;
+                let raw = &rest[..=end];
+                if let Some(inner) = raw.strip_prefix("</").and_then(|s| s.strip_suffix('>')) {
+                    let name = inner.trim().to_owned();
+                    if name.is_empty() {
+                        return Err("empty closing XML tag".to_owned());
+                    }
+                    tokens.push(XmlToken::Close { raw: format!("</{name}>"), name });
+                } else if raw.ends_with("/>") {
+                    tokens.push(XmlToken::SelfClose(raw.to_owned()));
+                } else {
+                    let inner = raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or("");
+                    let name = inner.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_owned();
+                    if name.is_empty() {
+                        return Err("empty opening XML tag".to_owned());
+                    }
+                    tokens.push(XmlToken::Open { raw: raw.to_owned(), name });
+                }
+                i += end + 1;
+            }
+        } else {
+            let next_lt = input[i..].find('<').map_or(len, |off| i + off);
+            let text = &input[i..next_lt];
+            if !text.trim().is_empty() {
+                tokens.push(XmlToken::Text(text.trim().to_owned()));
+            }
+            i = next_lt;
+        }
+    }
+    Ok(tokens)
+}
+
+fn find_tag_end(s: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in s.bytes().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+    }
+    None
+}
+
+fn minify_xml_tokens(tokens: &[XmlToken]) -> String {
+    let mut out = String::new();
+    for tok in tokens {
+        match tok {
+            XmlToken::Decl(s) | XmlToken::Comment(s) | XmlToken::Cdata(s) | XmlToken::SelfClose(s) | XmlToken::Text(s) => out.push_str(s),
+            XmlToken::Open { raw, .. } | XmlToken::Close { raw, .. } => out.push_str(raw),
+        }
+    }
+    out
+}
+
+fn pretty_xml_tokens(tokens: &[XmlToken], indent_spaces: usize) -> Result<String, String> {
+    let unit = " ".repeat(indent_spaces);
+    let mut stack: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        match &tokens[idx] {
+            XmlToken::Open { raw, name } => {
+                // Keep leaf text nodes (`<tag>text</tag>`) compact on a single line.
+                if let (Some(XmlToken::Text(txt)), Some(XmlToken::Close { raw: close_raw, name: close_name })) =
+                    (tokens.get(idx + 1), tokens.get(idx + 2))
+                    && close_name == name
+                {
+                    lines.push(format!("{}{raw}{txt}{close_raw}", unit.repeat(stack.len())));
+                    idx += 3;
+                    continue;
+                }
+                if let Some(XmlToken::Close { raw: close_raw, name: close_name }) = tokens.get(idx + 1)
+                    && close_name == name
+                {
+                    lines.push(format!("{}{raw}{close_raw}", unit.repeat(stack.len())));
+                    idx += 2;
+                    continue;
+                }
+                lines.push(format!("{}{raw}", unit.repeat(stack.len())));
+                stack.push(name.clone());
+            }
+            XmlToken::Close { raw, name } => {
+                let expected = stack.pop().ok_or_else(|| format!("unexpected closing tag `</{name}>`"))?;
+                if expected != *name {
+                    return Err(format!("mismatched XML tag: expected `</{expected}>`, found `</{name}>`"));
+                }
+                lines.push(format!("{}{raw}", unit.repeat(stack.len())));
+            }
+            XmlToken::Decl(s) | XmlToken::Comment(s) | XmlToken::Cdata(s) | XmlToken::SelfClose(s) | XmlToken::Text(s) => {
+                lines.push(format!("{}{s}", unit.repeat(stack.len())));
+            }
+        }
+        idx += 1;
+    }
+    if let Some(unclosed) = stack.pop() {
+        return Err(format!("unclosed XML tag `<{unclosed}>`"));
+    }
+    Ok(lines.join("\n"))
+}
+
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Encodes UTF-8 `input` into standard RFC 4648 Base64.
+#[must_use]
+pub fn base64_encode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(B64_ALPHABET[((triple >> 18) & 0x3F) as usize]));
+        out.push(char::from(B64_ALPHABET[((triple >> 12) & 0x3F) as usize]));
+        if chunk.len() > 1 {
+            out.push(char::from(B64_ALPHABET[((triple >> 6) & 0x3F) as usize]));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(B64_ALPHABET[(triple & 0x3F) as usize]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Decodes standard RFC 4648 Base64 (ignoring ASCII whitespace) into a UTF-8 string.
+pub fn base64_decode(input: &str) -> Result<String, String> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err("invalid Base64 length (must be a multiple of 4)".to_owned());
+    }
+    let mut decoded = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.as_chunks::<4>().0 {
+        let v0 = b64_val(chunk[0])?;
+        let v1 = b64_val(chunk[1])?;
+        decoded.push((v0 << 2) | (v1 >> 4));
+        if chunk[2] != b'=' {
+            let v2 = b64_val(chunk[2])?;
+            decoded.push((v1 << 4) | (v2 >> 2));
+            if chunk[3] != b'=' {
+                let v3 = b64_val(chunk[3])?;
+                decoded.push((v2 << 6) | v3);
+            }
+        } else if chunk[3] != b'=' {
+            return Err("invalid Base64 padding".to_owned());
+        }
+    }
+    String::from_utf8(decoded).map_err(|err| format!("decoded Base64 bytes are not valid UTF-8: {err}"))
+}
+
+fn b64_val(b: u8) -> Result<u8, String> {
+    match b {
+        b'A'..=b'Z' => Ok(b - b'A'),
+        b'a'..=b'z' => Ok(b - b'a' + 26),
+        b'0'..=b'9' => Ok(b - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        other => Err(format!("invalid Base64 byte `{}`", char::from(other))),
+    }
+}
+
+/// Percent-encodes `input` using RFC 3986 unreserved characters (`A-Za-z0-9-_.~`).
+#[must_use]
+pub fn url_encode(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0x0F) as usize]));
+        }
+    }
+    out
+}
+
+/// Decodes RFC 3986 percent-encoded UTF-8 sequences (`%XX`).
+pub fn url_decode(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return Err("incomplete percent-escape sequence at end of input".to_owned());
+            };
+            let h = hex_nibble(hi).ok_or_else(|| "invalid hex digit in URL percent escape".to_owned())?;
+            let l = hex_nibble(lo).ok_or_else(|| "invalid hex digit in URL percent escape".to_owned())?;
+            out.push((h << 4) | l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|err| format!("decoded URL bytes are not valid UTF-8: {err}"))
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Escapes all non-ASCII Unicode characters into `\uXXXX` (using UTF-16 surrogate pairs when > U+FFFF).
+#[must_use]
+pub fn unicode_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut utf16 = [0u16; 2];
+    for ch in input.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut utf16) {
+                out.push_str(&format!("\\u{unit:04X}"));
+            }
+        }
+    }
+    out
+}
+
+/// Unescapes `\uXXXX` sequences (including UTF-16 surrogate pairs) back into UTF-8 characters.
+pub fn unicode_unescape(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'u') {
+            let code = parse_hex4(bytes, i + 2).ok_or_else(|| "invalid \\uXXXX escape sequence".to_owned())?;
+            i += 6;
+            if (0xD800..=0xDBFF).contains(&code) {
+                if bytes.get(i) == Some(&b'\\')
+                    && bytes.get(i + 1) == Some(&b'u')
+                    && let Some(low) = parse_hex4(bytes, i + 2)
+                    && (0xDC00..=0xDFFF).contains(&low)
+                {
+                    let cp = 0x10000 + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+                    let ch = char::from_u32(cp).ok_or_else(|| "invalid Unicode surrogate pair".to_owned())?;
+                    out.push(ch);
+                    i += 6;
+                    continue;
+                }
+                return Err("unpaired high UTF-16 surrogate in \\uXXXX escape".to_owned());
+            }
+            let ch = char::from_u32(u32::from(code)).ok_or_else(|| format!("invalid Unicode scalar U+{code:04X}"))?;
+            out.push(ch);
+        } else {
+            let Some(ch) = input[i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Ok(out)
+}
+
+fn parse_hex4(bytes: &[u8], start: usize) -> Option<u16> {
+    let b0 = u16::from(hex_nibble(*bytes.get(start)?)?);
+    let b1 = u16::from(hex_nibble(*bytes.get(start + 1)?)?);
+    let b2 = u16::from(hex_nibble(*bytes.get(start + 2)?)?);
+    let b3 = u16::from(hex_nibble(*bytes.get(start + 3)?)?);
+    Some((b0 << 12) | (b1 << 8) | (b2 << 4) | b3)
+}
+
+/// Removes duplicate lines from `text` while preserving first-occurrence order.
+/// Returns `(deduplicated_text, removed_count)`.
+#[must_use]
+pub fn deduplicate_lines(text: &str, eol: &str) -> (String, usize) {
+    if text.is_empty() {
+        return (String::new(), 0);
+    }
+    let has_trailing_eol = text.ends_with('\n') || text.ends_with('\r');
+    let lines = split_lines_preserving_empty(text);
+    let mut seen: HashSet<&str> = HashSet::with_capacity(lines.len());
+    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut removed = 0usize;
+    for line in lines {
+        if seen.insert(line) {
+            kept.push(line);
+        } else {
+            removed += 1;
+        }
+    }
+    let mut out = kept.join(eol);
+    if has_trailing_eol && !out.is_empty() {
+        out.push_str(eol);
+    }
+    (out, removed)
+}
+
+/// Reverses line order in `text` while preserving trailing newline semantics.
+#[must_use]
+pub fn reverse_lines(text: &str, eol: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let has_trailing_eol = text.ends_with('\n') || text.ends_with('\r');
+    let mut lines = split_lines_preserving_empty(text);
+    lines.reverse();
+    let mut out = lines.join(eol);
+    if has_trailing_eol && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{align_by_delimiter, format_json};
+    use super::{
+        align_by_delimiter, base64_decode, base64_encode, deduplicate_lines, format_json, format_xml, reverse_lines, unicode_escape,
+        unicode_unescape, url_decode, url_encode,
+    };
 
     #[test]
     fn formats_and_minifies_json_and_reports_syntax_errors() {
@@ -235,6 +608,38 @@ mod tests {
         if let Err(e) = err {
             assert_eq!(e.line, 2);
         }
+    }
+
+    #[test]
+    fn formats_and_minifies_xml_and_catches_mismatched_tags() {
+        let src = "<?xml version=\"1.0\"?><root><item id=\"1\">Hello</item><empty/></root>";
+        let pretty = format_xml(src, true, 2).unwrap_or_default();
+        assert!(pretty.contains("  <item id=\"1\">Hello</item>"));
+        assert!(pretty.contains("  <empty/>"));
+        let mini = format_xml(&pretty, false, 2).unwrap_or_default();
+        assert_eq!(mini, src);
+        assert!(format_xml("<root><child></other></root>", true, 2).is_err());
+    }
+
+    #[test]
+    fn roundtrips_base64_url_unicode_dedupe_and_reverse() {
+        let sample = "TextCraft 中文 🚀 & 100%";
+        let b64 = base64_encode(sample);
+        assert_eq!(base64_decode(&b64).as_deref(), Ok(sample));
+
+        let enc = url_encode(sample);
+        assert!(!enc.contains(' '));
+        assert_eq!(url_decode(&enc).as_deref(), Ok(sample));
+
+        let esc = unicode_escape(sample);
+        assert!(esc.contains("\\u4E2D\\u6587"));
+        assert!(esc.contains("\\uD83D\\uDE80"));
+        assert_eq!(unicode_unescape(&esc).as_deref(), Ok(sample));
+
+        let (deduped, removed) = deduplicate_lines("alpha\nbeta\nalpha\ngamma\nbeta\n", "\n");
+        assert_eq!(removed, 2);
+        assert_eq!(deduped, "alpha\nbeta\ngamma\n");
+        assert_eq!(reverse_lines(&deduped, "\n"), "gamma\nbeta\nalpha\n");
     }
 
     #[test]

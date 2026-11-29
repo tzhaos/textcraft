@@ -75,6 +75,8 @@ pub enum MenuAction {
     ToggleExpandTabs,
     /// Toggle soft word wrapping.
     ToggleWordWrap,
+    /// Toggle Live Log Tail (`Tail -f`) auto-reload and scroll-to-end on the active document.
+    ToggleFollowTail,
     /// Open the fuzzy Command Palette (`Ctrl+Shift+P`).
     OpenCommandPalette,
     /// Split the active pane in `SplitDirection`.
@@ -125,6 +127,8 @@ pub enum MenuAction {
 pub struct MenuBarSnapshot<'a> {
     /// Active document read-only flag.
     pub read_only: bool,
+    /// Active document Live Log Tail (`Tail -f`) flag.
+    pub follow_tail: bool,
     /// Whether the active document is backed by a path on disk.
     pub active_has_path: bool,
     /// Other open tabs available for diff comparison.
@@ -263,6 +267,9 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                         MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
                         MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
                         MenuRow::Divider,
+                        MenuRow::action(tr("Remove Duplicate Lines"), "", MenuAction::Command(Command::DeduplicateLines)),
+                        MenuRow::action(tr("Reverse Line Order"), "", MenuAction::Command(Command::ReverseLines)),
+                        MenuRow::Divider,
                         MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
                         MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
                     ],
@@ -273,6 +280,8 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                     vec![
                         MenuRow::action(tr("Format JSON (Pretty)"), "", MenuAction::Command(Command::FormatJson { pretty: true, indent: 2 })),
                         MenuRow::action(tr("Minify JSON"), "", MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
+                        MenuRow::action(tr("Format XML (Pretty)"), "", MenuAction::Command(Command::FormatXml { pretty: true, indent: 2 })),
+                        MenuRow::action(tr("Minify XML"), "", MenuAction::Command(Command::FormatXml { pretty: false, indent: 2 })),
                         MenuRow::Divider,
                         MenuRow::action(tr("Align by '='"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() })),
                         MenuRow::action(tr("Align by ':'"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: ":".to_owned() })),
@@ -282,6 +291,20 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                             MenuAction::Command(Command::AlignByDelimiter { delimiter: ",".to_owned() }),
                         ),
                         MenuRow::action(tr("Align Columns (Tab)"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() })),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Encode & Escape"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Base64 Encode"), "", MenuAction::Command(Command::Base64Transform { encode: true })),
+                        MenuRow::action(tr("Base64 Decode"), "", MenuAction::Command(Command::Base64Transform { encode: false })),
+                        MenuRow::Divider,
+                        MenuRow::action(tr("URL Encode"), "", MenuAction::Command(Command::UrlTransform { encode: true })),
+                        MenuRow::action(tr("URL Decode"), "", MenuAction::Command(Command::UrlTransform { encode: false })),
+                        MenuRow::Divider,
+                        MenuRow::action(tr("Unicode Escape (\\uXXXX)"), "", MenuAction::Command(Command::UnicodeEscape { escape: true })),
+                        MenuRow::action(tr("Unicode Unescape"), "", MenuAction::Command(Command::UnicodeEscape { escape: false })),
                     ],
                 ),
                 MenuRow::submenu(
@@ -352,6 +375,33 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::action(tr("&Next Bookmark"), "F2", MenuAction::JumpBookmark { forward: true }),
                 MenuRow::action(tr("&Previous Bookmark"), "Shift+F2", MenuAction::JumpBookmark { forward: false }),
                 MenuRow::action(tr("Clear All Bookmarks"), "", MenuAction::Command(Command::ClearBookmarks)),
+                MenuRow::Divider,
+                MenuRow::action(
+                    tr("Extract Log Errors (ERROR / FATAL)"),
+                    "",
+                    MenuAction::Command(Command::ExtractMatchingLines {
+                        query: r"\b(ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
+                        options: textcraft_search::SearchOptions {
+                            mode: textcraft_search::SearchMode::Regex,
+                            case_sensitive: false,
+                            whole_word: false,
+                        },
+                        include_line_numbers: true,
+                    }),
+                ),
+                MenuRow::action(
+                    tr("Extract Log Warnings & Errors"),
+                    "",
+                    MenuAction::Command(Command::ExtractMatchingLines {
+                        query: r"\b(WARN|WARNING|ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
+                        options: textcraft_search::SearchOptions {
+                            mode: textcraft_search::SearchMode::Regex,
+                            case_sensitive: false,
+                            whole_word: false,
+                        },
+                        include_line_numbers: true,
+                    }),
+                ),
             ],
         },
         TopMenu {
@@ -363,6 +413,13 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
                 MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
                 MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
+                MenuRow::Action {
+                    label: clean_menu_label(tr("Follow Tail (Live Log)")),
+                    shortcut: "",
+                    checked: snap.follow_tail,
+                    enabled: snap.active_has_path,
+                    value: MenuAction::ToggleFollowTail,
+                },
                 MenuRow::Divider,
                 MenuRow::submenu(
                     tr("Split View"),

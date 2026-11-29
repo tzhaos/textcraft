@@ -76,8 +76,10 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, UnsavedCloseDecision, show_find_in_files_panel,
     show_find_replace_overlay, show_goto_line_overlay, show_unsaved_close_dialog,
 };
-use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgb_for_preset, accent_rgba_for_preset};
-use crate::shortcuts::{ShortcutContext, resolve_global_shortcut};
+use crate::settings_view::{
+    SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgb_for_preset, accent_rgba_for_preset, is_recording_shortcut,
+};
+use crate::shortcuts::{KeymapConfig, ShortcutContext};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
@@ -226,6 +228,7 @@ pub struct TextCraftApp {
     font_family: String,
     accent_preset: String,
     prefs: AppPreferences,
+    keymap: KeymapConfig,
     was_focused: bool,
     pending_close: Option<(PaneId, DocumentId)>,
     shell_status: Option<ShellIntegrationStatus>,
@@ -257,6 +260,7 @@ impl TextCraftApp {
         crate::i18n::set_language_pref(persisted.language_pref());
         let editor_config = persisted.to_editor_config();
         let prefs = persisted.prefs;
+        let keymap = persisted.keymap.clone();
         let font_family = persisted.font_family.clone();
         let accent_preset = persisted.accent_preset.clone();
         env.density = persisted.density();
@@ -347,6 +351,7 @@ impl TextCraftApp {
             font_family,
             accent_preset,
             prefs,
+            keymap,
             was_focused: true,
             pending_close: None,
             shell_status: None,
@@ -532,9 +537,15 @@ impl TextCraftApp {
                 | Command::DeleteLines
                 | Command::MoveLines { .. }
                 | Command::SortLines { .. }
+                | Command::DeduplicateLines
+                | Command::ReverseLines
                 | Command::TrimTrailingWhitespace
                 | Command::RemoveEmptyLines
                 | Command::FormatJson { .. }
+                | Command::FormatXml { .. }
+                | Command::Base64Transform { .. }
+                | Command::UrlTransform { .. }
+                | Command::UnicodeEscape { .. }
                 | Command::AlignByDelimiter { .. }
                 | Command::ToggleLineComment
                 | Command::TransformCase { .. }
@@ -559,10 +570,17 @@ impl TextCraftApp {
                     | Command::ExtractMatchingLines { .. }
                     | Command::FilterLines { .. }
                     | Command::SortLines { .. }
+                    | Command::DeduplicateLines
+                    | Command::ReverseLines
                     | Command::TrimTrailingWhitespace
                     | Command::RemoveEmptyLines
                     | Command::FormatJson { .. }
+                    | Command::FormatXml { .. }
+                    | Command::Base64Transform { .. }
+                    | Command::UrlTransform { .. }
+                    | Command::UnicodeEscape { .. }
                     | Command::AlignByDelimiter { .. }
+                    | Command::SetFollowTail { .. }
             );
 
         let cmd_desc = format!("{command:?}");
@@ -673,7 +691,8 @@ impl TextCraftApp {
                 self.env.density,
                 crate::i18n::language_pref(),
                 self.recent_files.clone(),
-            );
+            )
+            .with_keymap(self.keymap.clone());
             let _ = save_persisted_settings(path, &snapshot);
             self.settings_dirty = false;
         }
@@ -685,7 +704,7 @@ impl TextCraftApp {
 
     fn poll_external_changes(&mut self) {
         let modified = self.watcher.drain_modified();
-        if modified.is_empty() || self.prefs.external_change_policy == ExternalChangePolicy::Ignore {
+        if modified.is_empty() {
             return;
         }
         let prev_active = self.engine.active_index();
@@ -698,11 +717,32 @@ impl TextCraftApp {
             let Some(idx) = matching_idx else {
                 continue;
             };
-            let (is_dirty, enc) = self.engine.documents().get(idx).map_or((true, TextEncoding::Utf8), |d| (d.is_dirty(), d.encoding));
-            if self.prefs.external_change_policy == ExternalChangePolicy::AutoReload && !is_dirty {
+            let (is_dirty, enc, follow_tail, doc_id) = self
+                .engine
+                .documents()
+                .get(idx)
+                .map_or((true, TextEncoding::Utf8, false, DocumentId(0)), |d| (d.is_dirty(), d.encoding, d.follow_tail, d.id));
+            if !follow_tail && self.prefs.external_change_policy == ExternalChangePolicy::Ignore {
+                continue;
+            }
+            if (follow_tail || self.prefs.external_change_policy == ExternalChangePolicy::AutoReload) && !is_dirty {
                 let _ = self.engine.execute(Command::SwitchTab { index: idx });
                 if self.engine.execute(Command::ReopenWithEncoding { encoding: enc }).is_ok() {
-                    self.status_note = tr("Reloaded modified file from disk").to_owned();
+                    if follow_tail {
+                        if let Some(doc) = self.engine.active_document() {
+                            let last_line = doc.buffer.len_lines().saturating_sub(1);
+                            let eof = doc.buffer.len_chars();
+                            let _ = self.engine.execute(Command::SetSelection { selection: Selection::caret(eof) });
+                            if self.split.active_doc_id() == Some(doc_id)
+                                && let Some(editor) = self.split.active_editor_mut()
+                            {
+                                editor.pending_scroll_line = Some(last_line);
+                            }
+                        }
+                        self.status_note = tr("Reloaded modified file from disk").to_owned();
+                    } else {
+                        self.status_note = tr("Reloaded modified file from disk").to_owned();
+                    }
                 }
                 if let Some(prev) = prev_active {
                     let _ = self.engine.execute(Command::SwitchTab { index: prev });
@@ -1007,6 +1047,9 @@ impl TextCraftApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if is_recording_shortcut(ctx) {
+            return;
+        }
         let pressed: Vec<(Key, egui::Modifiers)> = ctx.input(|i| {
             i.events
                 .iter()
@@ -1018,7 +1061,7 @@ impl TextCraftApp {
         });
         for (key, modifiers) in pressed {
             let sctx = ShortcutContext { find_open: self.find_replace.open, goto_open: self.goto_line.open, diff_open: self.diff_session.is_some() };
-            if let Some(action) = resolve_global_shortcut(key, modifiers, sctx) {
+            if let Some(action) = self.keymap.resolve(key, modifiers, sctx) {
                 self.apply_menu_action(ctx, action);
             }
         }
@@ -1102,6 +1145,21 @@ impl TextCraftApp {
             MenuAction::ToggleWordWrap => {
                 self.editor_config.word_wrap = !self.editor_config.word_wrap;
                 self.settings_dirty = true;
+            }
+            MenuAction::ToggleFollowTail => {
+                let next = !self.engine.active_document().is_some_and(|d| d.follow_tail);
+                self.run_command(Command::SetFollowTail { follow: next });
+                if next
+                    && let Some(doc) = self.engine.active_document()
+                    && doc.follow_tail
+                {
+                    let last_line = doc.buffer.len_lines().saturating_sub(1);
+                    let eof = doc.buffer.len_chars();
+                    let _ = self.engine.execute(Command::SetSelection { selection: Selection::caret(eof) });
+                    if let Some(editor) = self.split.active_editor_mut() {
+                        editor.pending_scroll_line = Some(last_line);
+                    }
+                }
             }
             MenuAction::OpenCommandPalette => {
                 self.command_palette.open_fresh();
@@ -1346,6 +1404,17 @@ impl TextCraftApp {
             PaletteCommand::CompareSplitPanes => self.apply_menu_action(ctx, MenuAction::CompareSplitPanes),
             PaletteCommand::CloseDiff => self.apply_menu_action(ctx, MenuAction::CloseDiff),
             PaletteCommand::ToggleWordWrap => self.apply_menu_action(ctx, MenuAction::ToggleWordWrap),
+            PaletteCommand::ToggleFollowTail => self.apply_menu_action(ctx, MenuAction::ToggleFollowTail),
+            PaletteCommand::ExtractLogErrors => self.run_command(Command::ExtractMatchingLines {
+                query: r"\b(ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
+                options: textcraft_search::SearchOptions { mode: textcraft_search::SearchMode::Regex, case_sensitive: false, whole_word: false },
+                include_line_numbers: true,
+            }),
+            PaletteCommand::ExtractLogWarnErrors => self.run_command(Command::ExtractMatchingLines {
+                query: r"\b(WARN|WARNING|ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
+                options: textcraft_search::SearchOptions { mode: textcraft_search::SearchMode::Regex, case_sensitive: false, whole_word: false },
+                include_line_numbers: true,
+            }),
             PaletteCommand::ToggleLineNumbers => self.apply_menu_action(ctx, MenuAction::ToggleGutter),
             PaletteCommand::ToggleWhitespace => self.apply_menu_action(ctx, MenuAction::ToggleWhitespace),
             PaletteCommand::FoldAll => self.apply_menu_action(ctx, MenuAction::Command(Command::FoldAll)),
@@ -1354,12 +1423,24 @@ impl TextCraftApp {
             PaletteCommand::DeleteLines => self.apply_menu_action(ctx, MenuAction::Command(Command::DeleteLines)),
             PaletteCommand::SortLinesAsc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: false })),
             PaletteCommand::SortLinesDesc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: true })),
+            PaletteCommand::DeduplicateLines => self.apply_menu_action(ctx, MenuAction::Command(Command::DeduplicateLines)),
+            PaletteCommand::ReverseLines => self.apply_menu_action(ctx, MenuAction::Command(Command::ReverseLines)),
             PaletteCommand::TrimTrailingWhitespace => self.apply_menu_action(ctx, MenuAction::Command(Command::TrimTrailingWhitespace)),
             PaletteCommand::RemoveEmptyLines => self.apply_menu_action(ctx, MenuAction::Command(Command::RemoveEmptyLines)),
             PaletteCommand::FormatJsonPretty => {
                 self.apply_menu_action(ctx, MenuAction::Command(Command::FormatJson { pretty: true, indent: self.editor_config.tab_width }))
             }
             PaletteCommand::MinifyJson => self.apply_menu_action(ctx, MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
+            PaletteCommand::FormatXmlPretty => {
+                self.apply_menu_action(ctx, MenuAction::Command(Command::FormatXml { pretty: true, indent: self.editor_config.tab_width }))
+            }
+            PaletteCommand::MinifyXml => self.apply_menu_action(ctx, MenuAction::Command(Command::FormatXml { pretty: false, indent: 2 })),
+            PaletteCommand::Base64Encode => self.apply_menu_action(ctx, MenuAction::Command(Command::Base64Transform { encode: true })),
+            PaletteCommand::Base64Decode => self.apply_menu_action(ctx, MenuAction::Command(Command::Base64Transform { encode: false })),
+            PaletteCommand::UrlEncode => self.apply_menu_action(ctx, MenuAction::Command(Command::UrlTransform { encode: true })),
+            PaletteCommand::UrlDecode => self.apply_menu_action(ctx, MenuAction::Command(Command::UrlTransform { encode: false })),
+            PaletteCommand::UnicodeEscape => self.apply_menu_action(ctx, MenuAction::Command(Command::UnicodeEscape { escape: true })),
+            PaletteCommand::UnicodeUnescape => self.apply_menu_action(ctx, MenuAction::Command(Command::UnicodeEscape { escape: false })),
             PaletteCommand::AlignByEquals => {
                 self.apply_menu_action(ctx, MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() }))
             }
@@ -1584,6 +1665,19 @@ impl TextCraftApp {
                 }
                 self.settings_dirty = true;
             }
+            SettingsAction::SetShortcut(id, binding) => {
+                self.keymap.set_override(id, binding);
+                self.settings_dirty = true;
+            }
+            SettingsAction::ResetShortcut(id) => {
+                self.keymap.reset(id);
+                self.settings_dirty = true;
+            }
+            SettingsAction::ResetAllShortcuts => {
+                self.keymap.reset_all();
+                self.settings_dirty = true;
+                self.status_note = tr("Restored default shortcuts").to_owned();
+            }
             SettingsAction::RegisterShellContextMenu => self.register_windows_context_menu(),
             SettingsAction::UnregisterShellContextMenu => self.unregister_windows_context_menu(),
             SettingsAction::SetAutoCheckUpdates(on) => {
@@ -1597,6 +1691,7 @@ impl TextCraftApp {
                 self.editor_config = defaults.to_editor_config();
                 self.editor_config.font_revision = self.editor_config.font_revision.wrapping_add(1);
                 self.prefs = defaults.prefs;
+                self.keymap = defaults.keymap;
                 self.split.sync_scroll = self.prefs.sync_scroll;
                 self.split.drag_to_split = self.prefs.drag_to_split;
                 self.font_family = defaults.font_family;
@@ -1693,6 +1788,7 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
         app.engine.documents().iter().filter(|d| Some(d.id) != active_doc_id).map(|d| (d.id, d.title.clone())).collect();
     let menus = build_top_menus(&MenuBarSnapshot {
         read_only: active_doc.is_some_and(|d| d.read_only),
+        follow_tail: active_doc.is_some_and(|d| d.follow_tail),
         active_has_path: active_doc.is_some_and(|d| d.path.is_some()),
         other_tabs,
         recent_files: &app.recent_files,
@@ -1758,6 +1854,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         language: &doc.syntax_name,
         has_path: doc.path.is_some(),
         read_only: doc.read_only,
+        follow_tail: doc.follow_tail,
         large_file: app.editor_config.is_large_file_bytes(doc.buffer.len_bytes()),
         word_wrap: app.editor_config.word_wrap,
         zoom_pct: ((app.editor_config.font_size / 14.0) * 100.0).round() as u32,
@@ -1773,6 +1870,10 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 app.editor_config.word_wrap = !app.editor_config.word_wrap;
                 app.settings_dirty = true;
                 app.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", app.editor_config.word_wrap));
+            }
+            StatusBarEvent::ToggleFollowTail => {
+                let ctx = ui.ctx().clone();
+                app.apply_menu_action(&ctx, MenuAction::ToggleFollowTail);
             }
         }
     }
@@ -1845,6 +1946,7 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             font_family: app.font_family.clone(),
             editor: app.editor_config,
             prefs: app.prefs,
+            keymap: app.keymap.clone(),
             recent_files_count: app.recent_files.len(),
             shell_status,
             shell_feedback: app.shell_feedback.clone(),
@@ -2111,7 +2213,8 @@ impl ShellApp for TextCraftApp {
         if (self.session_dirty || self.settings_dirty) && now.saturating_duration_since(self.last_session_save) >= AUTOSAVE_INTERVAL {
             self.persist_state_now();
         }
-        Some(now + THEME_SYNC_INTERVAL)
+        let next_interval = if self.engine.documents().iter().any(|d| d.follow_tail) { Duration::from_millis(400) } else { THEME_SYNC_INTERVAL };
+        Some(now + next_interval)
     }
 
     fn close_requested(&mut self) -> CloseDecision {

@@ -461,3 +461,35 @@
 	Macro recording started (Ctrl+Shift+R to stop)	宏录制已开始（按 Ctrl+Shift+R 停止）
 	Check for Updates…	检查更新…
 	Help	帮助
+	TAIL	追踪
+	Following Live Log (Click to Stop)	正在实时追踪日志（点击停止）
+	Follow Tail (Live Log)	实时追踪日志末尾 (Tail -f)
+	Extract Log Errors (ERROR / FATAL)	提取日志错误行 (ERROR / FATAL)
+	Extract Log Warnings & Errors	提取日志警告与错误行
+	Remove Duplicate Lines	去除重复行
+	Reverse Line Order	反转行顺序
+	Format XML (Pretty)	格式化 XML（美化）
+	Minify XML	压缩 XML（单行）
+	Encode & Escape	编码与转义
+	Base64 Encode	Base64 编码
+	Base64 Decode	Base64 解码
+	URL Encode	URL 编码
+	URL Decode	URL 解码
+	Unicode Escape (\\uXXXX)	Unicode 转义 (\\uXXXX)
+	Unicode Unescape	Unicode 反转义
+	Shortcuts	快捷键
+	Keyboard Shortcuts	键盘快捷键
+	Click any shortcut pill to record a new key combination (Ctrl, Alt, or Function key required).	点击任意快捷键胶囊即可录制新的组合键（需包含 Ctrl、Alt 或功能键）。
+	{count} custom	{count} 项自定义
+	Reset All Shortcuts	重置全部快捷键
+	Restored default shortcuts	已恢复默认快捷键
+	Press keys…	请按下快捷键…
+	Conflict	冲突
+	Reset to Default	恢复默认
+	Custom	自定义
+	Click to rebind shortcut (Esc to cancel)	点击重新绑定快捷键（按 Esc 取消）
+	Move Line Up	上移当前行
+	Move Line Down	下移当前行
+	Command Palette…	命令面板…
+	Focus Previous Split Pane	聚焦上一个分屏
+	Toggle Fold at Caret	在光标处切换代码折叠

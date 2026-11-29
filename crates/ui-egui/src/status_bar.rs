@@ -66,6 +66,8 @@ pub struct StatusBarSnapshot<'a> {
     pub has_path: bool,
     /// Whether the active document is read-only.
     pub read_only: bool,
+    /// Whether Live Log Tail (`Tail -f`) is enabled on the active document.
+    pub follow_tail: bool,
     /// Whether Large File Protection Mode is active.
     pub large_file: bool,
     /// Whether word wrap is currently enabled.
@@ -87,6 +89,8 @@ pub enum StatusBarEvent {
     RunCommand(Command),
     /// Toggle editor word wrap.
     ToggleWordWrap,
+    /// Toggle Live Log Tail (`Tail -f`) on the active document.
+    ToggleFollowTail,
 }
 
 const STATUS_BAR_HEIGHT: f32 = 32.0;
@@ -164,7 +168,9 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
 
     // Left-aligned status badges & transient notifications, cleanly clipped before trailing items.
     let left_limit = (right_x - 16.0).max(inner_rect.min.x);
-    show_leading_items(ui, inner_rect, left_limit, center_y, snap, palette);
+    if let Some(left_ev) = show_leading_items(ui, inner_rect, left_limit, center_y, snap, palette) {
+        event = Some(left_ev);
+    }
 
     let _ = ui.allocate_exact_size(egui::Vec2::new(slot_rect.width(), slot_rect.height()), egui::Sense::hover());
     event
@@ -363,8 +369,16 @@ fn show_encoding_picker(
     show_dropdown_popup(ui.ctx(), &cfg, &entries, palette)
 }
 
-fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, center_y: f32, snap: &StatusBarSnapshot<'_>, palette: &EditorPalette) {
+fn show_leading_items(
+    ui: &mut Ui,
+    inner_rect: egui::Rect,
+    left_limit: f32,
+    center_y: f32,
+    snap: &StatusBarSnapshot<'_>,
+    palette: &EditorPalette,
+) -> Option<StatusBarEvent> {
     let mut left_x = inner_rect.min.x;
+    let mut event = None;
 
     let paint_chip = |ui: &mut Ui,
                       x: &mut f32,
@@ -372,7 +386,8 @@ fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, cent
                       label: &str,
                       fill: egui::Color32,
                       stroke: egui::Color32,
-                      fg: egui::Color32|
+                      fg: egui::Color32,
+                      clickable: bool|
      -> Option<egui::Response> {
         let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), UiType::proportional(UiType::CHIP), fg));
         let w = galley.size().x + 14.0;
@@ -382,20 +397,40 @@ fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, cent
         let h = 20.0;
         let rect = egui::Rect::from_min_size(egui::Pos2::new(*x, (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
         *x = rect.max.x + 8.0;
-        let resp = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::hover());
+        let sense = if clickable { egui::Sense::click() } else { egui::Sense::hover() };
+        let resp = ui.interact(rect, ui.make_persistent_id(id_salt), sense);
+        if clickable {
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
         paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, fill, egui::Stroke::new(1.0, stroke));
         let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, fg);
         Some(resp)
     };
 
+    if snap.follow_tail {
+        let (fill, stroke, fg) = if palette.is_dark {
+            (egui::Color32::from_rgb(20, 62, 52), egui::Color32::from_rgb(56, 152, 124), egui::Color32::from_rgb(166, 240, 214))
+        } else {
+            (egui::Color32::from_rgb(220, 246, 236), egui::Color32::from_rgb(112, 198, 168), egui::Color32::from_rgb(15, 108, 82))
+        };
+        if let Some(resp) = paint_chip(ui, &mut left_x, "status_tail_chip", tr("TAIL"), fill, stroke, fg, true) {
+            show_codex_tooltip_placed(ui, &resp, tr("Following Live Log (Click to Stop)"), None, TooltipPlacement::Above, palette);
+            if resp.clicked() {
+                event = Some(StatusBarEvent::ToggleFollowTail);
+            }
+        }
+    }
     if snap.macro_recording {
         let (fill, stroke, fg) = if palette.is_dark {
             (egui::Color32::from_rgb(86, 28, 34), egui::Color32::from_rgb(198, 72, 82), egui::Color32::from_rgb(255, 178, 184))
         } else {
             (egui::Color32::from_rgb(254, 226, 226), egui::Color32::from_rgb(220, 92, 98), egui::Color32::from_rgb(168, 28, 36))
         };
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg) {
+        if let Some(resp) = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg, false) {
             show_codex_tooltip_placed(ui, &resp, tr("Recording Macro"), Some("Ctrl+Shift+R"), TooltipPlacement::Above, palette);
         }
     }
@@ -405,7 +440,7 @@ fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, cent
         } else {
             (egui::Color32::from_rgb(252, 242, 214), egui::Color32::from_rgb(225, 192, 118), egui::Color32::from_rgb(142, 92, 12))
         };
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_ro_chip", tr("Read-Only"), fill, stroke, fg) {
+        if let Some(resp) = paint_chip(ui, &mut left_x, "status_ro_chip", tr("Read-Only"), fill, stroke, fg, false) {
             show_codex_tooltip_placed(
                 ui,
                 &resp,
@@ -418,7 +453,7 @@ fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, cent
     }
     if snap.large_file {
         let (fill, stroke, fg) = (palette.accent_soft, palette.caret, palette.accent_text);
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg) {
+        if let Some(resp) = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg, false) {
             show_codex_tooltip_placed(ui, &resp, tr("Large File Protection Mode active (>16 MiB)"), None, TooltipPlacement::Above, palette);
         }
     }
@@ -436,4 +471,5 @@ fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, cent
         let pos = egui::Pos2::new(left_x, center_y - galley.size().y * 0.5);
         ui.painter().with_clip_rect(clip_rect).galley(pos, galley, palette.text_muted);
     }
+    event
 }

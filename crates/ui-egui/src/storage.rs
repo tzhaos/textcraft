@@ -14,6 +14,7 @@ use textcraft_encoding::TextEncoding;
 
 use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::i18n::LanguagePref;
+use crate::shortcuts::KeymapConfig;
 
 const SETTINGS_FILE: &str = "settings.json";
 const SESSION_FILE: &str = "session.json";
@@ -198,6 +199,8 @@ pub struct PersistedSettings {
     pub large_file_threshold_mib: usize,
     /// Non-canvas application behavior preferences.
     pub prefs: AppPreferences,
+    /// User-customized global keyboard shortcut overrides.
+    pub keymap: KeymapConfig,
     /// Most-recently-used file paths (newest first).
     pub recent_files: Vec<PathBuf>,
 }
@@ -230,6 +233,7 @@ impl Default for PersistedSettings {
             expand_tabs: true,
             large_file_threshold_mib: 16,
             prefs: AppPreferences::default(),
+            keymap: KeymapConfig::default(),
             recent_files: Vec::new(),
         }
     }
@@ -276,8 +280,16 @@ impl PersistedSettings {
             expand_tabs: c.expand_tabs,
             large_file_threshold_mib: c.large_file_threshold_mib.clamp(4, 128),
             prefs,
+            keymap: KeymapConfig::default(),
             recent_files,
         }
+    }
+
+    /// Attaches a custom [`KeymapConfig`] to this serialized settings snapshot.
+    #[must_use]
+    pub fn with_keymap(mut self, keymap: KeymapConfig) -> Self {
+        self.keymap = keymap;
+        self
     }
 
     /// Converts persisted fields into a sanitized [`EditorConfig`].

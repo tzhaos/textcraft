@@ -24,6 +24,7 @@ fn print_usage() {
          textcraft-cli grep <query> <directory>\n  \
          textcraft-cli diff <old_file> <new_file>\n  \
          textcraft-cli convert <file> <encoding> [lf|crlf|cr] [output_file]\n  \
+         textcraft-cli transform <json-pretty|json-minify|xml-pretty|xml-minify|base64-encode|base64-decode|url-encode|url-decode|unicode-escape|unicode-unescape|dedupe|reverse> <file> [output_file]\n  \
          textcraft-cli register-shell [--exe <path>] [--dry-run]\n  \
          textcraft-cli unregister-shell [--dry-run]\n  \
          textcraft-cli shell-status\n  \
@@ -183,6 +184,56 @@ fn cmd_convert(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_transform(args: &[String]) -> ExitCode {
+    let (Some(op), Some(path)) = (args.first().map(String::as_str), args.get(1)) else {
+        print_usage();
+        return ExitCode::FAILURE;
+    };
+    let decoded = match read_file_auto(&PathBuf::from(path)) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let eol = LineEnding::detect(&decoded.text).as_str();
+    let transformed: Result<String, String> = match op {
+        "json-pretty" => textcraft_engine::format::format_json(&decoded.text, true, 2).map_err(|e| e.to_string()),
+        "json-minify" => textcraft_engine::format::format_json(&decoded.text, false, 2).map_err(|e| e.to_string()),
+        "xml-pretty" => textcraft_engine::format::format_xml(&decoded.text, true, 2),
+        "xml-minify" => textcraft_engine::format::format_xml(&decoded.text, false, 2),
+        "base64-encode" => Ok(textcraft_engine::format::base64_encode(&decoded.text)),
+        "base64-decode" => textcraft_engine::format::base64_decode(&decoded.text),
+        "url-encode" => Ok(textcraft_engine::format::url_encode(&decoded.text)),
+        "url-decode" => textcraft_engine::format::url_decode(&decoded.text),
+        "unicode-escape" => Ok(textcraft_engine::format::unicode_escape(&decoded.text)),
+        "unicode-unescape" => textcraft_engine::format::unicode_unescape(&decoded.text),
+        "dedupe" => Ok(textcraft_engine::format::deduplicate_lines(&decoded.text, eol).0),
+        "reverse" => Ok(textcraft_engine::format::reverse_lines(&decoded.text, eol)),
+        other => Err(format!("unknown transform `{other}`")),
+    };
+    match transformed {
+        Ok(result) => {
+            if let Some(dest) = args.get(2) {
+                match write_file_atomic(&PathBuf::from(dest), &result, decoded.encoding) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            } else {
+                print!("{result}");
+                ExitCode::SUCCESS
+            }
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_register_shell(args: &[String]) -> ExitCode {
     let mut exe_override: Option<PathBuf> = None;
     let mut dry_run = false;
@@ -310,6 +361,7 @@ fn main() -> ExitCode {
             }
         },
         Some("convert") => cmd_convert(args.get(1..).unwrap_or_default()),
+        Some("transform") => cmd_transform(args.get(1..).unwrap_or_default()),
         Some("register-shell") => cmd_register_shell(args.get(1..).unwrap_or_default()),
         Some("unregister-shell") => cmd_unregister_shell(args.get(1..).unwrap_or_default()),
         Some("shell-status") => cmd_shell_status(),

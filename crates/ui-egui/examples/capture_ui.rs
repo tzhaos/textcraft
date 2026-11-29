@@ -213,8 +213,20 @@ fn main() -> ExitCode {
         }
     };
 
+    // 14. v0.8.0 Shortcuts Settings section (6th aligned sidebar icon + interactive keymap cards).
+    driver.press_key(egui::Key::Escape, egui::Modifiers::NONE);
+    driver.app_mut().open_settings_for_automation();
+    driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Shortcuts);
+    let shortcuts_report = match driver.capture_png(&out_dir.join("14_settings_shortcuts_zh_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture shortcuts settings failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 13 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}",
+        "Captured 14 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}, shortcuts={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
@@ -228,7 +240,8 @@ fn main() -> ExitCode {
         settings_zh_report.violations.len(),
         menu_popup_report.violations.len(),
         status_hover_report.violations.len(),
-        ctx_menu_report.violations.len()
+        ctx_menu_report.violations.len(),
+        shortcuts_report.violations.len()
     );
 
     let combined = serde_json::json!({
@@ -245,7 +258,8 @@ fn main() -> ExitCode {
             settings_zh_report,
             menu_popup_report,
             status_hover_report,
-            ctx_menu_report
+            ctx_menu_report,
+            shortcuts_report
         ],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {

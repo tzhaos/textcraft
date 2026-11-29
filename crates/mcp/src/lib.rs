@@ -193,6 +193,31 @@ impl TextCraftTools {
         let diff = unified_diff(old_raw, new_raw, &old_doc.text, &new_doc.text, 3);
         text_result(diff, false)
     }
+
+    fn handle_document_transform(&mut self, args: &Value) -> Value {
+        let Some(op) = args.get("operation").and_then(Value::as_str) else {
+            return text_result("missing string argument `operation`", true);
+        };
+        let cmd = match op {
+            "json_pretty" => Command::FormatJson { pretty: true, indent: 2 },
+            "json_minify" => Command::FormatJson { pretty: false, indent: 2 },
+            "xml_pretty" => Command::FormatXml { pretty: true, indent: 2 },
+            "xml_minify" => Command::FormatXml { pretty: false, indent: 2 },
+            "base64_encode" => Command::Base64Transform { encode: true },
+            "base64_decode" => Command::Base64Transform { encode: false },
+            "url_encode" => Command::UrlTransform { encode: true },
+            "url_decode" => Command::UrlTransform { encode: false },
+            "unicode_escape" => Command::UnicodeEscape { escape: true },
+            "unicode_unescape" => Command::UnicodeEscape { escape: false },
+            "dedupe_lines" => Command::DeduplicateLines,
+            "reverse_lines" => Command::ReverseLines,
+            other => return text_result(format!("unknown operation `{other}`"), true),
+        };
+        match self.engine.execute(cmd) {
+            Ok(outcome) => text_result(outcome.summary, false),
+            Err(err) => text_result(err.to_string(), true),
+        }
+    }
 }
 
 impl Tools for TextCraftTools {
@@ -257,6 +282,13 @@ impl Tools for TextCraftTools {
                 "Set Encoding",
                 "Change the active document's target save encoding (e.g. utf-8, utf-8-bom, utf-16le, gb18030).",
                 object(json!({ "encoding": string("Target encoding name") }), &["encoding"]),
+                Effect::Edits,
+            ),
+            tool(
+                "document_transform",
+                "Transform Document",
+                "Apply a pure-Rust structured format or encoding transform (json_pretty, json_minify, xml_pretty, xml_minify, base64_encode, base64_decode, url_encode, url_decode, unicode_escape, unicode_unescape, dedupe_lines, reverse_lines).",
+                object(json!({ "operation": string("Transform operation name") }), &["operation"]),
                 Effect::Edits,
             ),
             tool(
@@ -363,6 +395,7 @@ impl Tools for TextCraftTools {
                     Err(err) => text_result(err.to_string(), true),
                 }
             }
+            "document_transform" => self.handle_document_transform(args),
             "document_save" => {
                 let Some(raw) = args.get("path").and_then(Value::as_str) else {
                     return text_result("missing string argument `path`", true);
@@ -491,7 +524,7 @@ mod tests {
 
         // 7 requests with ids (notification produces no reply).
         assert_eq!(responses.len(), 7);
-        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 13);
         assert_eq!(std::fs::read_to_string(workspace.join("out.txt")).unwrap(), "craft beta craft");
         assert_eq!(responses[5]["result"]["isError"], Value::Bool(true));
         assert!(responses[6]["result"]["content"][0]["text"].as_str().unwrap().contains("+hello TextCraft"));

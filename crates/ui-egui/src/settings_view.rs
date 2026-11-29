@@ -19,6 +19,7 @@ use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::fonts::available_mono_fonts;
 use crate::i18n::{LanguagePref, tr, tr_fmt};
 use crate::palette::{EditorPalette, blend_rgb, contrast_ink_on};
+use crate::shortcuts::{KeyBinding, KeyCode, KeymapConfig, ShortcutCategory, ShortcutId};
 use crate::storage::{AppPreferences, DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy};
 use crate::tooltip::show_codex_tooltip;
 use crate::ui_kit::{UiRadius, UiType, paint_checkmark, paint_minus_icon, paint_plus_icon, paint_reset_icon, paint_smooth_rounded_rect};
@@ -34,6 +35,14 @@ const CARD_RADIUS: u8 = 12;
 const CONTROL_HEIGHT: f32 = 28.0;
 const SETTINGS_SEARCH_KEY: &str = "textcraft_settings_search_query";
 const SETTINGS_RESET_ARMED_KEY: &str = "textcraft_settings_reset_armed";
+const SETTINGS_RECORDING_SHORTCUT_KEY: &str = "textcraft_settings_recording_shortcut";
+
+/// Returns `true` when the Settings -> Shortcuts editor is actively recording a keybinding,
+/// so the global shortcut handler yields the pressed key combo to the recorder.
+#[must_use]
+pub fn is_recording_shortcut(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Option<ShortcutId>>(egui::Id::NULL.with(SETTINGS_RECORDING_SHORTCUT_KEY)).flatten()).is_some()
+}
 
 /// Curated restrained accent presets: default `Monochrome` (charcoal in Light / off-white in Dark),
 /// followed by low-saturation architectural tones.
@@ -71,6 +80,8 @@ pub enum SettingsSection {
     Files,
     /// Split panes, drag-to-split gestures, large-file threshold, and external reload policy.
     Workspace,
+    /// Interactive customizable keyboard shortcut bindings with conflict detection.
+    Shortcuts,
     /// Windows Explorer integration, in-app updates, and full reset.
     System,
 }
@@ -82,6 +93,7 @@ impl SettingsSection {
             Self::Editor => tr("Editor"),
             Self::Files => tr("Files & Saving"),
             Self::Workspace => tr("Workspace"),
+            Self::Shortcuts => tr("Shortcuts"),
             Self::System => tr("System & Updates"),
         }
     }
@@ -110,6 +122,8 @@ pub struct SettingsSnapshot {
     pub editor: EditorConfig,
     /// Non-canvas application behavior preferences.
     pub prefs: AppPreferences,
+    /// Active customizable keyboard shortcuts table.
+    pub keymap: KeymapConfig,
     /// Number of entries currently stored in recent-files history.
     pub recent_files_count: usize,
     /// Current Windows Explorer right-click menu registration state.
@@ -160,6 +174,9 @@ pub enum SettingsAction {
     SetDragToSplit(bool),
     SetLargeFileThresholdMib(usize),
     SetExternalChangePolicy(ExternalChangePolicy),
+    SetShortcut(ShortcutId, KeyBinding),
+    ResetShortcut(ShortcutId),
+    ResetAllShortcuts,
     RegisterShellContextMenu,
     UnregisterShellContextMenu,
     SetAutoCheckUpdates(bool),
@@ -217,6 +234,7 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
                     render_editor_cards(ui, snap, &filter, palette, &mut actions);
                     render_files_cards(ui, snap, &filter, palette, &mut actions);
                     render_workspace_cards(ui, snap, &filter, palette, &mut actions);
+                    render_shortcuts_cards(ui, snap, &filter, palette, &mut actions);
                     render_system_cards(ui, snap, &filter, palette, &mut actions);
                 } else {
                     render_page_title(ui, active_section.title(), palette);
@@ -225,6 +243,7 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
                         SettingsSection::Editor => render_editor_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::Files => render_files_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::Workspace => render_workspace_cards(ui, snap, "", palette, &mut actions),
+                        SettingsSection::Shortcuts => render_shortcuts_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::System => render_system_cards(ui, snap, "", palette, &mut actions),
                     }
                 }
@@ -262,6 +281,7 @@ fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection,
         render_nav_item(ui, SettingsSection::Editor, active, palette);
         render_nav_item(ui, SettingsSection::Files, active, palette);
         render_nav_item(ui, SettingsSection::Workspace, active, palette);
+        render_nav_item(ui, SettingsSection::Shortcuts, active, palette);
 
         ui.add_space(14.0);
         render_nav_group_label(ui, tr("Integration"), palette);
@@ -376,6 +396,15 @@ fn paint_nav_icon(painter: &egui::Painter, c: Pos2, section: SettingsSection, co
             let split_x = cx - 1.0;
             painter.line_segment([Pos2::new(split_x, box_rect.min.y + 0.8), Pos2::new(split_x, box_rect.max.y - 0.8)], stroke);
             painter.line_segment([Pos2::new(split_x, cy), Pos2::new(box_rect.max.x - 0.8, cy)], stroke);
+        }
+        // Shortcuts: crisp keyboard outline with two key rows inside the exact 12px column.
+        SettingsSection::Shortcuts => {
+            let kb = Rect::from_min_max(Pos2::new(cx - 6.0, cy - 4.2), Pos2::new(cx + 6.0, cy + 4.2));
+            painter.rect_stroke(kb, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            for &kx in &[cx - 3.2, cx, cx + 3.2] {
+                painter.line_segment([Pos2::new(kx - 0.8, cy - 1.4), Pos2::new(kx + 0.8, cy - 1.4)], stroke);
+            }
+            painter.line_segment([Pos2::new(cx - 3.2, cy + 1.6), Pos2::new(cx + 3.2, cy + 1.6)], stroke);
         }
         // System & Updates: crisp 2x2 rounded grid strictly matching the 12x12 outer box.
         SettingsSection::System => {
@@ -1619,6 +1648,166 @@ fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pa
             }
         });
     }
+}
+
+fn render_shortcuts_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    let rec_id = egui::Id::NULL.with(SETTINGS_RECORDING_SHORTCUT_KEY);
+    let mut recording = ui.ctx().data(|d| d.get_temp::<Option<ShortcutId>>(rec_id).flatten());
+
+    if let Some(target_id) = recording {
+        let mut captured: Option<KeyBinding> = None;
+        let mut cancel = false;
+        ui.ctx().input(|i| {
+            for ev in &i.events {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                    if *key == egui::Key::Escape {
+                        cancel = true;
+                        break;
+                    }
+                    if let Some(code) = KeyCode::from_egui(*key) {
+                        let binding = KeyBinding::new(modifiers.command || modifiers.ctrl, modifiers.shift, modifiers.alt, code);
+                        if binding.is_valid_global() {
+                            captured = Some(binding);
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(binding) = captured {
+            actions.push(SettingsAction::SetShortcut(target_id, binding));
+            recording = None;
+        } else if cancel {
+            recording = None;
+        }
+    }
+
+    if filter.is_empty() {
+        grouped_card(ui, tr("Keyboard Shortcuts"), palette, |ui| {
+            let mut first = true;
+            let custom_count = snap.keymap.overrides.len();
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Keyboard Shortcuts"),
+                tr("Click any shortcut pill to record a new key combination (Ctrl, Alt, or Function key required)."),
+                |ui| {
+                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        if custom_count > 0 {
+                            let cnt_s = custom_count.to_string();
+                            let _ = Badge::new(tr_fmt("{count} custom", &[("count", &cnt_s)]))
+                                .variant(Variant::look(Emphasis::Soft, Tone::Info))
+                                .show(ui);
+                        }
+                        if Button::new(tr("Reset All Shortcuts")).variant(Variant::GHOST).enabled(custom_count > 0).show(ui).clicked() {
+                            actions.push(SettingsAction::ResetAllShortcuts);
+                            recording = None;
+                        }
+                    });
+                },
+            );
+        });
+    }
+
+    for &category in ShortcutCategory::ALL {
+        let cat_items: Vec<ShortcutId> = ShortcutId::ALL
+            .iter()
+            .copied()
+            .filter(|&id| {
+                if id.category() != category {
+                    return false;
+                }
+                if filter.is_empty() {
+                    return true;
+                }
+                let en = id.title();
+                let loc = tr(en);
+                let binding = snap.keymap.effective_binding(id).format_display();
+                matches_filter(filter, &[en, loc, &binding, "shortcut", "keymap", "快捷键"])
+            })
+            .collect();
+        if cat_items.is_empty() {
+            continue;
+        }
+        grouped_card(ui, tr(category.label()), palette, |ui| {
+            let mut first = true;
+            for id in cat_items {
+                render_shortcut_row(ui, &mut first, id, snap, &mut recording, palette, actions);
+            }
+        });
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(rec_id, recording));
+}
+
+fn render_shortcut_row(
+    ui: &mut Ui,
+    first: &mut bool,
+    id: ShortcutId,
+    snap: &SettingsSnapshot,
+    recording: &mut Option<ShortcutId>,
+    palette: &EditorPalette,
+    actions: &mut Vec<SettingsAction>,
+) {
+    let is_rec = *recording == Some(id);
+    let binding = snap.keymap.effective_binding(id);
+    let is_custom = snap.keymap.is_customized(id);
+    let conflicts = snap.keymap.conflicts_for(id);
+    let desc = if is_custom { tr("Custom") } else { tr(id.category().label()) };
+    card_setting_row(ui, first, palette, tr(id.title()), desc, |ui| {
+        // Right-to-left layout: keycap button flush right, optional reset & conflict badge to its left.
+        let label = if is_rec { tr("Press keys…").to_owned() } else { binding.format_display() };
+        let font = if is_rec { UiType::proportional(UiType::STATUS) } else { egui::FontId::monospace(12.0) };
+        let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal).size().x);
+        let pill_w = (text_w + 22.0).max(86.0).round();
+        let (pill_rect, pill_resp) = ui.allocate_exact_size(Vec2::new(pill_w, CONTROL_HEIGHT), Sense::click());
+        if !ui.is_sizing_pass() {
+            pill_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {label}", tr(id.title()))));
+            if pill_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let (fill, border, ink) = if is_rec {
+                (palette.accent_soft, Stroke::new(1.5, palette.accent_solid), palette.text_normal)
+            } else if pill_resp.hovered() {
+                (palette.control_hover_fill, Stroke::new(1.0, palette.text_muted), palette.text_normal)
+            } else {
+                (palette.control_fill, Stroke::new(1.0, palette.control_border), palette.text_normal)
+            };
+            paint_smooth_rounded_rect(ui.painter(), pill_rect, UiRadius::CONTROL, fill, border);
+            ui.painter().text(pill_rect.center(), Align2::CENTER_CENTER, &label, font, ink);
+            show_codex_tooltip(ui, &pill_resp, tr("Click to rebind shortcut (Esc to cancel)"), None, palette);
+            if pill_resp.clicked() {
+                *recording = if is_rec { None } else { Some(id) };
+            }
+        }
+
+        if is_custom {
+            ui.add_space(6.0);
+            let (reset_rect, reset_resp) = ui.allocate_exact_size(Vec2::splat(CONTROL_HEIGHT), Sense::click());
+            if !ui.is_sizing_pass() {
+                reset_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Reset to Default")));
+                if reset_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    paint_smooth_rounded_rect(ui.painter(), reset_rect, UiRadius::CONTROL, palette.control_hover_fill, Stroke::NONE);
+                }
+                let icon_ink = if reset_resp.hovered() { palette.text_normal } else { palette.text_muted };
+                paint_reset_icon(ui.painter(), reset_rect.center(), icon_ink);
+                show_codex_tooltip(ui, &reset_resp, tr("Reset to Default"), None, palette);
+                if reset_resp.clicked() {
+                    actions.push(SettingsAction::ResetShortcut(id));
+                    if is_rec {
+                        *recording = None;
+                    }
+                }
+            }
+        }
+
+        if !conflicts.is_empty() {
+            ui.add_space(6.0);
+            let _ = Badge::new(tr("Conflict")).variant(Variant::look(Emphasis::Soft, Tone::Warn)).show(ui);
+        }
+    });
 }
 
 fn render_system_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {

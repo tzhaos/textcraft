@@ -41,6 +41,8 @@ pub struct Document {
     pub syntax_name: String,
     /// Whether edits are blocked on this document.
     pub read_only: bool,
+    /// Whether live log tail (`Tail -f`) automatically reloads and scrolls to the bottom on disk changes.
+    pub follow_tail: bool,
     /// Zero-based line indices marked with user bookmarks (`Ctrl+F2` / gutter click).
     pub bookmarks: BTreeSet<usize>,
     /// Zero-based starting line indices of currently folded code blocks.
@@ -106,6 +108,8 @@ pub enum Command {
     SetLanguage { language: String },
     /// Toggles read-only protection on the active document.
     SetReadOnly { read_only: bool },
+    /// Enables or disables Live Log Tail (`Tail -f`) auto-reload and scroll-to-end on the active document.
+    SetFollowTail { follow: bool },
     /// Updates the primary selection/caret in the active document.
     SetSelection { selection: Selection },
     /// Replaces the full multi-cursor selection set in the active document.
@@ -134,8 +138,20 @@ pub enum Command {
     TrimTrailingWhitespace,
     /// Removes empty and whitespace-only lines.
     RemoveEmptyLines,
+    /// Removes duplicate lines while preserving first-occurrence order (selection or whole document).
+    DeduplicateLines,
+    /// Reverses line order (selection or whole document).
+    ReverseLines,
     /// Pretty-prints (`pretty = true`) or minifies (`pretty = false`) JSON in selection or whole document.
     FormatJson { pretty: bool, indent: usize },
+    /// Pretty-prints (`pretty = true`) or minifies (`pretty = false`) XML in selection or whole document.
+    FormatXml { pretty: bool, indent: usize },
+    /// Encodes (`encode = true`) or decodes (`encode = false`) Base64 in selection or whole document.
+    Base64Transform { encode: bool },
+    /// Percent-encodes (`encode = true`) or decodes (`encode = false`) URL text in selection or whole document.
+    UrlTransform { encode: bool },
+    /// Escapes (`escape = true`) or unescapes (`escape = false`) `\uXXXX` Unicode sequences.
+    UnicodeEscape { escape: bool },
     /// Aligns selected lines (or whole document) vertically by `delimiter` (e.g. `"="`, `":"`, `","`, `"\t"`).
     AlignByDelimiter { delimiter: String },
     /// Converts active selections (or word under caret) to uppercase or lowercase.
@@ -330,6 +346,7 @@ impl Engine {
                 encoding: tab.encoding,
                 syntax_name: tab.syntax_name,
                 read_only: tab.read_only,
+                follow_tail: false,
                 bookmarks: BTreeSet::new(),
                 folded_lines: BTreeSet::new(),
                 pending_load,
@@ -383,6 +400,7 @@ impl Engine {
             Command::SetEncoding { encoding } => self.cmd_set_encoding(encoding),
             Command::SetLanguage { language } => self.cmd_set_language(language),
             Command::SetReadOnly { read_only } => self.cmd_set_read_only(read_only),
+            Command::SetFollowTail { follow } => self.cmd_set_follow_tail(follow),
             Command::SetSelection { selection } => self.cmd_set_selection(selection),
             Command::SetSelections { selections } => self.cmd_set_selections(selections),
             Command::EditSelections { text } => self.cmd_edit(|doc| doc.buffer.edit_all_selections(&text), "Edited selections"),
@@ -397,7 +415,21 @@ impl Engine {
             Command::SortLines { descending } => self.cmd_sort_lines(descending),
             Command::TrimTrailingWhitespace => self.cmd_trim_trailing_whitespace(),
             Command::RemoveEmptyLines => self.cmd_remove_empty_lines(),
+            Command::DeduplicateLines => self.cmd_deduplicate_lines(),
+            Command::ReverseLines => self.cmd_reverse_lines(),
             Command::FormatJson { pretty, indent } => self.cmd_format_json(pretty, indent),
+            Command::FormatXml { pretty, indent } => self.cmd_format_xml(pretty, indent),
+            Command::Base64Transform { encode } => self.cmd_text_transform(if encode { "Encoded Base64" } else { "Decoded Base64" }, |src| {
+                if encode { Ok(crate::format::base64_encode(src)) } else { crate::format::base64_decode(src) }
+            }),
+            Command::UrlTransform { encode } => self.cmd_text_transform(if encode { "URL-encoded text" } else { "URL-decoded text" }, |src| {
+                if encode { Ok(crate::format::url_encode(src)) } else { crate::format::url_decode(src) }
+            }),
+            Command::UnicodeEscape { escape } => {
+                self.cmd_text_transform(if escape { "Escaped Unicode (\\uXXXX)" } else { "Unescaped Unicode (\\uXXXX)" }, |src| {
+                    if escape { Ok(crate::format::unicode_escape(src)) } else { crate::format::unicode_unescape(src) }
+                })
+            }
             Command::AlignByDelimiter { delimiter } => self.cmd_align_by_delimiter(&delimiter),
             Command::TransformCase { uppercase } => self.cmd_transform_case(uppercase),
             Command::ToggleLineComment => self.cmd_toggle_line_comment(),
@@ -485,6 +517,7 @@ impl Engine {
             encoding: decoded.encoding,
             syntax_name,
             read_only: decoded.is_binary,
+            follow_tail: false,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
             pending_load: false,
@@ -509,6 +542,7 @@ impl Engine {
             encoding: TextEncoding::Utf8,
             syntax_name,
             read_only: false,
+            follow_tail: false,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
             pending_load: true,
@@ -659,6 +693,16 @@ impl Engine {
         Ok(outcome(Some(id), if read_only { "Enabled read-only mode" } else { "Disabled read-only mode" }))
     }
 
+    fn cmd_set_follow_tail(&mut self, follow: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if follow && doc.path.is_none() {
+            return Err(EngineError::MissingPath);
+        }
+        doc.follow_tail = follow;
+        let id = doc.id;
+        Ok(outcome(Some(id), if follow { "Follow Tail enabled (Live Log)" } else { "Follow Tail disabled" }))
+    }
+
     fn cmd_set_selection(&mut self, selection: Selection) -> Result<CommandOutcome, EngineError> {
         let doc = self.active_document_mut()?;
         doc.buffer.set_primary_selection(selection);
@@ -739,6 +783,88 @@ impl Engine {
         doc.clamp_line_markers();
         let id = doc.id;
         Ok(outcome(Some(id), &format!("Removed {n} empty line(s)")))
+    }
+
+    fn cmd_deduplicate_lines(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let (start, end, source) = selected_lines_or_whole(doc)?;
+        let eol = doc.buffer.line_ending().as_str();
+        let (deduped, removed) = crate::format::deduplicate_lines(&source, eol);
+        let id = doc.id;
+        if removed == 0 {
+            return Ok(outcome(Some(id), "No duplicate lines found"));
+        }
+        doc.buffer.replace_range(start, end, &deduped)?;
+        doc.clamp_line_markers();
+        Ok(CommandOutcome { active_document: Some(id), summary: format!("Removed {removed} duplicate line(s)"), replacements: Some(removed) })
+    }
+
+    fn cmd_reverse_lines(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let (start, end, source) = selected_lines_or_whole(doc)?;
+        let eol = doc.buffer.line_ending().as_str();
+        let reversed = crate::format::reverse_lines(&source, eol);
+        if reversed != source {
+            doc.buffer.replace_range(start, end, &reversed)?;
+            doc.clamp_line_markers();
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), "Reversed line order"))
+    }
+
+    fn cmd_format_xml(&mut self, pretty: bool, indent: usize) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let sel = doc.buffer.selections().primary();
+        let whole_doc = sel.is_empty();
+        let (start, end, source) = if whole_doc {
+            (0, doc.buffer.len_chars(), doc.buffer.slice(0, doc.buffer.len_chars())?)
+        } else {
+            (sel.start(), sel.end(), doc.buffer.slice(sel.start(), sel.end())?)
+        };
+        let eol = doc.buffer.line_ending().as_str().to_owned();
+        let formatted = crate::format::format_xml(&source, pretty, indent).map_err(EngineError::InvalidFormat)?;
+        let normalized = if eol == "\n" { formatted } else { formatted.replace('\n', &eol) };
+        if normalized != source {
+            doc.buffer.replace_range(start, end, &normalized)?;
+            doc.clamp_line_markers();
+        }
+        if whole_doc && doc.syntax_name == "Plain Text" {
+            doc.syntax_name = "XML".to_owned();
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), if pretty { "Formatted XML" } else { "Minified XML" }))
+    }
+
+    fn cmd_text_transform<F>(&mut self, summary: &str, f: F) -> Result<CommandOutcome, EngineError>
+    where
+        F: FnOnce(&str) -> Result<String, String>,
+    {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let sel = doc.buffer.selections().primary();
+        let (start, end, source) = if sel.is_empty() {
+            (0, doc.buffer.len_chars(), doc.buffer.slice(0, doc.buffer.len_chars())?)
+        } else {
+            (sel.start(), sel.end(), doc.buffer.slice(sel.start(), sel.end())?)
+        };
+        let transformed = f(&source).map_err(EngineError::InvalidFormat)?;
+        if transformed != source {
+            doc.buffer.replace_range(start, end, &transformed)?;
+            doc.clamp_line_markers();
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), summary))
     }
 
     fn cmd_format_json(&mut self, pretty: bool, indent: usize) -> Result<CommandOutcome, EngineError> {
@@ -945,6 +1071,7 @@ impl Engine {
             encoding: TextEncoding::Utf8,
             syntax_name: "Plain Text".to_owned(),
             read_only: false,
+            follow_tail: false,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
             pending_load: false,
@@ -1024,6 +1151,7 @@ impl Engine {
             encoding: TextEncoding::Utf8,
             syntax_name,
             read_only: false,
+            follow_tail: false,
             bookmarks: BTreeSet::new(),
             folded_lines: BTreeSet::new(),
             pending_load: false,
@@ -1076,6 +1204,23 @@ impl Engine {
         let idx = self.active_index.ok_or(EngineError::NoActiveDocument)?;
         self.documents.get_mut(idx).ok_or(EngineError::NoActiveDocument)
     }
+}
+
+fn selected_lines_or_whole(doc: &Document) -> Result<(usize, usize, String), BufferError> {
+    let sel = doc.buffer.selections().primary();
+    if sel.is_empty() {
+        let len = doc.buffer.len_chars();
+        return Ok((0, len, doc.buffer.slice(0, len)?));
+    }
+    let start_line = doc.buffer.char_to_line(sel.start()).unwrap_or(0);
+    let end_line = doc.buffer.char_to_line(sel.end().saturating_sub(1).max(sel.start())).unwrap_or(start_line);
+    let line_start = doc.buffer.line_to_char(start_line).unwrap_or(0);
+    let line_end = if end_line + 1 < doc.buffer.len_lines() {
+        doc.buffer.line_to_char(end_line + 1).unwrap_or(doc.buffer.len_chars())
+    } else {
+        doc.buffer.len_chars()
+    };
+    Ok((line_start, line_end, doc.buffer.slice(line_start, line_end)?))
 }
 
 fn outcome(active_document: Option<DocumentId>, summary: &str) -> CommandOutcome {
@@ -1245,5 +1390,27 @@ mod tests {
         assert_eq!(engine.active_document().unwrap().buffer.text().replace("\r\n", "\n"), "ERROR disk full\nERROR timeout");
         engine.execute(Command::Undo).unwrap();
         assert!(engine.active_document().unwrap().buffer.text().contains("INFO start"));
+    }
+
+    #[test]
+    fn xml_encoding_dedupe_and_reverse_commands_roundtrip_and_undo() {
+        let mut engine = Engine::new();
+        engine.execute(Command::InsertText { char_idx: 0, text: "<root><a>1</a><b>2</b></root>".to_owned() }).unwrap();
+        engine.execute(Command::FormatXml { pretty: true, indent: 2 }).unwrap();
+        assert!(engine.active_document().unwrap().buffer.text().contains("  <a>1</a>"));
+        engine.execute(Command::FormatXml { pretty: false, indent: 2 }).unwrap();
+        assert_eq!(engine.active_document().unwrap().buffer.text(), "<root><a>1</a><b>2</b></root>");
+
+        engine.execute(Command::Base64Transform { encode: true }).unwrap();
+        engine.execute(Command::Base64Transform { encode: false }).unwrap();
+        assert_eq!(engine.active_document().unwrap().buffer.text(), "<root><a>1</a><b>2</b></root>");
+
+        engine.execute(Command::ReplaceAllText { text: "a\nb\na\nc\n".to_owned() }).unwrap();
+        engine.execute(Command::DeduplicateLines).unwrap();
+        assert_eq!(engine.active_document().unwrap().buffer.text().replace("\r\n", "\n"), "a\nb\nc\n");
+        engine.execute(Command::ReverseLines).unwrap();
+        assert_eq!(engine.active_document().unwrap().buffer.text().replace("\r\n", "\n"), "c\nb\na\n");
+        engine.execute(Command::Undo).unwrap();
+        assert_eq!(engine.active_document().unwrap().buffer.text().replace("\r\n", "\n"), "a\nb\nc\n");
     }
 }
