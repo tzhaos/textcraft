@@ -28,15 +28,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use craft_behavior::IconId;
 use craft_behavior::placement::Defaults;
-use craft_behavior::{EditEvent, IconId, SelectionChange, keyed};
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{
-    BodyCx, CollectionEvent, Gap, MoveBandCursor, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    Trigger,
-};
+use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitleLook};
@@ -45,7 +42,7 @@ use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::shell::app::{AppSpec, ShellApp};
 use craft_ui::shell::embed::CloseDecision;
 use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
-use craft_ui::tabs::{DocumentTabLook, Tab, TabStrip};
+use craft_ui::tabs::DocumentTabLook;
 use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::{TextEncoding, read_file_auto};
@@ -58,10 +55,7 @@ use textcraft_syntax::{available_languages, warm_up_background};
 use web_time::Instant;
 
 use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_palette};
-use crate::context_menus::{
-    EditorContextAction, TabBarContextAction, TabContextAction, TabContextInfo, reveal_in_file_explorer, show_tab_bar_context_menu,
-    show_tab_context_menu,
-};
+use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextAction, reveal_in_file_explorer};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::editor_view::{EditorAction, EditorConfig};
@@ -199,7 +193,6 @@ pub struct TextCraftApp {
     diff_session: Option<DiffSession>,
     command_palette: CommandPaletteState,
     file_tree: FileTreeState,
-    tab_context_target: Option<DocumentId>,
     find_replace: FindReplaceState,
     goto_line: GoToLineState,
     find_in_files: FindInFilesState,
@@ -273,6 +266,7 @@ impl TextCraftApp {
         }
 
         let ipc_server = if options.no_session || options.new_window { None } else { SingleInstanceServer::start_default() };
+        let initial_tabs: Vec<DocumentId> = engine.documents().iter().map(|d| d.id).collect();
         let initial_doc = engine.active_document().map_or(DocumentId(1), |d| d.id);
         let initial_tree_root = engine
             .active_document()
@@ -286,11 +280,10 @@ impl TextCraftApp {
             suite_theme,
             engine,
             editor_config,
-            split: SplitWorkspace::new(initial_doc),
+            split: SplitWorkspace::new(initial_tabs, initial_doc),
             diff_session: None,
             command_palette: CommandPaletteState::default(),
             file_tree: FileTreeState::with_root(initial_tree_root),
-            tab_context_target: None,
             find_replace: FindReplaceState::default(),
             goto_line: GoToLineState::default(),
             find_in_files: FindInFilesState::default(),
@@ -471,7 +464,7 @@ impl TextCraftApp {
                     let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
                     self.split.reconcile_documents(&valid_ids, active_id);
                     if updates_active_pane {
-                        self.split.set_active_doc(active_id);
+                        self.split.open_doc_in_active_pane(active_id, true);
                     }
                 }
                 if is_jump_bookmark
@@ -1053,7 +1046,8 @@ impl TextCraftApp {
             MenuAction::CloseActivePane => self.close_split_pane(self.split.active_pane()),
             MenuAction::ResetSinglePane => {
                 if let Some(active_id) = self.engine.active_document().map(|d| d.id) {
-                    self.split.reset_single(active_id);
+                    let all_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
+                    self.split.reset_single(&all_ids, active_id);
                     self.status_note = String::from("Returned to single-pane layout");
                     self.diagnostics.record(LogCategory::UiAction, "split.reset", "single_pane");
                 }
@@ -1100,7 +1094,7 @@ impl TextCraftApp {
             return;
         };
         let _ = self.split.split_pane(pane, dir, doc_id);
-        self.status_note = format!("Split view ({} panes)", self.split.pane_count());
+        self.status_note = format!("Split view ({} groups)", self.split.pane_count());
         self.diagnostics.record(LogCategory::UiAction, "split.open", format!("dir={dir:?} panes={}", self.split.pane_count()));
     }
 
@@ -1578,140 +1572,6 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     }
 }
 
-struct TabEntry {
-    id: DocumentId,
-    title: String,
-    modified: bool,
-    tooltip: Option<String>,
-}
-
-fn show_tabs_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
-    let palette = EditorPalette::resolve_from_ui(ui);
-    let entries: Vec<TabEntry> = app
-        .engine
-        .documents()
-        .iter()
-        .map(|doc| TabEntry {
-            id: doc.id,
-            title: doc.title.clone(),
-            modified: doc.is_dirty(),
-            tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
-        })
-        .collect();
-    let active_id = app.engine.active_document().map(|d| d.id);
-    let source = keyed(&entries, |entry: &TabEntry| entry.id).with_text(|entry| std::borrow::Cow::Borrowed(entry.title.as_str()));
-
-    let mut new_tab_clicked = false;
-    let mut strip_out = None;
-    let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
-        let mut strip = TabStrip::new("Open Documents").can_close(|_| true).reorder(ReorderRule::new()).drag_preview(RowPreview::None);
-        if let Some(id) = active_id {
-            strip = strip.shown(id);
-        }
-        let out = strip.show_items(ui, &source, &mut |key, _| {
-            let Some(entry) = entries.iter().find(|e| e.id == *key) else {
-                return Tab::new("").closable(false);
-            };
-            let mut tab = Tab::new(entry.title.clone()).closable(true);
-            if entry.modified {
-                tab = tab.modified();
-            }
-            if let Some(tip) = &entry.tooltip {
-                tab = tab.tooltip(tip.clone());
-            }
-            tab
-        });
-
-        // Paint a crisp 2px ArtCraft accent top indicator bar on the selected document tab.
-        if !ui.is_sizing_pass()
-            && let Some(active) = active_id
-            && let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active)
-        {
-            let bar = egui::Rect::from_min_size(tab_rect.min, egui::Vec2::new(tab_rect.width(), 2.0));
-            ui.painter().rect_filled(bar, 0.0, palette.caret);
-        }
-
-        if IconButton::new(IconId::new("plus")).label("New Tab").tooltip("New Tab (Ctrl+N)").show(ui).clicked() {
-            new_tab_clicked = true;
-        }
-        strip_out = Some(out);
-    });
-
-    if new_tab_clicked {
-        app.run_command(Command::NewTab);
-    }
-
-    let Some(out) = strip_out else {
-        return;
-    };
-    if let Some(req) = &out.menu {
-        app.tab_context_target = Some(req.key);
-    } else if out.response.response.secondary_clicked() {
-        app.tab_context_target = None;
-    }
-
-    let tab_ctx_action = if let Some(target_id) = app.tab_context_target
-        && let Some(target_idx) = app.doc_index(target_id)
-        && let Some(doc) = app.engine.documents().get(target_idx)
-    {
-        let info = TabContextInfo {
-            doc_id: target_id,
-            is_active: active_id == Some(target_id),
-            has_path: doc.path.is_some(),
-            read_only: doc.read_only,
-            has_others: app.engine.documents().len() > 1,
-            has_tabs_to_right: target_idx + 1 < app.engine.documents().len(),
-        };
-        show_tab_context_menu(ui, &out.response.response, &info)
-    } else {
-        None
-    };
-    let bar_ctx_action =
-        if app.tab_context_target.is_none() { show_tab_bar_context_menu(ui, &out.response.response, app.file_tree.open) } else { None };
-
-    for event in out.response.events {
-        match event {
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                if let Some(&id) = keys.last()
-                    && let Some(index) = app.doc_index(id)
-                {
-                    app.run_command(Command::SwitchTab { index });
-                }
-            }
-            CollectionEvent::Reorder(edit) => {
-                if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
-                    let remaining: Vec<DocumentId> = entries.iter().map(|e| e.id).filter(|id| !moved.keys.contains(id)).collect();
-                    let before = remaining.get(moved.to).copied();
-                    for &doc_id in &moved.keys {
-                        app.run_command(Command::ReorderTab { doc_id, before });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    for id in out.closed {
-        if let Some(index) = app.doc_index(id) {
-            app.run_command(Command::CloseTab { index });
-        }
-    }
-    if let Some(id) = out.picked
-        && let Some(index) = app.doc_index(id)
-    {
-        app.run_command(Command::SwitchTab { index });
-    }
-    if out.empty_double {
-        app.run_command(Command::NewTab);
-    }
-    let ctx = ui.ctx().clone();
-    if let Some(action) = tab_ctx_action {
-        apply_tab_context_action(app, &ctx, action);
-    }
-    if let Some(action) = bar_ctx_action {
-        apply_tab_bar_context_action(app, &ctx, action);
-    }
-}
-
 fn show_find_in_files_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let ctx = ui.ctx().clone();
     if let Some(ev) = show_find_in_files_panel(ui, &mut app.find_in_files) {
@@ -1914,7 +1774,9 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         search_matches: &app.find_replace.matches,
         active_match: app.find_replace.active_match,
         search_doc_id,
+        tree_open: app.file_tree.open,
     };
+    let egui_ctx = ui.ctx().clone();
     let events = show_split_workspace(ui, &mut app.split, &split_ctx);
     for event in events {
         match event {
@@ -1922,28 +1784,37 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 let _ = app.split.focus_pane(pane);
                 app.sync_engine_to_doc(doc_id);
             }
-            SplitUiEvent::AssignDocument { pane, doc_id } => {
-                app.split.set_pane_doc(pane, doc_id);
-                let _ = app.split.focus_pane(pane);
+            SplitUiEvent::SelectTab { pane, doc_id } => {
+                app.split.select_doc_in_pane(pane, doc_id);
                 app.sync_engine_to_doc(doc_id);
             }
-            SplitUiEvent::Split { pane, dir } => {
-                app.split_pane_in_direction(pane, dir);
+            SplitUiEvent::CloseTab { pane, doc_id } => {
+                if app.split.close_tab_in_pane(pane, doc_id) {
+                    if let Some(index) = app.doc_index(doc_id) {
+                        app.run_command(Command::CloseTab { index });
+                    }
+                } else if let Some(active) = app.split.active_doc_id() {
+                    app.sync_engine_to_doc(active);
+                }
             }
-            SplitUiEvent::ClosePane(pane) => {
-                app.close_split_pane(pane);
+            SplitUiEvent::NewTabInPane(pane) => {
+                let _ = app.split.focus_pane(pane);
+                app.run_command(Command::NewTab);
             }
-            SplitUiEvent::ToggleSyncScroll => {
-                app.split.sync_scroll = !app.split.sync_scroll;
-                app.status_note =
-                    if app.split.sync_scroll { String::from("Split sync scroll enabled") } else { String::from("Split sync scroll disabled") };
+            SplitUiEvent::TabContext { pane, action } => {
+                let _ = app.split.focus_pane(pane);
+                apply_tab_context_action(app, &egui_ctx, action);
+            }
+            SplitUiEvent::TabBarContext { pane, action } => {
+                let _ = app.split.focus_pane(pane);
+                apply_tab_bar_context_action(app, &egui_ctx, action);
             }
             SplitUiEvent::Editor { pane, doc_id, action } => {
                 if app.split.active_pane() != pane {
                     let _ = app.split.focus_pane(pane);
                 }
                 app.sync_engine_to_doc(doc_id);
-                apply_editor_action(app, &ui.ctx().clone(), action);
+                apply_editor_action(app, &egui_ctx, action);
             }
         }
     }
@@ -2167,7 +2038,6 @@ impl ShellApp for TextCraftApp {
         let _ = AppShell::new(WindowKey::main())
             .window_title(window_title)
             .title_bar(|_| None, show_title_bar_slot)
-            .top(Slot::new("tabs").size(SlotSize::TabBar).label("Documents"), |_| None, show_tabs_slot)
             .start(
                 Slot::new("workspace_tree").size(SlotSize::Content).visible(tree_visible).label("Workspace Explorer"),
                 |_| None,

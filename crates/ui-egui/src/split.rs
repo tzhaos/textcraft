@@ -1,44 +1,46 @@
-//! Recursive multi-directional split-pane layout (`Up` / `Down` / `Left` / `Right`) for TextCraft.
+//! Tab-strip-level split groups with active drag-to-split hover drop zones and Sync View support.
 //!
-//! Each leaf pane owns an independent [`EditorViewState`] and may display either the **same**
-//! [`DocumentId`] as another pane (live dual-viewport editing) or any **different** open tab,
-//! with optional synchronized scrolling across panes.
+//! Splitting starts directly at the tab bar: every split group owns its own [`TabStrip`], active
+//! document, and [`EditorViewState`], so entering or leaving split mode never shifts the editor
+//! vertically. Dragging a tab out of a tab bar highlights Left / Right / Top / Bottom split zones
+//! or a target group's center/tab-bar merge zone; dropping into another group automatically
+//! collapses an emptied source group to cancel split cleanly.
 
 use std::collections::HashMap;
 
-use craft_behavior::{Cursor, CursorIcon, CursorPriority};
-use craft_theme::Variant;
-use craft_ui::buttons::{Button, ToggleButton};
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft_ui::display::{Badge, Elide, Shade, Text};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, EditEvent, IconId, SelectionChange, keyed};
+use craft_ui::buttons::IconButton;
+use craft_ui::contract::{CollectionEvent, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Row;
-use craft_ui::menu::{Menu, MenuItem};
-use egui::{Align, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
+use craft_ui::tabs::{Tab, TabStrip};
+use egui::{Align2, Area, Color32, CornerRadius, FontId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use textcraft_engine::{Document, DocumentId};
 use textcraft_search::MatchSpan;
 
+use crate::context_menus::{TabBarContextAction, TabContextAction, TabContextInfo, show_tab_bar_context_menu, show_tab_context_menu};
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
 use crate::palette::EditorPalette;
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
-const PANE_HEADER_HEIGHT: f32 = 30.0;
-const MIN_SPLIT_RATIO: f32 = 0.15;
-const MAX_SPLIT_RATIO: f32 = 0.85;
+const TAB_BAR_HEIGHT: f32 = 34.0;
+const MIN_SPLIT_RATIO: f32 = 0.18;
+const MAX_SPLIT_RATIO: f32 = 0.82;
+const DRAG_TEAR_THRESHOLD_Y: f32 = 18.0;
 
-/// Stable identifier for one split pane leaf.
+/// Stable identifier for one split tab-group pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PaneId(pub u64);
 
-/// Direction in which to split the active pane.
+/// Direction in which to split a pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitDirection {
-    /// Insert the new pane to the left of the active pane.
+    /// Insert the new group to the left of the target group.
     Left,
-    /// Insert the new pane to the right of the active pane.
+    /// Insert the new group to the right of the target group.
     Right,
-    /// Insert the new pane above the active pane.
+    /// Insert the new group above the target group.
     Up,
-    /// Insert the new pane below the active pane.
+    /// Insert the new group below the target group.
     Down,
 }
 
@@ -53,6 +55,15 @@ impl SplitDirection {
     const fn new_pane_first(self) -> bool {
         matches!(self, Self::Left | Self::Up)
     }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Split Left",
+            Self::Right => "Split Right",
+            Self::Up => "Split Up",
+            Self::Down => "Split Down",
+        }
+    }
 }
 
 /// Orientation of an internal split divider.
@@ -64,28 +75,84 @@ pub enum SplitAxis {
     Vertical,
 }
 
-/// Per-pane editor viewport state.
+/// Active tab-drag gesture tracked across frames for hover split-zone previews.
+#[derive(Clone, Copy, Debug)]
+struct ActiveTabDrag {
+    source_pane: PaneId,
+    doc_id: DocumentId,
+    origin: Pos2,
+    torn_out: bool,
+}
+
+/// Drop zone computed under the pointer while dragging a tab across split groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropZone {
+    Split { target: PaneId, dir: SplitDirection, preview: Rect },
+    Merge { target: PaneId, preview: Rect },
+    Cancel,
+}
+
+/// Per-group tab list and independent editor viewport state.
 pub struct PaneState {
-    /// Open document currently displayed by this pane.
-    pub doc_id: DocumentId,
-    /// Independent virtual-scroll & syntax cache state for this pane.
+    /// Ordered open tabs owned by this split group.
+    pub tabs: Vec<DocumentId>,
+    /// Currently displayed document in this group.
+    pub active_doc: DocumentId,
+    /// Independent virtual-scroll & syntax cache state for this group.
     pub editor: EditorViewState,
     /// Last observed vertical scroll offset in logical points.
     pub last_scroll_y: f32,
     /// Pending synchronized scroll offset applied on the next frame.
     pub pending_sync_scroll_y: Option<f32>,
+    /// Last tab right-clicked inside this group's tab bar.
+    pub tab_context_target: Option<DocumentId>,
 }
 
 impl PaneState {
-    fn new(doc_id: DocumentId) -> Self {
-        Self { doc_id, editor: EditorViewState::default(), last_scroll_y: 0.0, pending_sync_scroll_y: None }
+    fn new(tabs: Vec<DocumentId>, active_doc: DocumentId) -> Self {
+        let mut tabs = tabs;
+        if !tabs.contains(&active_doc) {
+            tabs.push(active_doc);
+        }
+        Self { tabs, active_doc, editor: EditorViewState::default(), last_scroll_y: 0.0, pending_sync_scroll_y: None, tab_context_target: None }
+    }
+
+    fn ensure_tab(&mut self, doc_id: DocumentId, activate: bool) {
+        if !self.tabs.contains(&doc_id) {
+            self.tabs.push(doc_id);
+        }
+        if activate {
+            self.active_doc = doc_id;
+        }
+    }
+
+    fn remove_tab(&mut self, doc_id: DocumentId) -> bool {
+        let Some(pos) = self.tabs.iter().position(|&id| id == doc_id) else {
+            return false;
+        };
+        let _ = self.tabs.remove(pos);
+        if self.active_doc == doc_id
+            && let Some(&replacement) = self.tabs.get(pos).or_else(|| self.tabs.last())
+        {
+            self.active_doc = replacement;
+        }
+        true
+    }
+
+    fn reorder_tab(&mut self, doc_id: DocumentId, before: Option<DocumentId>) {
+        let Some(from) = self.tabs.iter().position(|&id| id == doc_id) else {
+            return;
+        };
+        let _ = self.tabs.remove(from);
+        let insert_at = before.and_then(|b| self.tabs.iter().position(|&id| id == b)).unwrap_or(self.tabs.len());
+        self.tabs.insert(insert_at, doc_id);
     }
 }
 
-/// Recursive binary tree of split editor panes.
+/// Recursive binary tree of tab-group split panes.
 #[derive(Clone, Debug)]
 pub enum SplitNode {
-    /// Terminal pane hosting one editor viewport.
+    /// Terminal tab-group pane hosting its own tab strip + editor viewport.
     Leaf(PaneId),
     /// Container dividing its rect between `first` and `second` at `ratio`.
     Split { id: u64, axis: SplitAxis, ratio: f32, first: Box<Self>, second: Box<Self> },
@@ -135,33 +202,34 @@ impl SplitNode {
     }
 }
 
-/// Manages the split tree, active pane focus, and optional scroll synchronization.
+/// Manages the tab-group split tree, drag-to-split hover gesture, active pane focus, and sync scroll.
 pub struct SplitWorkspace {
     root: SplitNode,
     active_pane: PaneId,
     panes: HashMap<PaneId, PaneState>,
     next_id: u64,
+    drag: Option<ActiveTabDrag>,
     /// When `true`, scrolling one pane propagates its vertical delta to all other panes.
     pub sync_scroll: bool,
 }
 
 impl SplitWorkspace {
-    /// Creates a single-pane workspace showing `initial_doc`.
+    /// Creates a single-group workspace populated with `initial_tabs` and `active_doc`.
     #[must_use]
-    pub fn new(initial_doc: DocumentId) -> Self {
+    pub fn new(initial_tabs: Vec<DocumentId>, active_doc: DocumentId) -> Self {
         let first = PaneId(1);
         let mut panes = HashMap::new();
-        panes.insert(first, PaneState::new(initial_doc));
-        Self { root: SplitNode::Leaf(first), active_pane: first, panes, next_id: 2, sync_scroll: false }
+        panes.insert(first, PaneState::new(initial_tabs, active_doc));
+        Self { root: SplitNode::Leaf(first), active_pane: first, panes, next_id: 2, drag: None, sync_scroll: false }
     }
 
-    /// Number of currently open split panes (`>= 1`).
+    /// Number of currently open split groups (`>= 1`).
     #[must_use]
     pub fn pane_count(&self) -> usize {
         self.panes.len()
     }
 
-    /// Returns `true` when more than one pane is open.
+    /// Returns `true` when more than one split group is open.
     #[must_use]
     pub fn is_split(&self) -> bool {
         self.panes.len() > 1
@@ -173,10 +241,10 @@ impl SplitWorkspace {
         self.active_pane
     }
 
-    /// Returns the [`DocumentId`] currently assigned to the active pane.
+    /// Returns the [`DocumentId`] currently active in the focused pane.
     #[must_use]
     pub fn active_doc_id(&self) -> Option<DocumentId> {
-        self.panes.get(&self.active_pane).map(|p| p.doc_id)
+        self.panes.get(&self.active_pane).map(|p| p.active_doc)
     }
 
     /// Mutable access to the active pane's [`EditorViewState`].
@@ -184,33 +252,36 @@ impl SplitWorkspace {
         self.panes.get_mut(&self.active_pane).map(|p| &mut p.editor)
     }
 
-    /// Assigns `doc_id` to `pane`.
-    pub fn set_pane_doc(&mut self, pane: PaneId, doc_id: DocumentId) {
-        if let Some(state) = self.panes.get_mut(&pane) {
-            state.doc_id = doc_id;
+    /// Ensures `doc_id` is present in the active pane's tab bar and optionally activates it.
+    pub fn open_doc_in_active_pane(&mut self, doc_id: DocumentId, activate: bool) {
+        if let Some(pane) = self.panes.get_mut(&self.active_pane) {
+            pane.ensure_tab(doc_id, activate);
         }
     }
 
-    /// Assigns `doc_id` to the active pane.
-    pub fn set_active_doc(&mut self, doc_id: DocumentId) {
-        self.set_pane_doc(self.active_pane, doc_id);
+    /// Activates `doc_id` inside `pane`, adding it to `pane` if needed.
+    pub fn select_doc_in_pane(&mut self, pane: PaneId, doc_id: DocumentId) {
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.ensure_tab(doc_id, true);
+            self.active_pane = pane;
+        }
     }
 
-    /// Focuses `pane` if it exists.
+    /// Focuses `pane` and returns its active [`DocumentId`].
     pub fn focus_pane(&mut self, pane: PaneId) -> Option<DocumentId> {
-        let doc_id = self.panes.get(&pane)?.doc_id;
+        let doc_id = self.panes.get(&pane)?.active_doc;
         self.active_pane = pane;
         Some(doc_id)
     }
 
-    /// Splits `target` pane in `dir`, placing `new_doc` inside the newly created pane and focusing it.
-    pub fn split_pane(&mut self, target: PaneId, dir: SplitDirection, new_doc: DocumentId) -> PaneId {
+    /// Clones `doc_id` into a newly split pane in `dir` (Sync View: both groups show `doc_id`).
+    pub fn split_pane(&mut self, target: PaneId, dir: SplitDirection, doc_id: DocumentId) -> PaneId {
         let pane_id = PaneId(self.next_id);
         self.next_id += 1;
         let split_id = self.next_id;
         self.next_id += 1;
         if self.root.split_leaf(target, pane_id, split_id, dir) {
-            self.panes.insert(pane_id, PaneState::new(new_doc));
+            self.panes.insert(pane_id, PaneState::new(vec![doc_id], doc_id));
             self.active_pane = pane_id;
             pane_id
         } else {
@@ -218,12 +289,66 @@ impl SplitWorkspace {
         }
     }
 
-    /// Splits the currently active pane in `dir` displaying `new_doc`.
-    pub fn split_active(&mut self, dir: SplitDirection, new_doc: DocumentId) -> PaneId {
-        self.split_pane(self.active_pane, dir, new_doc)
+    /// Splits the currently active pane in `dir` displaying `doc_id`.
+    pub fn split_active(&mut self, dir: SplitDirection, doc_id: DocumentId) -> PaneId {
+        self.split_pane(self.active_pane, dir, doc_id)
     }
 
-    /// Closes `target` pane if more than one pane is open, returning the newly focused [`DocumentId`].
+    /// Moves `doc_id` from `source` into a brand-new split next to `target` in `dir`.
+    /// If `source` held only `doc_id` and `source == target`, clones `doc_id` as a Sync View instead.
+    /// If `source` becomes empty and `source != target`, collapses `source` automatically.
+    pub fn move_tab_to_split(&mut self, source: PaneId, doc_id: DocumentId, target: PaneId, dir: SplitDirection) -> Option<DocumentId> {
+        let source_count = self.panes.get(&source).map_or(0, |p| p.tabs.len());
+        if source == target && source_count <= 1 {
+            let _ = self.split_pane(target, dir, doc_id);
+            return Some(doc_id);
+        }
+        let _ = self.split_pane(target, dir, doc_id);
+        if let Some(src) = self.panes.get_mut(&source) {
+            let _ = src.remove_tab(doc_id);
+        }
+        if self.panes.get(&source).is_some_and(|p| p.tabs.is_empty()) {
+            let _ = self.close_pane(source);
+        }
+        self.active_doc_id()
+    }
+
+    /// Moves `doc_id` from `source` into `target`'s tab strip, collapsing `source` if it empties
+    /// (which seamlessly cancels split mode when dragging the last tab back together).
+    pub fn move_tab_to_pane(&mut self, source: PaneId, doc_id: DocumentId, target: PaneId) -> Option<DocumentId> {
+        if source == target {
+            return self.active_doc_id();
+        }
+        if let Some(dst) = self.panes.get_mut(&target) {
+            dst.ensure_tab(doc_id, true);
+        }
+        if let Some(src) = self.panes.get_mut(&source) {
+            let _ = src.remove_tab(doc_id);
+        }
+        self.active_pane = target;
+        if self.panes.get(&source).is_some_and(|p| p.tabs.is_empty()) {
+            let _ = self.close_pane(source);
+        }
+        self.active_doc_id()
+    }
+
+    /// Removes `doc_id` from `pane`'s tab strip.
+    /// Returns `true` if `doc_id` is NO LONGER open in any pane (so the engine should close it).
+    pub fn close_tab_in_pane(&mut self, pane: PaneId, doc_id: DocumentId) -> bool {
+        let still_in_other = self.panes.iter().any(|(&pid, p)| pid != pane && p.tabs.contains(&doc_id));
+        if still_in_other {
+            if let Some(state) = self.panes.get_mut(&pane) {
+                let _ = state.remove_tab(doc_id);
+            }
+            if self.panes.get(&pane).is_some_and(|p| p.tabs.is_empty()) {
+                let _ = self.close_pane(pane);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Closes `target` pane (merging nothing) if more than one pane is open.
     pub fn close_pane(&mut self, target: PaneId) -> Option<DocumentId> {
         if self.panes.len() <= 1 || !self.panes.contains_key(&target) {
             return None;
@@ -245,11 +370,12 @@ impl SplitWorkspace {
         None
     }
 
-    /// Collapses all splits back into a single pane displaying `keep_doc`.
-    pub fn reset_single(&mut self, keep_doc: DocumentId) {
+    /// Collapses all split groups back into one single group holding all unique open tabs in order.
+    pub fn reset_single(&mut self, all_docs: &[DocumentId], keep_active: DocumentId) {
         let keep_pane = self.active_pane;
-        let mut kept = self.panes.remove(&keep_pane).unwrap_or_else(|| PaneState::new(keep_doc));
-        kept.doc_id = keep_doc;
+        let mut kept = self.panes.remove(&keep_pane).unwrap_or_else(|| PaneState::new(all_docs.to_vec(), keep_active));
+        kept.tabs = all_docs.to_vec();
+        kept.ensure_tab(keep_active, true);
         kept.pending_sync_scroll_y = None;
         self.panes.clear();
         self.panes.insert(keep_pane, kept);
@@ -257,7 +383,7 @@ impl SplitWorkspace {
         self.active_pane = keep_pane;
     }
 
-    /// Cycles focus to the next (or previous) pane in tree order and returns its [`DocumentId`].
+    /// Cycles focus to the next (or previous) split group in layout order.
     pub fn focus_cycle(&mut self, forward: bool) -> Option<DocumentId> {
         let mut leaves = Vec::new();
         self.root.collect_leaves(&mut leaves);
@@ -272,19 +398,51 @@ impl SplitWorkspace {
         self.active_doc_id()
     }
 
-    /// Ensures every pane points to a still-open document, falling back to `fallback` if a tab closed.
+    /// Reconciles every split group's tab list against the engine's authoritative open `valid_ids`.
+    /// Removes closed tabs, collapses emptied non-last groups, and ensures all valid docs exist in at least one group.
     pub fn reconcile_documents(&mut self, valid_ids: &[DocumentId], fallback: DocumentId) {
-        for pane in self.panes.values_mut() {
-            if !valid_ids.contains(&pane.doc_id) {
-                pane.doc_id = fallback;
+        let pane_ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        let mut empty_panes = Vec::new();
+        for pid in pane_ids {
+            if let Some(pane) = self.panes.get_mut(&pid) {
+                pane.tabs.retain(|id| valid_ids.contains(id));
+                if !pane.tabs.contains(&pane.active_doc) {
+                    if let Some(&first) = pane.tabs.first() {
+                        pane.active_doc = first;
+                    } else {
+                        empty_panes.push(pid);
+                    }
+                }
+            }
+        }
+        for pid in empty_panes {
+            if self.panes.len() > 1 {
+                let _ = self.close_pane(pid);
+            } else if let Some(pane) = self.panes.get_mut(&pid) {
+                pane.ensure_tab(fallback, true);
+            }
+        }
+        // Any document not present in any pane (e.g. opened via CLI/IPC/session) joins the active pane.
+        let mut unassigned = Vec::new();
+        for &doc_id in valid_ids {
+            if !self.panes.values().any(|p| p.tabs.contains(&doc_id)) {
+                unassigned.push(doc_id);
+            }
+        }
+        if let Some(active) = self.panes.get_mut(&self.active_pane) {
+            for doc_id in unassigned {
+                active.ensure_tab(doc_id, false);
+            }
+            if active.tabs.is_empty() {
+                active.ensure_tab(fallback, true);
             }
         }
     }
 
-    /// Counts how many panes are currently showing `doc_id` (used to surface the `Same File` badge).
+    /// Counts how many split groups currently contain `doc_id`.
     #[must_use]
     pub fn doc_view_count(&self, doc_id: DocumentId) -> usize {
-        self.panes.values().filter(|p| p.doc_id == doc_id).count()
+        self.panes.values().filter(|p| p.tabs.contains(&doc_id)).count()
     }
 }
 
@@ -292,19 +450,21 @@ impl SplitWorkspace {
 pub enum SplitUiEvent {
     /// Focus a pane and sync the engine's active tab to its document.
     FocusPane { pane: PaneId, doc_id: DocumentId },
-    /// Assign a chosen open document to `pane` and focus it.
-    AssignDocument { pane: PaneId, doc_id: DocumentId },
-    /// Split `pane` in `dir`.
-    Split { pane: PaneId, dir: SplitDirection },
-    /// Close `pane`.
-    ClosePane(PaneId),
-    /// Toggle scroll synchronization across split panes.
-    ToggleSyncScroll,
-    /// Editor mutation emitted from the active pane.
+    /// User selected a tab inside `pane`.
+    SelectTab { pane: PaneId, doc_id: DocumentId },
+    /// User requested closing a tab inside `pane`.
+    CloseTab { pane: PaneId, doc_id: DocumentId },
+    /// User clicked `+` or double-clicked empty space in `pane`'s tab bar.
+    NewTabInPane(PaneId),
+    /// User triggered a right-click action on a tab inside `pane`.
+    TabContext { pane: PaneId, action: TabContextAction },
+    /// User triggered a right-click action on the empty space of `pane`'s tab bar.
+    TabBarContext { pane: PaneId, action: TabBarContextAction },
+    /// Editor mutation emitted from a pane.
     Editor { pane: PaneId, doc_id: DocumentId, action: EditorAction },
 }
 
-/// Rendering inputs shared across every pane in a split layout frame.
+/// Rendering inputs shared across every split group in one frame.
 pub struct SplitRenderContext<'a> {
     /// All open documents in the engine.
     pub documents: &'a [Document],
@@ -318,20 +478,29 @@ pub struct SplitRenderContext<'a> {
     pub active_match: Option<usize>,
     /// Active engine document ID (search matches apply to this document).
     pub search_doc_id: Option<DocumentId>,
+    /// Whether the Workspace File Tree sidebar is currently open (for tab-bar context menu checkbox).
+    pub tree_open: bool,
+}
+
+struct LeafGeometry {
+    pane_id: PaneId,
+    full_rect: Rect,
+    tab_bar_rect: Rect,
+    editor_rect: Rect,
 }
 
 struct RenderPass<'a> {
     panes: &'a mut HashMap<PaneId, PaneState>,
     active_pane: PaneId,
-    show_headers: bool,
-    sync_scroll: bool,
-    doc_counts: HashMap<DocumentId, usize>,
+    is_split: bool,
     ctx: &'a SplitRenderContext<'a>,
     events: Vec<SplitUiEvent>,
     scroll_deltas: Vec<(PaneId, f32)>,
+    geometries: Vec<LeafGeometry>,
+    drag_start: Option<ActiveTabDrag>,
 }
 
-/// Renders the entire recursive split workspace inside `ui`'s remaining rect and returns events.
+/// Renders the entire tab-strip-level split workspace and interactive drag-to-split hover overlay.
 pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &SplitRenderContext<'_>) -> Vec<SplitUiEvent> {
     let total_rect = ui.available_rect_before_wrap();
     if ui.is_sizing_pass() {
@@ -339,34 +508,34 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
         return Vec::new();
     }
 
-    let show_headers = workspace.is_split();
-    let sync_scroll = workspace.sync_scroll;
     let active_pane = workspace.active_pane;
-    let doc_counts: HashMap<DocumentId, usize> = {
-        let mut counts = HashMap::new();
-        for pane in workspace.panes.values() {
-            *counts.entry(pane.doc_id).or_insert(0) += 1;
-        }
-        counts
-    };
-
+    let is_split = workspace.is_split();
     let mut root = std::mem::replace(&mut workspace.root, SplitNode::Leaf(active_pane));
     let mut pass = RenderPass {
         panes: &mut workspace.panes,
         active_pane,
-        show_headers,
-        sync_scroll,
-        doc_counts,
+        is_split,
         ctx,
         events: Vec::new(),
         scroll_deltas: Vec::new(),
+        geometries: Vec::new(),
+        drag_start: None,
     };
     render_split_node(ui, total_rect, &mut root, &mut pass);
     workspace.root = root;
-    let events = pass.events;
-    let scroll_deltas = pass.scroll_deltas;
 
-    // Propagate scroll deltas to sibling panes when Sync Scroll is enabled.
+    let mut events = pass.events;
+    let scroll_deltas = pass.scroll_deltas;
+    let geometries = pass.geometries;
+    if workspace.drag.is_none()
+        && let Some(started) = pass.drag_start
+    {
+        workspace.drag = Some(started);
+    }
+
+    handle_tab_drag_hover_and_drop(ui, workspace, &geometries, ctx.palette, &mut events);
+
+    // Propagate vertical scroll deltas across split panes when Sync Scroll is enabled.
     if workspace.sync_scroll
         && let Some(&(source_pane, delta_y)) =
             scroll_deltas.iter().find(|(p, dy)| *p == active_pane && dy.abs() > 0.5).or_else(|| scroll_deltas.iter().find(|(_, dy)| dy.abs() > 0.5))
@@ -379,9 +548,130 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
         ui.ctx().request_repaint();
     }
 
-    // Reserve the full workspace rect so parent containers track layout height properly.
     let _ = ui.allocate_rect(total_rect, Sense::hover());
     events
+}
+
+fn handle_tab_drag_hover_and_drop(
+    ui: &Ui,
+    workspace: &mut SplitWorkspace,
+    geometries: &[LeafGeometry],
+    palette: &EditorPalette,
+    events: &mut Vec<SplitUiEvent>,
+) {
+    let Some(mut drag) = workspace.drag else {
+        return;
+    };
+    let (primary_down, pointer) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+
+    if let Some(pos) = pointer {
+        let source_bar = geometries.iter().find(|g| g.pane_id == drag.source_pane).map(|g| g.tab_bar_rect);
+        let moved_out = (pos.y - drag.origin.y).abs() > DRAG_TEAR_THRESHOLD_Y || source_bar.is_some_and(|bar| !bar.expand(6.0).contains(pos));
+        if moved_out {
+            drag.torn_out = true;
+        }
+    }
+
+    let zone = if drag.torn_out
+        && let Some(pos) = pointer
+    {
+        compute_drop_zone(pos, drag.source_pane, geometries)
+    } else {
+        DropZone::Cancel
+    };
+
+    if primary_down {
+        workspace.drag = Some(drag);
+        if drag.torn_out {
+            paint_drop_zone_preview(ui.ctx(), zone, palette);
+        }
+        return;
+    }
+
+    // Pointer released: commit split, merge (auto-cancelling split if empty), or cancel cleanly.
+    workspace.drag = None;
+    if !drag.torn_out {
+        return;
+    }
+    match zone {
+        DropZone::Split { target, dir, .. } => {
+            if let Some(doc_id) = workspace.move_tab_to_split(drag.source_pane, drag.doc_id, target, dir) {
+                events.push(SplitUiEvent::FocusPane { pane: workspace.active_pane(), doc_id });
+            }
+        }
+        DropZone::Merge { target, .. } => {
+            if let Some(doc_id) = workspace.move_tab_to_pane(drag.source_pane, drag.doc_id, target) {
+                events.push(SplitUiEvent::FocusPane { pane: workspace.active_pane(), doc_id });
+            }
+        }
+        DropZone::Cancel => {}
+    }
+}
+
+fn compute_drop_zone(pointer: Pos2, source_pane: PaneId, geometries: &[LeafGeometry]) -> DropZone {
+    let Some(leaf) = geometries.iter().find(|g| g.full_rect.contains(pointer)) else {
+        return DropZone::Cancel;
+    };
+    if leaf.tab_bar_rect.contains(pointer) {
+        return if leaf.pane_id == source_pane { DropZone::Cancel } else { DropZone::Merge { target: leaf.pane_id, preview: leaf.tab_bar_rect } };
+    }
+
+    let r = leaf.editor_rect;
+    let w = r.width().max(1.0);
+    let h = r.height().max(1.0);
+    let rel_x = (pointer.x - r.min.x) / w;
+    let rel_y = (pointer.y - r.min.y) / h;
+
+    let edge = 0.26f32;
+    let d_left = rel_x;
+    let d_right = 1.0 - rel_x;
+    let d_top = rel_y;
+    let d_bottom = 1.0 - rel_y;
+    let min_edge = d_left.min(d_right).min(d_top).min(d_bottom);
+
+    if min_edge <= edge {
+        let full = leaf.full_rect;
+        let (dir, preview) = if (min_edge - d_left).abs() < 1e-4 {
+            (SplitDirection::Left, Rect::from_min_max(full.min, Pos2::new(full.center().x, full.max.y)))
+        } else if (min_edge - d_right).abs() < 1e-4 {
+            (SplitDirection::Right, Rect::from_min_max(Pos2::new(full.center().x, full.min.y), full.max))
+        } else if (min_edge - d_top).abs() < 1e-4 {
+            (SplitDirection::Up, Rect::from_min_max(full.min, Pos2::new(full.max.x, full.center().y)))
+        } else {
+            (SplitDirection::Down, Rect::from_min_max(Pos2::new(full.min.x, full.center().y), full.max))
+        };
+        return DropZone::Split { target: leaf.pane_id, dir, preview };
+    }
+
+    if leaf.pane_id != source_pane { DropZone::Merge { target: leaf.pane_id, preview: leaf.full_rect } } else { DropZone::Cancel }
+}
+
+fn paint_drop_zone_preview(ctx: &egui::Context, zone: DropZone, palette: &EditorPalette) {
+    let (rect, label) = match zone {
+        DropZone::Split { dir, preview, .. } => (preview, dir.label()),
+        DropZone::Merge { preview, .. } => (preview, "Move Tab Here"),
+        DropZone::Cancel => return,
+    };
+    let fill = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 44);
+    let badge_bg = Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b());
+
+    let overlay = Area::new(egui::Id::NULL.with("textcraft_split_drop_preview"))
+        .order(Order::Tooltip)
+        .interactable(false)
+        .fade_in(false)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            let painter = ui.painter();
+            let inset = rect.shrink(3.0);
+            painter.rect_filled(inset, CornerRadius::same(6), fill);
+            painter.rect_stroke(inset, CornerRadius::same(6), Stroke::new(2.0, palette.caret), StrokeKind::Inside);
+
+            let badge_rect = Rect::from_center_size(inset.center(), Vec2::new(116.0, 28.0));
+            painter.rect_filled(badge_rect, CornerRadius::same(6), badge_bg);
+            painter.rect_stroke(badge_rect, CornerRadius::same(6), Stroke::new(1.0, palette.caret), StrokeKind::Inside);
+            painter.text(badge_rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), palette.text_normal);
+        });
+    ctx.move_to_top(overlay.response.layer_id);
 }
 
 fn render_split_node(ui: &mut Ui, rect: Rect, node: &mut SplitNode, pass: &mut RenderPass<'_>) {
@@ -457,24 +747,19 @@ fn handle_splitter(ui: &mut Ui, split_id: u64, axis: SplitAxis, parent_rect: Rec
     }
 }
 
-fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
-    let Some(doc_id) = pass.panes.get(&pane_id).map(|p| p.doc_id) else {
-        return;
-    };
-    let is_active = pane_id == pass.active_pane;
-    let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == doc_id).or_else(|| pass.ctx.documents.first()) else {
-        return;
-    };
-    let actual_doc_id = doc.id;
-    let same_file_shared = pass.doc_counts.get(&actual_doc_id).copied().unwrap_or(0) > 1;
+struct GroupTabEntry {
+    id: DocumentId,
+    title: String,
+    modified: bool,
+    tooltip: Option<String>,
+}
 
-    let editor_rect = if pass.show_headers {
-        let header_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + PANE_HEADER_HEIGHT).min(rect.max.y)));
-        render_pane_header(ui, header_rect, pane_id, doc, is_active, same_file_shared, pass);
-        Rect::from_min_max(Pos2::new(rect.min.x, header_rect.max.y), rect.max)
-    } else {
-        rect
-    };
+fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
+    let tab_bar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + TAB_BAR_HEIGHT).min(rect.max.y)));
+    let editor_rect = Rect::from_min_max(Pos2::new(rect.min.x, tab_bar_rect.max.y), rect.max);
+    pass.geometries.push(LeafGeometry { pane_id, full_rect: rect, tab_bar_rect, editor_rect });
+
+    render_pane_tab_bar(ui, tab_bar_rect, pane_id, pass);
 
     if editor_rect.width() <= 4.0 || editor_rect.height() <= 4.0 {
         return;
@@ -483,6 +768,12 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     let Some(pane) = pass.panes.get_mut(&pane_id) else {
         return;
     };
+    let is_active = pane_id == pass.active_pane;
+    let doc_id = pane.active_doc;
+    let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == doc_id).or_else(|| pass.ctx.documents.first()) else {
+        return;
+    };
+    let actual_doc_id = doc.id;
 
     let forced_scroll_y = pane.pending_sync_scroll_y.take();
     let apply_search = pass.ctx.search_doc_id == Some(actual_doc_id);
@@ -526,70 +817,148 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     }
 }
 
-fn render_pane_header(
-    ui: &mut Ui,
-    header_rect: Rect,
-    pane_id: PaneId,
-    doc: &Document,
-    is_active: bool,
-    same_file_shared: bool,
-    pass: &mut RenderPass<'_>,
-) {
-    let ctx = pass.ctx;
-    let sync_scroll = pass.sync_scroll;
-    let events = &mut pass.events;
-    let painter = ui.painter();
-    painter.rect_filled(header_rect, 0.0, ctx.palette.chrome_bg);
-    painter.line_segment(
-        [Pos2::new(header_rect.min.x, header_rect.max.y), Pos2::new(header_rect.max.x, header_rect.max.y)],
-        Stroke::new(1.0, ctx.palette.border),
-    );
-    if is_active {
-        painter.rect_filled(Rect::from_min_size(header_rect.min, Vec2::new(header_rect.width(), 2.0)), 0.0, ctx.palette.caret);
-    }
+fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
+    let Some((tab_ids, active_doc, saved_ctx_target)) = pass.panes.get(&pane_id).map(|p| (p.tabs.clone(), p.active_doc, p.tab_context_target)) else {
+        return;
+    };
+    let is_active_pane = pane_id == pass.active_pane;
+    let palette = pass.ctx.palette;
 
-    let inner = header_rect.shrink2(Vec2::new(8.0, 2.0));
-    let _ = ui.scope_builder(UiBuilder::new().max_rect(inner).id_salt(("textcraft_pane_hdr", pane_id.0)), |ui| {
-        ui.set_clip_rect(header_rect);
-        ui.horizontal_centered(|ui| {
-            let label = if doc.is_dirty() { format!("• {}", doc.title) } else { doc.title.clone() };
-            let doc_btn = Button::new(label).variant(Variant::GHOST).tooltip("Switch document shown in this pane").show(ui);
-            let _ = Menu::new(format!("Pane {} Document", pane_id.0)).values().opened_by(&doc_btn.response, Trigger::Press).show(ui, |ui, _| {
-                let _ = MenuItem::heading("Show Document in Pane").show(ui);
-                for candidate in ctx.documents {
-                    let title = if candidate.is_dirty() { format!("• {}", candidate.title) } else { candidate.title.clone() };
-                    if MenuItem::new(title).radio_mark(candidate.id == doc.id).show(ui).ran {
-                        events.push(SplitUiEvent::AssignDocument { pane: pane_id, doc_id: candidate.id });
-                    }
+    let painter = ui.painter();
+    painter.rect_filled(tab_bar_rect, 0.0, palette.chrome_bg);
+    painter.line_segment(
+        [Pos2::new(tab_bar_rect.min.x, tab_bar_rect.max.y), Pos2::new(tab_bar_rect.max.x, tab_bar_rect.max.y)],
+        Stroke::new(1.0, palette.border),
+    );
+
+    let entries: Vec<GroupTabEntry> = tab_ids
+        .iter()
+        .filter_map(|&id| pass.ctx.documents.iter().find(|d| d.id == id))
+        .map(|doc| GroupTabEntry {
+            id: doc.id,
+            title: doc.title.clone(),
+            modified: doc.is_dirty(),
+            tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
+        })
+        .collect();
+    let source = keyed(&entries, |entry: &GroupTabEntry| entry.id).with_text(|entry| std::borrow::Cow::Borrowed(entry.title.as_str()));
+
+    let mut new_tab_clicked = false;
+    let mut strip_out = None;
+    let _ = ui.scope_builder(UiBuilder::new().max_rect(tab_bar_rect).id_salt(("textcraft_pane_tabs", pane_id.0)), |ui| {
+        ui.set_clip_rect(tab_bar_rect);
+        let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+            let mut strip =
+                TabStrip::new(format!("Documents {}", pane_id.0)).can_close(|_| true).reorder(ReorderRule::new()).drag_preview(RowPreview::None);
+            if entries.iter().any(|e| e.id == active_doc) {
+                strip = strip.shown(active_doc);
+            }
+            let out = strip.show_items(ui, &source, &mut |key, _| {
+                let Some(entry) = entries.iter().find(|e| e.id == *key) else {
+                    return Tab::new("").closable(false);
+                };
+                let mut tab = Tab::new(entry.title.clone()).closable(true);
+                if entry.modified {
+                    tab = tab.modified();
                 }
+                if let Some(tip) = &entry.tooltip {
+                    tab = tab.tooltip(tip.clone());
+                }
+                tab
             });
 
-            if same_file_shared {
-                let _ = Badge::new("Same File").show(ui);
-            } else if !is_active {
-                let _ = Text::new("Inactive").shade(Shade::Faint).elide(Elide::End).show(ui);
+            // Paint a crisp 2px ArtCraft accent top bar on the active tab (bright blue on active pane,
+            // muted divider on inactive split panes).
+            if let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active_doc) {
+                let accent = if is_active_pane || !pass.is_split { palette.caret } else { palette.border };
+                let bar = Rect::from_min_size(tab_rect.min, Vec2::new(tab_rect.width(), 2.0));
+                ui.painter().rect_filled(bar, 0.0, accent);
             }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    let mut sync_flag = sync_scroll;
-                    let _ = ToggleButton::new("Sync", Bind::bound(&mut sync_flag)).tooltip("Synchronize scrolling across split panes").show(ui);
-                    if sync_flag != sync_scroll {
-                        events.push(SplitUiEvent::ToggleSyncScroll);
-                    }
-                    if Button::new("→").variant(Variant::GHOST).tooltip("Split Right").show(ui).clicked() {
-                        events.push(SplitUiEvent::Split { pane: pane_id, dir: SplitDirection::Right });
-                    }
-                    if Button::new("↓").variant(Variant::GHOST).tooltip("Split Down").show(ui).clicked() {
-                        events.push(SplitUiEvent::Split { pane: pane_id, dir: SplitDirection::Down });
-                    }
-                    if Button::new("×").variant(Variant::GHOST).tooltip("Close Pane").show(ui).clicked() {
-                        events.push(SplitUiEvent::ClosePane(pane_id));
-                    }
-                });
-            });
+            if IconButton::new(IconId::new("plus")).label("New Tab").tooltip("New Tab (Ctrl+N)").show(ui).clicked() {
+                new_tab_clicked = true;
+            }
+            strip_out = Some(out);
         });
     });
+
+    if new_tab_clicked {
+        pass.events.push(SplitUiEvent::NewTabInPane(pane_id));
+    }
+
+    let Some(out) = strip_out else {
+        return;
+    };
+
+    // Detect pointer press on any tab rect to drive active drag-to-split hover previews.
+    let (primary_pressed, press_pos) = ui.ctx().input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos()));
+    if primary_pressed
+        && let Some(pos) = press_pos
+        && let Some((doc_id, _)) = out.tab_rects.iter().find(|(_, r)| r.contains(pos))
+    {
+        pass.drag_start = Some(ActiveTabDrag { source_pane: pane_id, doc_id: *doc_id, origin: pos, torn_out: false });
+    }
+
+    // Track per-group tab right-click context menu target.
+    let mut ctx_target = saved_ctx_target;
+    if let Some(req) = &out.menu {
+        ctx_target = Some(req.key);
+    } else if out.response.response.secondary_clicked() {
+        ctx_target = None;
+    }
+    if let Some(pane) = pass.panes.get_mut(&pane_id) {
+        pane.tab_context_target = ctx_target;
+    }
+
+    if let Some(target_id) = ctx_target
+        && let Some(pos_in_group) = tab_ids.iter().position(|&id| id == target_id)
+        && let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == target_id)
+    {
+        let info = TabContextInfo {
+            doc_id: target_id,
+            is_active: pass.ctx.search_doc_id == Some(target_id),
+            has_path: doc.path.is_some(),
+            read_only: doc.read_only,
+            has_others: pass.ctx.documents.len() > 1,
+            has_tabs_to_right: pos_in_group + 1 < tab_ids.len(),
+        };
+        if let Some(action) = show_tab_context_menu(ui, &out.response.response, &info) {
+            pass.events.push(SplitUiEvent::TabContext { pane: pane_id, action });
+        }
+    } else if let Some(action) = show_tab_bar_context_menu(ui, &out.response.response, pass.ctx.tree_open) {
+        pass.events.push(SplitUiEvent::TabBarContext { pane: pane_id, action });
+    }
+
+    for event in out.response.events {
+        match event {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                if let Some(&id) = keys.last() {
+                    pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: id });
+                }
+            }
+            CollectionEvent::Reorder(edit) => {
+                if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
+                    let remaining: Vec<DocumentId> = entries.iter().map(|e| e.id).filter(|id| !moved.keys.contains(id)).collect();
+                    let before = remaining.get(moved.to).copied();
+                    if let Some(pane) = pass.panes.get_mut(&pane_id) {
+                        for &doc_id in &moved.keys {
+                            pane.reorder_tab(doc_id, before);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for id in out.closed {
+        pass.events.push(SplitUiEvent::CloseTab { pane: pane_id, doc_id: id });
+    }
+    if let Some(id) = out.picked {
+        pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: id });
+    }
+    if out.empty_double {
+        pass.events.push(SplitUiEvent::NewTabInPane(pane_id));
+    }
 }
 
 #[cfg(test)]
@@ -601,7 +970,7 @@ mod tests {
         let d1 = DocumentId(1);
         let d2 = DocumentId(2);
         let d3 = DocumentId(3);
-        let mut ws = SplitWorkspace::new(d1);
+        let mut ws = SplitWorkspace::new(vec![d1, d2, d3], d1);
         assert!(!ws.is_split());
         assert_eq!(ws.pane_count(), 1);
 
@@ -611,8 +980,6 @@ mod tests {
         let p_up = ws.split_active(SplitDirection::Up, d2);
         assert_eq!(ws.pane_count(), 5);
         assert_eq!(ws.active_pane(), p_up);
-        assert_eq!(ws.doc_view_count(d1), 2);
-        assert_eq!(ws.doc_view_count(d2), 2);
 
         assert!(ws.close_pane(p_up).is_some());
         assert!(ws.close_pane(p_left).is_some());
@@ -624,22 +991,40 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_documents_and_cycle_focus() {
+    fn drag_move_tab_creates_split_and_merge_cancels_split() {
         let d1 = DocumentId(10);
         let d2 = DocumentId(20);
-        let mut ws = SplitWorkspace::new(d1);
+        let mut ws = SplitWorkspace::new(vec![d1, d2], d1);
         let p1 = ws.active_pane();
-        let p2 = ws.split_active(SplitDirection::Down, d2);
-        assert_eq!(ws.active_pane(), p2);
-        assert_eq!(ws.focus_cycle(true), Some(d1));
-        assert_eq!(ws.active_pane(), p1);
 
-        // Close d2 in the engine: pane 2 must fall back cleanly to d1.
-        ws.reconcile_documents(&[d1], d1);
+        // Dragging d2 to the right edge moves d2 out of p1 into a new split group p2.
+        let _ = ws.move_tab_to_split(p1, d2, p1, SplitDirection::Right);
+        assert_eq!(ws.pane_count(), 2);
+        let p2 = ws.active_pane();
+        assert_ne!(p1, p2);
+        assert_eq!(ws.doc_view_count(d1), 1);
+        assert_eq!(ws.doc_view_count(d2), 1);
+
+        // Dragging d2 back into p1 empties p2 and automatically cancels split mode!
+        let _ = ws.move_tab_to_pane(p2, d2, p1);
+        assert_eq!(ws.pane_count(), 1);
+        assert!(!ws.is_split());
+        assert_eq!(ws.active_doc_id(), Some(d2));
+    }
+
+    #[test]
+    fn sync_view_closing_one_pane_keeps_sibling_open() {
+        let d1 = DocumentId(100);
+        let mut ws = SplitWorkspace::new(vec![d1], d1);
+        let p1 = ws.active_pane();
+        let p2 = ws.split_active(SplitDirection::Right, d1);
         assert_eq!(ws.doc_view_count(d1), 2);
 
-        ws.reset_single(d1);
+        // Closing d1 in p2 removes the sync view and collapses p2 without closing d1 in the engine.
+        assert!(!ws.close_tab_in_pane(p2, d1));
         assert_eq!(ws.pane_count(), 1);
-        assert_eq!(ws.active_doc_id(), Some(d1));
+        assert_eq!(ws.active_pane(), p1);
+        // Closing d1 in the final remaining pane signals the engine to close the document.
+        assert!(ws.close_tab_in_pane(p1, d1));
     }
 }
