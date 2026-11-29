@@ -113,6 +113,8 @@ pub enum MenuAction {
     PlayMacro { times: usize },
     /// Replay the last recorded macro until end of file.
     PlayMacroUntilEof,
+    /// Open the official `craft-update` check-for-updates dialog.
+    CheckForUpdates,
 }
 
 /// Read-only application snapshot used to build the top-bar menu tree cleanly without borrowing `TextCraftApp`.
@@ -233,6 +235,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
                 MenuRow::Divider,
                 MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
+                MenuRow::action(tr("Check for Updates…"), "", MenuAction::CheckForUpdates),
                 MenuRow::Divider,
                 MenuRow::action(tr("&Close Tab"), "Ctrl+W", MenuAction::CloseActiveTab),
             ],

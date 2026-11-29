@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use egui::{Context, IconData, ViewportCommand};
 
-const APP_ICON_PNG_256: &[u8] = include_bytes!("../../../assets/app-icon/textcraft-256.png");
+/// Embedded 256×256 PNG application icon shared by the desktop window and `craft-update` dialogs.
+pub const APP_ICON_PNG_256: &[u8] = include_bytes!("../../../assets/app-icon/textcraft-256.png");
 const ICON_INSTALLED_KEY: &str = "textcraft_window_icon_installed";
 
 /// Decodes the embedded 256x256 RGBA app icon once and applies it to the host viewport.

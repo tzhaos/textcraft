@@ -11,11 +11,16 @@ use textcraft_ui_egui::single_instance::try_forward_to_running;
 use textcraft_ui_egui::{LaunchOptions, MANAGED_BY_ENV, run_native_app};
 
 fn main() -> ExitCode {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(result) = textcraft_ui_egui::updater::try_finish_self_update(&raw_args) {
+        return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+
     // Use args_os so non-UTF-8 paths passed by OS shells never panic.
     let mut initial_files = Vec::new();
     let mut no_session = false;
     let mut new_window = false;
-    for arg in std::env::args_os().skip(1) {
+    for arg in raw_args {
         let lossy = arg.to_string_lossy();
         if lossy == "--no-session" {
             no_session = true;

@@ -70,6 +70,7 @@ pub enum PaletteCommand {
     ToggleHighContrast,
     RegisterShellContextMenu,
     UnregisterShellContextMenu,
+    CheckForUpdates,
 }
 
 /// One searchable entry displayed in the Command Palette.
@@ -89,6 +90,7 @@ const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::NewTab, category: "File", title: "New Tab", shortcut: "Ctrl+N" },
     PaletteEntry { command: PaletteCommand::OpenFile, category: "File", title: "Open File…", shortcut: "Ctrl+O" },
     PaletteEntry { command: PaletteCommand::OpenSettings, category: "Preferences", title: "Open Settings Tab", shortcut: "Ctrl+," },
+    PaletteEntry { command: PaletteCommand::CheckForUpdates, category: "Help", title: "Check for Updates…", shortcut: "" },
     PaletteEntry {
         command: PaletteCommand::RegisterShellContextMenu,
         category: "Windows",

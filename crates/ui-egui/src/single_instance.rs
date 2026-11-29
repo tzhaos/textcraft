@@ -163,14 +163,14 @@ impl SingleInstanceServer {
                     let _ = stream.write_all(b"ERR\n");
                     continue;
                 }
-                let _ = stream.write_all(b"OK\n");
-                let _ = stream.flush();
                 let _ = tx.send(req.files);
                 if let Ok(guard) = ctx_slot.lock()
                     && let Some(ctx) = guard.as_ref()
                 {
                     ctx.request_repaint();
                 }
+                let _ = stream.write_all(b"OK\n");
+                let _ = stream.flush();
             }
         });
 

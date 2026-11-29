@@ -25,6 +25,7 @@ pub mod status_bar;
 pub mod storage;
 pub mod tooltip;
 pub mod ui_kit;
+pub mod updater;
 pub mod watcher;
 
 use std::collections::HashSet;
@@ -86,10 +87,11 @@ use crate::storage::{
     record_recent_file, save_persisted_settings,
 };
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
+use crate::updater::AppUpdater;
 use crate::watcher::FileWatcher;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
-pub const APP_ID: &str = "io.github.textcraft.textcraft";
+pub const APP_ID: &str = "io.github.tzhaos.textcraft";
 /// Window title.
 pub const APP_TITLE: &str = "TextCraft";
 /// Environment variable set by ArtCraft Launcher when managing updates for TextCraft.
@@ -227,6 +229,7 @@ pub struct TextCraftApp {
     accent_preset: String,
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
+    updater: AppUpdater,
 }
 
 impl TextCraftApp {
@@ -297,6 +300,7 @@ impl TextCraftApp {
         let initial_tabs: Vec<DocumentId> = engine.documents().iter().map(|d| d.id).collect();
         let initial_doc = engine.active_document().map_or(DocumentId(1), |d| d.id);
         let now = Instant::now();
+        let disable_auto_update = options.no_session || options.managed_by.is_some();
         Self {
             env,
             suite_theme,
@@ -331,6 +335,7 @@ impl TextCraftApp {
             accent_preset,
             shell_status: None,
             shell_feedback: None,
+            updater: AppUpdater::new(disable_auto_update),
         }
     }
 
@@ -1075,6 +1080,7 @@ impl TextCraftApp {
             MenuAction::ToggleMacroRecording => self.toggle_macro_recording(),
             MenuAction::PlayMacro { times } => self.play_macro(times),
             MenuAction::PlayMacroUntilEof => self.play_macro_until_eof(),
+            MenuAction::CheckForUpdates => self.updater.check_now_interactive(ctx),
         }
     }
 
@@ -1296,6 +1302,7 @@ impl TextCraftApp {
             PaletteCommand::ToggleHighContrast => self.apply_menu_action(ctx, MenuAction::ToggleHighContrast),
             PaletteCommand::RegisterShellContextMenu => self.register_windows_context_menu(),
             PaletteCommand::UnregisterShellContextMenu => self.unregister_windows_context_menu(),
+            PaletteCommand::CheckForUpdates => self.updater.check_now_interactive(ctx),
         }
     }
 
@@ -1862,6 +1869,7 @@ impl ShellApp for TextCraftApp {
 
     fn close_requested(&mut self) -> CloseDecision {
         self.persist_state_now();
+        self.updater.on_exit();
         CloseDecision::Close
     }
 
@@ -1909,6 +1917,16 @@ impl ShellApp for TextCraftApp {
             {
                 self.execute_palette_command(&ctx, cmd);
             }
+        }
+
+        let has_dirty_docs = self.engine.documents().iter().any(textcraft_engine::Document::is_dirty);
+        let can_save_all_dirty = has_dirty_docs && self.engine.documents().iter().filter(|d| d.is_dirty()).all(|d| d.path.is_some());
+        let update_outcome = self.updater.tick_and_show(ui, !has_dirty_docs, can_save_all_dirty);
+        if update_outcome.request_save_all {
+            self.run_command(Command::SaveAll);
+        }
+        if update_outcome.request_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }
