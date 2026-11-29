@@ -6,6 +6,7 @@
 #[cfg(feature = "snapshot")]
 pub mod automation;
 pub mod command_palette;
+pub mod context_menus;
 pub mod diagnostics;
 pub mod diff_view;
 pub mod editor_view;
@@ -57,6 +58,10 @@ use textcraft_syntax::{available_languages, warm_up_background};
 use web_time::Instant;
 
 use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_palette};
+use crate::context_menus::{
+    EditorContextAction, TabBarContextAction, TabContextAction, TabContextInfo, reveal_in_file_explorer, show_tab_bar_context_menu,
+    show_tab_context_menu,
+};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::editor_view::{EditorAction, EditorConfig};
@@ -194,6 +199,7 @@ pub struct TextCraftApp {
     diff_session: Option<DiffSession>,
     command_palette: CommandPaletteState,
     file_tree: FileTreeState,
+    tab_context_target: Option<DocumentId>,
     find_replace: FindReplaceState,
     goto_line: GoToLineState,
     find_in_files: FindInFilesState,
@@ -284,6 +290,7 @@ impl TextCraftApp {
             diff_session: None,
             command_palette: CommandPaletteState::default(),
             file_tree: FileTreeState::with_root(initial_tree_root),
+            tab_context_target: None,
             find_replace: FindReplaceState::default(),
             goto_line: GoToLineState::default(),
             find_in_files: FindInFilesState::default(),
@@ -1637,6 +1644,31 @@ fn show_tabs_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let Some(out) = strip_out else {
         return;
     };
+    if let Some(req) = &out.menu {
+        app.tab_context_target = Some(req.key);
+    } else if out.response.response.secondary_clicked() {
+        app.tab_context_target = None;
+    }
+
+    let tab_ctx_action = if let Some(target_id) = app.tab_context_target
+        && let Some(target_idx) = app.doc_index(target_id)
+        && let Some(doc) = app.engine.documents().get(target_idx)
+    {
+        let info = TabContextInfo {
+            doc_id: target_id,
+            is_active: active_id == Some(target_id),
+            has_path: doc.path.is_some(),
+            read_only: doc.read_only,
+            has_others: app.engine.documents().len() > 1,
+            has_tabs_to_right: target_idx + 1 < app.engine.documents().len(),
+        };
+        show_tab_context_menu(ui, &out.response.response, &info)
+    } else {
+        None
+    };
+    let bar_ctx_action =
+        if app.tab_context_target.is_none() { show_tab_bar_context_menu(ui, &out.response.response, app.file_tree.open) } else { None };
+
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
@@ -1670,6 +1702,13 @@ fn show_tabs_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     }
     if out.empty_double {
         app.run_command(Command::NewTab);
+    }
+    let ctx = ui.ctx().clone();
+    if let Some(action) = tab_ctx_action {
+        apply_tab_context_action(app, &ctx, action);
+    }
+    if let Some(action) = bar_ctx_action {
+        apply_tab_bar_context_action(app, &ctx, action);
     }
 }
 
@@ -1904,13 +1943,13 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                     let _ = app.split.focus_pane(pane);
                 }
                 app.sync_engine_to_doc(doc_id);
-                apply_editor_action(app, action);
+                apply_editor_action(app, &ui.ctx().clone(), action);
             }
         }
     }
 }
 
-fn apply_editor_action(app: &mut TextCraftApp, action: EditorAction) {
+fn apply_editor_action(app: &mut TextCraftApp, ctx: &egui::Context, action: EditorAction) {
     match action {
         EditorAction::ReplaceRange { start, end, text } => app.run_command(Command::ReplaceRange { start, end, text }),
         EditorAction::EditSelections(text) => app.run_command(Command::EditSelections { text }),
@@ -1923,6 +1962,108 @@ fn apply_editor_action(app: &mut TextCraftApp, action: EditorAction) {
         EditorAction::ToggleFold(line) => app.run_command(Command::ToggleFold { line }),
         EditorAction::Undo => app.run_command(Command::Undo),
         EditorAction::Redo => app.run_command(Command::Redo),
+        EditorAction::Context(ctx_action) => match ctx_action {
+            EditorContextAction::Undo => app.run_command(Command::Undo),
+            EditorContextAction::Redo => app.run_command(Command::Redo),
+            EditorContextAction::Cut | EditorContextAction::Copy | EditorContextAction::SelectAll => {}
+            EditorContextAction::Find => app.open_find_with_selection(false),
+            EditorContextAction::Replace => app.open_find_with_selection(true),
+            EditorContextAction::DuplicateLines => app.run_command(Command::DuplicateLines),
+            EditorContextAction::DeleteLines => app.run_command(Command::DeleteLines),
+            EditorContextAction::ToggleComment => app.run_command(Command::ToggleLineComment),
+            EditorContextAction::Uppercase => app.run_command(Command::TransformCase { uppercase: true }),
+            EditorContextAction::Lowercase => app.run_command(Command::TransformCase { uppercase: false }),
+            EditorContextAction::ToggleBookmark => app.apply_menu_action(ctx, MenuAction::ToggleBookmarkAtCaret),
+            EditorContextAction::ToggleFold => app.apply_menu_action(ctx, MenuAction::ToggleFoldAtCaret),
+            EditorContextAction::ToggleWordWrap => app.apply_menu_action(ctx, MenuAction::ToggleWordWrap),
+            EditorContextAction::ToggleReadOnly => {
+                let next = !app.engine.active_document().is_some_and(|d| d.read_only);
+                app.run_command(Command::SetReadOnly { read_only: next });
+            }
+        },
+    }
+}
+
+fn apply_tab_context_action(app: &mut TextCraftApp, ctx: &egui::Context, action: TabContextAction) {
+    match action {
+        TabContextAction::Close(id) => {
+            if let Some(index) = app.doc_index(id) {
+                app.run_command(Command::CloseTab { index });
+            }
+        }
+        TabContextAction::CloseOthers(keep_id) => {
+            let to_close: Vec<DocumentId> = app.engine.documents().iter().map(|d| d.id).filter(|&id| id != keep_id).collect();
+            for id in to_close {
+                if let Some(index) = app.doc_index(id) {
+                    app.run_command(Command::CloseTab { index });
+                }
+            }
+        }
+        TabContextAction::CloseToRight(pivot_id) => {
+            if let Some(pivot_idx) = app.doc_index(pivot_id) {
+                let to_close: Vec<DocumentId> = app.engine.documents().iter().skip(pivot_idx + 1).map(|d| d.id).collect();
+                for id in to_close {
+                    if let Some(index) = app.doc_index(id) {
+                        app.run_command(Command::CloseTab { index });
+                    }
+                }
+            }
+        }
+        TabContextAction::CloseAll => {
+            let count = app.engine.documents().len();
+            for _ in 0..count {
+                app.run_command(Command::CloseTab { index: 0 });
+            }
+        }
+        TabContextAction::Save(id) => {
+            app.sync_engine_to_doc(id);
+            app.apply_menu_action(ctx, MenuAction::SaveSmart);
+        }
+        TabContextAction::SaveAs(id) => {
+            app.sync_engine_to_doc(id);
+            app.apply_menu_action(ctx, MenuAction::SaveAsDialog);
+        }
+        TabContextAction::CloneToSplit(id, dir) => {
+            app.sync_engine_to_doc(id);
+            let _ = app.split.split_pane(app.split.active_pane(), dir, id);
+            app.status_note = format!("Opened in split view ({} panes)", app.split.pane_count());
+        }
+        TabContextAction::CompareWithActive(id) => app.compare_active_with_tab(id),
+        TabContextAction::CompareWithDisk(id) => {
+            app.sync_engine_to_doc(id);
+            app.compare_active_with_disk();
+        }
+        TabContextAction::CopyPath(id) => {
+            if let Some(path) = app.engine.documents().iter().find(|d| d.id == id).and_then(|d| d.path.as_ref()) {
+                ctx.copy_text(path.display().to_string());
+                app.status_note = String::from("Copied full file path");
+            }
+        }
+        TabContextAction::CopyFileName(id) => {
+            if let Some(title) = app.engine.documents().iter().find(|d| d.id == id).map(|d| d.title.clone()) {
+                ctx.copy_text(title);
+                app.status_note = String::from("Copied file name");
+            }
+        }
+        TabContextAction::RevealInExplorer(id) => {
+            if let Some(path) = app.engine.documents().iter().find(|d| d.id == id).and_then(|d| d.path.as_ref()) {
+                reveal_in_file_explorer(path);
+            }
+        }
+        TabContextAction::ToggleReadOnly(id) => {
+            app.sync_engine_to_doc(id);
+            let next = !app.engine.active_document().is_some_and(|d| d.read_only);
+            app.run_command(Command::SetReadOnly { read_only: next });
+        }
+    }
+}
+
+fn apply_tab_bar_context_action(app: &mut TextCraftApp, ctx: &egui::Context, action: TabBarContextAction) {
+    match action {
+        TabBarContextAction::NewTab => app.run_command(Command::NewTab),
+        TabBarContextAction::OpenFile => app.spawn_open_dialog(ctx),
+        TabBarContextAction::ToggleFileTree => app.apply_menu_action(ctx, MenuAction::ToggleFileTree),
+        TabBarContextAction::CloseAllTabs => apply_tab_context_action(app, ctx, TabContextAction::CloseAll),
     }
 }
 

@@ -16,6 +16,7 @@ use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
 use textcraft_syntax::{HighlightRole, HighlightSpan, LineHighlighter, is_syntax_set_ready};
 
+use crate::context_menus::{EditorContextAction, show_editor_context_menu};
 use crate::palette::EditorPalette;
 
 const BOOKMARK_ZONE_WIDTH: f32 = 14.0;
@@ -44,6 +45,8 @@ pub enum EditorAction {
     Undo,
     /// Request redo on the active document.
     Redo,
+    /// Action chosen from the editor right-click context menu.
+    Context(EditorContextAction),
 }
 
 /// Visual options for [`EditorView`].
@@ -384,38 +387,6 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             }
         }
 
-        // Paint the opaque line-number gutter on top of the scrolled text layer so horizontal scrolling
-        // never bleeds behind line numbers.
-        if frame.config.show_gutter {
-            let gutter_painter = ui.painter_at(gutter_rect.intersect(base_clip));
-            gutter_painter.rect_filled(gutter_rect, 0.0, frame.palette.gutter_bg);
-            for row in &rows {
-                let row_mid_y = row.line_y + row_height * 0.5;
-                if frame.bookmarks.contains(&row.line_idx) {
-                    gutter_painter.circle_filled(Pos2::new(gutter_rect.min.x + BOOKMARK_ZONE_WIDTH * 0.5 + 1.0, row_mid_y), 3.8, frame.palette.caret);
-                }
-
-                let num_color = if row.line_idx == primary_pos.line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
-                gutter_painter.text(
-                    Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH - 4.0, row_mid_y),
-                    Align2::RIGHT_CENTER,
-                    (row.line_idx + 1).to_string(),
-                    font_id.clone(),
-                    num_color,
-                );
-
-                if row.foldable {
-                    let is_folded = frame.folded_lines.contains(&row.line_idx);
-                    let color = if is_folded { frame.palette.accent_text } else { frame.palette.gutter_text };
-                    paint_fold_chevron(&gutter_painter, Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH * 0.5, row_mid_y), is_folded, color);
-                }
-            }
-            painter.line_segment(
-                [Pos2::new(gutter_rect.max.x, canvas_rect.min.y), Pos2::new(gutter_rect.max.x, canvas_rect.max.y)],
-                Stroke::new(1.0, frame.palette.gutter_divider),
-            );
-        }
-
         let geometry = CanvasGeometry {
             canvas_rect,
             gutter_rect,
@@ -424,15 +395,93 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             row_height,
             total_lines: total_buffer_lines,
         };
+        if frame.config.show_gutter {
+            paint_opaque_gutter(ui, &painter, &geometry, &rows, primary_pos.line, &font_id, frame);
+        }
+
         handle_pointer_input(ui, &response, &geometry, frame.buffer, primary_sel, &rows, &mut actions);
         update_editor_cursor(ui, &response, &geometry, &rows);
 
         if frame.is_active_pane && response.has_focus() {
             handle_keyboard_and_ime(ui, frame, primary_sel, visible_rows, state, &mut actions);
         }
+
+        if handle_editor_context_menu(ui, &response, frame, primary_sel, &mut actions) {
+            activated = true;
+        }
     });
 
     EditorOutput { actions, activated, scroll_y }
+}
+
+fn paint_opaque_gutter(
+    ui: &Ui,
+    painter: &egui::Painter,
+    geom: &CanvasGeometry,
+    rows: &[VisibleRow],
+    active_line: usize,
+    font_id: &FontId,
+    frame: &EditorFrame<'_>,
+) {
+    let gutter_rect = geom.gutter_rect;
+    let gutter_painter = ui.painter_at(gutter_rect.intersect(painter.clip_rect()));
+    gutter_painter.rect_filled(gutter_rect, 0.0, frame.palette.gutter_bg);
+    for row in rows {
+        let row_mid_y = row.line_y + geom.row_height * 0.5;
+        if frame.bookmarks.contains(&row.line_idx) {
+            gutter_painter.circle_filled(Pos2::new(gutter_rect.min.x + BOOKMARK_ZONE_WIDTH * 0.5 + 1.0, row_mid_y), 3.8, frame.palette.caret);
+        }
+
+        let num_color = if row.line_idx == active_line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
+        gutter_painter.text(
+            Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH - 4.0, row_mid_y),
+            Align2::RIGHT_CENTER,
+            (row.line_idx + 1).to_string(),
+            font_id.clone(),
+            num_color,
+        );
+
+        if row.foldable {
+            let is_folded = frame.folded_lines.contains(&row.line_idx);
+            let color = if is_folded { frame.palette.accent_text } else { frame.palette.gutter_text };
+            paint_fold_chevron(&gutter_painter, Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH * 0.5, row_mid_y), is_folded, color);
+        }
+    }
+    painter.line_segment(
+        [Pos2::new(gutter_rect.max.x, geom.canvas_rect.min.y), Pos2::new(gutter_rect.max.x, geom.canvas_rect.max.y)],
+        Stroke::new(1.0, frame.palette.gutter_divider),
+    );
+}
+
+fn handle_editor_context_menu(
+    ui: &mut Ui,
+    response: &egui::Response,
+    frame: &EditorFrame<'_>,
+    primary_sel: Selection,
+    actions: &mut Vec<EditorAction>,
+) -> bool {
+    let has_selection = frame.buffer.selections().as_slice().iter().any(|s| !s.is_empty());
+    let Some(ctx_action) = show_editor_context_menu(ui, response, has_selection, frame.read_only, frame.config.word_wrap) else {
+        return false;
+    };
+    match ctx_action {
+        EditorContextAction::Copy => {
+            if let Ok(text) = frame.buffer.slice(primary_sel.start(), primary_sel.end()) {
+                ui.ctx().copy_text(text);
+            }
+        }
+        EditorContextAction::Cut => {
+            if let Ok(text) = frame.buffer.slice(primary_sel.start(), primary_sel.end()) {
+                ui.ctx().copy_text(text);
+            }
+            actions.push(EditorAction::DeleteSelections { backward: true });
+        }
+        EditorContextAction::SelectAll => {
+            actions.push(EditorAction::SetSelection(Selection::new(0, frame.buffer.len_chars())));
+        }
+        other => actions.push(EditorAction::Context(other)),
+    }
+    true
 }
 
 fn update_editor_cursor(ui: &Ui, response: &egui::Response, geom: &CanvasGeometry, rows: &[VisibleRow]) {
