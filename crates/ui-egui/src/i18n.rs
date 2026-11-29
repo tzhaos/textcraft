@@ -91,6 +91,12 @@ pub fn active_lang() -> Lang {
     }
 }
 
+/// Returns the active BCP-47 language code (`"en"` or `"zh"`).
+#[must_use]
+pub fn active_code() -> &'static str {
+    catalog().code(active_lang())
+}
+
 /// Translates a static English UI string into the active language with zero allocation.
 #[must_use]
 pub fn tr(source: &'static str) -> &'static str {

@@ -246,7 +246,10 @@ pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
             if let Some(decision) = spec.frame {
                 install = install.frame(decision);
             }
-            let fonts = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts);
+            let fonts = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts)
+                .interface_font(craft_theme::InterfaceFont::System)
+                .cjk_rows(craft_ui::fonts::CjkRows::Grow)
+                .ui_language(crate::i18n::active_code());
             craft_ui::shell::embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
             Ok(Box::new(NativeShellDriver { app: TextCraftApp::open_with_options(launch) }))
         }),

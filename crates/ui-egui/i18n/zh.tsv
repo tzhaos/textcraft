@@ -4,31 +4,31 @@
 @id	language.name	简体中文
 
 # Top Menu Bar
-	&File	文件(&F)
-	&Edit	编辑(&E)
-	&Search	搜索(&S)
-	&View	视图(&V)
-	&Theme	主题(&T)
+	&File	文件
+	&Edit	编辑
+	&Search	搜索
+	&View	视图
+	&Theme	主题
 
 # File Menu
-	&New Tab	新建标签页(&N)
-	&Open…	打开(&O)…
+	&New Tab	新建标签页
+	&Open…	打开…
 	Recent Files	最近打开的文件
 	Clear Recent Files	清空最近列表
-	&Save	保存(&S)
-	Save &As…	另存为(&A)…
-	Save A&ll	全部保存(&L)
-	Se&ttings…	设置(&T)…
-	&Close Tab	关闭标签页(&C)
+	&Save	保存
+	Save &As…	另存为…
+	Save A&ll	全部保存
+	Se&ttings…	设置…
+	&Close Tab	关闭标签页
 
 # Edit Menu
-	&Undo	撤销(&U)
-	&Redo	重做(&R)
-	&Duplicate Line / Selection	复制当前行 / 选区(&D)
-	Move Line &Up	上移行(&U)
-	Move Line Do&wn	下移行(&W)
-	Delete &Line	删除行(&L)
-	Toggle Line &Comment	切换行注释(&C)
+	&Undo	撤销
+	&Redo	重做
+	&Duplicate Line / Selection	复制当前行 / 选区
+	Move Line &Up	上移行
+	Move Line Do&wn	下移行
+	Delete &Line	删除行
+	Toggle Line &Comment	切换行注释
 	Line Operations	行操作
 	Sort Lines Ascending	按行升序排列
 	Sort Lines Descending	按行降序排列
@@ -42,30 +42,30 @@
 	Add Cursor Below	在下方添加光标
 	Select Next Occurrence	选中下一个匹配项
 	Select All Occurrences	选中所有匹配项
-	&Read-Only Mode	只读模式(&R)
+	&Read-Only Mode	只读模式
 
 # Search Menu
-	&Find…	查找(&F)…
-	&Replace…	替换(&R)…
-	Find in F&iles…	在文件中查找(&I)…
-	&Go to Line…	跳转到行(&G)…
-	Toggle &Bookmark	切换书签(&B)
-	&Next Bookmark	下一个书签(&N)
-	&Previous Bookmark	上一个书签(&P)
+	&Find…	查找…
+	&Replace…	替换…
+	Find in F&iles…	在文件中查找…
+	&Go to Line…	跳转到行…
+	Toggle &Bookmark	切换书签
+	&Next Bookmark	下一个书签
+	&Previous Bookmark	上一个书签
 	Clear All Bookmarks	清除所有书签
 
 # View Menu
-	Command &Palette…	命令面板(&P)…
-	Workspace File &Tree	工作区文件树(&T)
-	&Word Wrap	自动换行(&W)
-	&Line Numbers	显示行号(&L)
-	Show &Whitespace	显示空白字符(&W)
-	Insert &Spaces for Tab	用空格替代制表符(&S)
+	Command &Palette…	命令面板…
+	Workspace File &Tree	工作区文件树
+	&Word Wrap	自动换行
+	&Line Numbers	显示行号
+	Show &Whitespace	显示空白字符
+	Insert &Spaces for Tab	用空格替代制表符
 	Split View	分屏视图
-	Split &Right	向右分屏(&R)
-	Split &Down	向下分屏(&D)
-	Split &Left	向左分屏(&L)
-	Split &Up	向上分屏(&U)
+	Split &Right	向右分屏
+	Split &Down	向下分屏
+	Split &Left	向左分屏
+	Split &Up	向上分屏
 	Sync Scroll Across Panes	分屏同步滚动
 	Focus Next Pane	切换到下一分屏
 	Close Active Pane	关闭当前分屏
@@ -77,12 +77,12 @@
 	Next Diff Hunk	下一处差异
 	Previous Diff Hunk	上一处差异
 	Close Diff View	关闭对比视图
-	Toggle &Fold at Caret	切换当前位置代码折叠(&F)
+	Toggle &Fold at Caret	切换当前位置代码折叠
 	Fold All	全部折叠
 	Unfold All	全部展开
-	Zoom &In	放大字体(&I)
-	Zoom &Out	缩小字体(&O)
-	&Reset Zoom	重置缩放(&R)
+	Zoom &In	放大字体
+	Zoom &Out	缩小字体
+	&Reset Zoom	重置缩放
 
 # Theme Menu & Title Bar
 	Appearance (Synced with Craft Suite)	外观（与 ArtCraft 套件同步）
@@ -287,6 +287,7 @@
 	Accent Color	强调色
 	Override the theme accent ramp with automatic WCAG contrast checks.	自定义全局强调色，并自动通过 WCAG 对比度校验。
 	Theme Default	主题默认
+	ArtCraft Blue	ArtCraft 蓝
 	Stationery Teal	文具青绿
 	Emerald	翡翠绿
 	Persimmon	柿子橙
