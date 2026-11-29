@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use craft_behavior::IconId;
 use craft_theme::{Variant, variant::Tone};
-use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::buttons::{Button, FILLED, IconButton, ToggleButton};
 use craft_ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Elide, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -121,7 +121,10 @@ pub fn show_find_replace_overlay(
                         if Button::new("Next").variant(Variant::GHOST).tooltip("Next Match (Enter)").show(ui).clicked() {
                             event = Some(FindReplaceEvent::Next);
                         }
-                        let _ = ToggleButton::new("Replace", Bind::bound(&mut state.show_replace)).tooltip("Show Replace controls").show(ui);
+                        let _ = ToggleButton::new("Replace", Bind::bound(&mut state.show_replace))
+                            .variant(FILLED)
+                            .tooltip("Show Replace controls")
+                            .show(ui);
 
                         if IconButton::new(IconId::new("close")).label("Close Find").tooltip("Close (Esc)").show(ui).clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape))
@@ -131,10 +134,17 @@ pub fn show_find_replace_overlay(
                     });
 
                     let _ = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        if !ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive)).tooltip("Match case").show(ui).events.is_empty() {
+                        if !ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive))
+                            .variant(FILLED)
+                            .tooltip("Match case")
+                            .show(ui)
+                            .events
+                            .is_empty()
+                        {
                             event = Some(FindReplaceEvent::Recompute);
                         }
                         if !ToggleButton::new("Word", Bind::bound(&mut state.options.whole_word))
+                            .variant(FILLED)
                             .tooltip("Match whole word")
                             .show(ui)
                             .events

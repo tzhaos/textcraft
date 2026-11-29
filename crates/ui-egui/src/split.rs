@@ -23,7 +23,7 @@ use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
-const TAB_BAR_HEIGHT: f32 = 34.0;
+const TAB_BAR_HEIGHT: f32 = 32.0;
 const MIN_SPLIT_RATIO: f32 = 0.18;
 const MAX_SPLIT_RATIO: f32 = 0.82;
 const DRAG_TEAR_THRESHOLD_Y: f32 = 18.0;
@@ -854,7 +854,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
     let painter = ui.painter();
     painter.rect_filled(tab_bar_rect, 0.0, palette.chrome_bg);
     painter.line_segment(
-        [Pos2::new(tab_bar_rect.min.x, tab_bar_rect.max.y), Pos2::new(tab_bar_rect.max.x, tab_bar_rect.max.y)],
+        [Pos2::new(tab_bar_rect.min.x, tab_bar_rect.max.y - 0.5), Pos2::new(tab_bar_rect.max.x, tab_bar_rect.max.y - 0.5)],
         Stroke::new(1.0, palette.border),
     );
 

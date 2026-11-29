@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft_theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, ModeChoice, ShapeSeed, Size, ThemeDef, ThemeId, ThemePair, builtins};
+use craft_theme::{
+    AppDefaults, AppSizes, ColorToken, ComponentSet, ContrastChoice, ModeChoice, ShapeSeed, Size, ThemeDef, ThemeId, ThemePair, builtins,
+};
 use craft_theme_store::{SelectionChange, Store, StoreOptions, SuiteDir};
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
@@ -163,6 +165,7 @@ const TEXTCRAFT_SIZES_JSON: &[u8] = br#"{
         "radius.control": 8.0,
         "radius.pill": 7.0,
         "radius.surface": 10.0,
+        "size.bar.tab": 32.0,
         "size.bar.status": 30.0,
         "size.button": 26.0,
         "space.pad.chip": 3.0,
@@ -196,6 +199,11 @@ fn apply_rounded_theme(env: &mut RootEnv, theme_id: &ThemeId) {
     });
     shape.button_radius = Some(8.0);
     customized.shape = Some(shape);
+    for pins in [&mut customized.pins.light, &mut customized.pins.dark] {
+        pins.refs.insert(ColorToken::LineOutline, ColorToken::LineBorder);
+        pins.refs.insert(ColorToken::LineControlEdge, ColorToken::LineBorder);
+        pins.refs.insert(ColorToken::LineKnobEdge, ColorToken::LineBorder);
+    }
     *env = env.clone().library_theme(Arc::new(customized));
 }
 

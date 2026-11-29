@@ -35,7 +35,7 @@ use craft_behavior::placement::Defaults;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::buttons::{Button, IconButton};
+use craft_ui::buttons::{Button, IconButton, PushButtonLook};
 use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
@@ -239,6 +239,7 @@ impl TextCraftApp {
         env.values.set(MoveBandCursor::Arrow);
         env.values.set(DocumentTabLook::Semibold);
         env.values.set(MenuTitleLook::Button);
+        env.values.set(PushButtonLook::Filled);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
 
@@ -1498,7 +1499,6 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let ctx = ui.ctx().clone();
     let pending: Rc<RefCell<Option<MenuAction>>> = Rc::new(RefCell::new(None));
     let mut toggle_mode = false;
-    let mut open_settings = false;
 
     let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
     let active_has_path = app.engine.active_document().is_some_and(|d| d.path.is_some());
@@ -1783,6 +1783,10 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
                                 *p_theme.borrow_mut() = Some(MenuAction::PickTheme(idx));
                             }
                         }
+                        let _ = Divider::horizontal().show(ui);
+                        if MenuItem::new("Open Settings…").shortcut("Ctrl+,").show(ui).ran {
+                            *p_theme.borrow_mut() = Some(MenuAction::OpenSettings);
+                        }
                     });
                 }),
             ];
@@ -1800,9 +1804,6 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             if let Some(manager) = &managed_by {
                 let _ = Text::new(format!("Managed by {manager}")).shade(Shade::Faint).show(ui);
             }
-            if Button::new("Settings").variant(Variant::GHOST).tooltip("Settings (Ctrl+,)").show(ui).clicked() {
-                open_settings = true;
-            }
             let icon = if is_dark { IconId::new("sun") } else { IconId::new("moon") };
             let tip = if is_dark { "Switch to Light Mode" } else { "Switch to Dark Mode" };
             if IconButton::new(icon).label(tip).tooltip(tip).show(ui).clicked() {
@@ -1813,9 +1814,6 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
 
     if let Some(action) = pending.borrow_mut().take() {
         app.apply_menu_action(&ctx, action);
-    }
-    if open_settings {
-        app.apply_menu_action(&ctx, MenuAction::OpenSettings);
     }
     if toggle_mode {
         let next = if is_dark { ModeChoice::Light } else { ModeChoice::Dark };

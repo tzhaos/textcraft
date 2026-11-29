@@ -5,8 +5,7 @@
 use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, Rgba, Size, ThemeId, Variant, builtins};
-use craft_ui::buttons::Button;
-use craft_ui::choice::Switch;
+use craft_ui::buttons::{Button, FILLED};
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Shade, Text};
 use craft_ui::layout_components::Row;
@@ -392,9 +391,50 @@ fn card_switch_row(
 ) -> Option<bool> {
     let mut next = current;
     card_setting_row(ui, first, palette, title, description, |ui| {
-        let _ = Switch::new(Bind::bound(&mut next)).id_salt(id).tooltip(title).show(ui);
+        if render_soft_switch(ui, id, title, current, palette) {
+            next = !current;
+        }
     });
     (next != current).then_some(next)
+}
+
+/// Renders a clean macOS/ChatGPT-style soft-filled pill switch with a crisp white thumb and
+/// zero harsh dark borders.
+fn render_soft_switch(ui: &mut Ui, id: &str, label: &str, checked: bool, palette: &EditorPalette) -> bool {
+    let size = Vec2::new(38.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, checked, label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let toggled = resp.clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)));
+
+    let t = ui.ctx().animate_bool_with_time(ui.make_persistent_id(id), checked, 0.12);
+    let off_track = if palette.is_dark {
+        if resp.hovered() { Color32::from_rgb(76, 82, 96) } else { Color32::from_rgb(62, 67, 78) }
+    } else if resp.hovered() {
+        Color32::from_rgb(188, 194, 204)
+    } else {
+        Color32::from_rgb(206, 211, 219)
+    };
+    let on_track = palette.caret;
+    let track_fill = blend_rgb(off_track, on_track, t);
+    let radius = CornerRadius::same(11);
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, track_fill);
+    if resp.has_focus() {
+        painter.rect_stroke(rect.expand(1.5), CornerRadius::same(12), Stroke::new(1.5, palette.caret), egui::StrokeKind::Outside);
+    }
+
+    let thumb_radius = 8.5f32;
+    let min_cx = rect.min.x + 2.5 + thumb_radius;
+    let max_cx = rect.max.x - 2.5 - thumb_radius;
+    let center = Pos2::new(min_cx + (max_cx - min_cx) * t, rect.center().y);
+    painter.circle_filled(center + Vec2::new(0.0, 0.8), thumb_radius, Color32::from_black_alpha(38));
+    painter.circle_filled(center, thumb_radius, Color32::WHITE);
+    toggled
 }
 
 struct DropdownSpec<'a> {
@@ -409,7 +449,7 @@ fn card_dropdown_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, spe
     let current_label = spec.options.get(spec.current_idx).cloned().unwrap_or_default();
     let mut picked = None;
     card_setting_row(ui, first, palette, spec.title, spec.description, |ui| {
-        let trigger = Button::new(current_label).trailing_icon(IconId::new("chevron_down")).variant(Variant::SECONDARY).show(ui);
+        let trigger = Button::new(current_label).trailing_icon(IconId::new("chevron_down")).variant(FILLED).show(ui);
         let _ = Menu::new(spec.menu_title).values().opened_by(&trigger.response, Trigger::Press).show(ui, |ui, _| {
             for (idx, label) in spec.options.iter().enumerate() {
                 if MenuItem::new(label.clone()).radio_mark(idx == spec.current_idx).show(ui).ran && idx != spec.current_idx {
@@ -565,11 +605,11 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
             if matches_filter(filter, &["font size", "zoom", "typography", "editor"]) {
                 card_setting_row(ui, &mut first, palette, "Font Size", "Editor monospace typography size (9–32 pt).", |ui| {
                     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                        if Button::new("-").variant(Variant::SECONDARY).tooltip("Decrease Font Size").show(ui).clicked() {
+                        if Button::new("-").variant(FILLED).tooltip("Decrease Font Size").show(ui).clicked() {
                             actions.push(SettingsAction::SetFontSize((snap.editor.font_size - 1.0).max(9.0)));
                         }
                         let _ = Text::new(format!("{:.0} pt", snap.editor.font_size)).sample("14 pt").show(ui);
-                        if Button::new("+").variant(Variant::SECONDARY).tooltip("Increase Font Size").show(ui).clicked() {
+                        if Button::new("+").variant(FILLED).tooltip("Increase Font Size").show(ui).clicked() {
                             actions.push(SettingsAction::SetFontSize((snap.editor.font_size + 1.0).min(32.0)));
                         }
                         if Button::new("Reset").variant(Variant::GHOST).tooltip("Reset to 14 pt").show(ui).clicked() {
@@ -778,7 +818,7 @@ fn render_windows_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pale
             let is_registered = snap.shell_status.is_registered();
             card_setting_row(ui, &mut first, palette, "Registration", "Register or cleanly remove only TextCraft's per-user registry keys.", |ui| {
                 let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    let register_variant = if is_registered { Variant::SECONDARY } else { Variant::PRIMARY };
+                    let register_variant = if is_registered { FILLED } else { Variant::PRIMARY };
                     let register_label = if is_registered {
                         format!("Re-register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
                     } else {
