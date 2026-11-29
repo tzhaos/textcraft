@@ -4914,6 +4914,7 @@ dependencies = [
  "craft-ui",
  "craft-window",
  "dirs",
+ "eframe",
  "egui",
  "notify",
  "png",

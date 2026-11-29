@@ -196,6 +196,62 @@ pub fn app_spec() -> AppSpec {
     AppSpec::new(APP_ID, APP_TITLE, Defaults::new(DEFAULT_WINDOW, MIN_WINDOW)).frame(frame)
 }
 
+struct NativeShellDriver<A> {
+    app: A,
+}
+
+impl<A: ShellApp> eframe::App for NativeShellDriver<A> {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, _: &mut egui::RawInput) {
+        craft_ui::shell::embed::before_input(ctx, |output| {
+            self.app.output(output);
+            self.app.frame_input()
+        });
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.app.logic(ctx);
+        let now = craft_ui::runtime::motion::now();
+        if let Some(due) = self.app.tick(now) {
+            craft_ui::runtime::frame::request_repaint_after(ctx, due.saturating_duration_since(now).as_secs_f64());
+        }
+        craft_ui::shell::embed::logic(ctx, || self.app.close_requested());
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        craft_ui::shell::embed::before_ui(ui.ctx(), frame);
+        self.app.ui(ui);
+    }
+}
+
+/// Launches the TextCraft native desktop window with the embedded 256×256 Notebook+Pencil icon
+/// attached directly to `eframe::NativeOptions::viewport` so Windows sets both `ICON_BIG`
+/// (Taskbar / Alt+Tab) and `ICON_SMALL` (title bar) at window creation time.
+pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
+    let spec = app_spec();
+    let mut native = craft_ui::shell::app::native_options(&spec);
+    if let Some(icon) = app_icon::decode_embedded_icon() {
+        native.viewport = native.viewport.with_icon(Arc::new(icon));
+    }
+    let title = spec.app_id.clone();
+    eframe::run_native(
+        &title,
+        native,
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let system = craft_ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
+            let mut install =
+                craft_ui::InstallSpec::new(spec.shell_info, spec.window_system).placement(spec.placement).system(system).app_id(spec.app_id.clone());
+            if let Some(decision) = spec.frame {
+                install = install.frame(decision);
+            }
+            let fonts = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts);
+            craft_ui::shell::embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
+            Ok(Box::new(NativeShellDriver { app: TextCraftApp::open_with_options(launch) }))
+        }),
+    )
+    .map_err(|err| err.to_string())
+}
+
 /// Top-level `craft-ui` shell state for TextCraft.
 pub struct TextCraftApp {
     env: RootEnv,

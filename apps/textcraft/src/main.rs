@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use textcraft_ui_egui::single_instance::try_forward_to_running;
-use textcraft_ui_egui::{LaunchOptions, MANAGED_BY_ENV, TextCraftApp, app_spec};
+use textcraft_ui_egui::{LaunchOptions, MANAGED_BY_ENV, run_native_app};
 
 fn main() -> ExitCode {
     // Use args_os so non-UTF-8 paths passed by OS shells never panic.
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     let managed_by = std::env::var(MANAGED_BY_ENV).ok().filter(|v| !v.trim().is_empty());
     let options = LaunchOptions { initial_files, no_session, new_window, managed_by };
 
-    if let Err(error) = craft_ui::shell::app::run(app_spec(), move |_| TextCraftApp::open_with_options(options)) {
+    if let Err(error) = run_native_app(options) {
         eprintln!("TextCraft failed to start: {error}");
         return ExitCode::FAILURE;
     }

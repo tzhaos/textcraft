@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use egui::{Context, IconData, ViewportCommand};
 
-const APP_ICON_PNG_64: &[u8] = include_bytes!("../../../assets/app-icon/textcraft-64.png");
+const APP_ICON_PNG_256: &[u8] = include_bytes!("../../../assets/app-icon/textcraft-256.png");
 const ICON_INSTALLED_KEY: &str = "textcraft_window_icon_installed";
 
-/// Decodes the embedded 64x64 RGBA app icon once and applies it to the host viewport.
+/// Decodes the embedded 256x256 RGBA app icon once and applies it to the host viewport.
 pub fn ensure_window_icon_installed(ctx: &Context) {
     let id = egui::Id::NULL.with(ICON_INSTALLED_KEY);
     let already_installed = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
@@ -21,10 +21,11 @@ pub fn ensure_window_icon_installed(ctx: &Context) {
     }
 }
 
-/// Decodes the bundled PNG icon into straight RGBA [`IconData`].
+/// Decodes the bundled 256x256 PNG icon into straight RGBA [`IconData`] for both `ViewportBuilder::with_icon`
+/// (which triggers Win32 `WM_SETICON` `ICON_BIG` for the Windows Taskbar & Alt+Tab) and runtime window icons.
 #[must_use]
 pub fn decode_embedded_icon() -> Option<IconData> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG_64));
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG_256));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let buffer_size = reader.output_buffer_size()?;
@@ -50,10 +51,10 @@ mod tests {
     use super::decode_embedded_icon;
 
     #[test]
-    fn embedded_app_icon_decodes_to_64x64_rgba() {
-        let icon = decode_embedded_icon().expect("bundled 64x64 PNG icon should decode");
-        assert_eq!(icon.width, 64);
-        assert_eq!(icon.height, 64);
-        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+    fn embedded_app_icon_decodes_to_256x256_rgba() {
+        let icon = decode_embedded_icon().expect("bundled 256x256 PNG icon should decode");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
 }

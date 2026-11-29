@@ -24,6 +24,7 @@ craft-theme-store = { workspace = true }
 craft-ui = { workspace = true, features = ["app", "system_fonts"] }
 craft-window = { workspace = true }
 dirs = { workspace = true }
+eframe = { workspace = true }
 egui = { workspace = true }
 notify = { workspace = true }
 png = { workspace = true }
