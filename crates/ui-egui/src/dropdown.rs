@@ -14,8 +14,8 @@ use crate::palette::EditorPalette;
 const CARD_RADIUS: u8 = 12;
 const ROW_RADIUS: u8 = 8;
 const TRIGGER_RADIUS: u8 = 8;
-const ROW_HEIGHT: f32 = 30.0;
-const HEADING_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 31.0;
+const HEADING_HEIGHT: f32 = 24.0;
 const DIVIDER_HEIGHT: f32 = 9.0;
 const MAX_LIST_HEIGHT: f32 = 300.0;
 const POPUP_GAP: f32 = 4.0;
@@ -78,7 +78,7 @@ pub struct DropdownConfig<'a> {
 /// Renders a sleek soft-filled rounded-rectangle dropdown trigger (`Label  ⌄`) with a delicate
 /// border and zero thick dark outline. Returns `(clicked, trigger_rect)`.
 pub fn show_dropdown_trigger(ui: &mut Ui, id_salt: &str, label: &str, palette: &EditorPalette) -> (bool, Rect) {
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(13.5);
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, palette.text_normal));
     let left_pad = 12.0;
     let gap = 8.0;
@@ -313,7 +313,7 @@ pub fn show_dropdown_popup<T: Clone>(
                             .hint_text(cfg.search_placeholder)
                             .frame(Frame::NONE)
                             .desired_width(ui.available_width())
-                            .font(FontId::proportional(13.0));
+                            .font(FontId::proportional(13.5));
                         let resp = ui.add(edit);
                         if just_opened {
                             resp.request_focus();
@@ -331,7 +331,7 @@ pub fn show_dropdown_popup<T: Clone>(
                         Pos2::new(rect.min.x + 10.0, rect.center().y),
                         Align2::LEFT_CENTER,
                         tr("No matching items"),
-                        FontId::proportional(12.5),
+                        FontId::proportional(13.0),
                         palette.text_muted,
                     );
                 } else {
@@ -353,7 +353,7 @@ pub fn show_dropdown_popup<T: Clone>(
                                             Pos2::new(rect.min.x + 10.0, rect.center().y + 1.0),
                                             Align2::LEFT_CENTER,
                                             title,
-                                            FontId::proportional(11.0),
+                                            FontId::proportional(12.0),
                                             palette.text_muted,
                                         );
                                     }
@@ -405,7 +405,7 @@ pub fn show_dropdown_popup<T: Clone>(
                                             Pos2::new(rect.min.x + 10.0, rect.center().y),
                                             Align2::LEFT_CENTER,
                                             label,
-                                            FontId::proportional(13.0),
+                                            FontId::proportional(13.5),
                                             ink_color,
                                         );
 
@@ -544,7 +544,7 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(13.5);
         for (idx, menu) in menus.iter().enumerate() {
             let label = clean_menu_label(&menu.title);
             let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal));
@@ -711,8 +711,8 @@ fn estimate_menu_height<T>(items: &[MenuRow<T>]) -> f32 {
 }
 
 fn estimate_menu_width<T>(ctx: &egui::Context, items: &[MenuRow<T>]) -> f32 {
-    let font = FontId::proportional(13.0);
-    let key_font = FontId::proportional(11.5);
+    let font = FontId::proportional(13.5);
+    let key_font = FontId::proportional(12.0);
     let mut max_w = 196.0f32;
     ctx.fonts_mut(|fonts| {
         for item in items {
@@ -796,7 +796,7 @@ fn show_menu_card_inner<T: Clone>(
                                     Pos2::new(rect.min.x + 10.0, rect.center().y + 1.0),
                                     Align2::LEFT_CENTER,
                                     title,
-                                    FontId::proportional(11.0),
+                                    FontId::proportional(12.0),
                                     palette.text_muted,
                                 );
                             }
@@ -832,7 +832,7 @@ fn show_menu_card_inner<T: Clone>(
                                     Pos2::new(rect.min.x + 10.0, rect.center().y),
                                     Align2::LEFT_CENTER,
                                     label,
-                                    FontId::proportional(13.0),
+                                    FontId::proportional(13.5),
                                     ink,
                                 );
                                 if *checked {
@@ -842,7 +842,7 @@ fn show_menu_card_inner<T: Clone>(
                                         Pos2::new(rect.max.x - 10.0, rect.center().y),
                                         Align2::RIGHT_CENTER,
                                         *shortcut,
-                                        FontId::proportional(11.5),
+                                        FontId::proportional(12.0),
                                         palette.text_muted,
                                     );
                                 }
@@ -870,7 +870,7 @@ fn show_menu_card_inner<T: Clone>(
                                     Pos2::new(rect.min.x + 10.0, rect.center().y),
                                     Align2::LEFT_CENTER,
                                     label,
-                                    FontId::proportional(13.0),
+                                    FontId::proportional(13.5),
                                     ink,
                                 );
                                 paint_right_chevron(ui.painter(), Pos2::new(rect.max.x - 14.0, rect.center().y), palette.text_muted);

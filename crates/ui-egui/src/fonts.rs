@@ -128,7 +128,14 @@ fn load_first_cjk() -> Option<Arc<FontData>> {
     for raw in CJK_CANDIDATES {
         let path = Path::new(raw);
         if let Ok(bytes) = std::fs::read(path) {
-            return Some(Arc::new(FontData::from_owned(bytes)));
+            let mut data = FontData::from_owned(bytes);
+            // Windows `msyh.ttc` / `msyhl.ttc` bundles `Microsoft YaHei` at index 0 and
+            // `Microsoft YaHei UI` (UI-tuned vertical metrics & optical alignment) at index 1.
+            let lower = raw.to_ascii_lowercase();
+            if lower.ends_with("msyh.ttc") || lower.ends_with("msyhl.ttc") {
+                data.index = 1;
+            }
+            return Some(Arc::new(data));
         }
     }
     None

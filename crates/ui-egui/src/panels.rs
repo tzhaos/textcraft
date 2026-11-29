@@ -262,7 +262,7 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                         .hint_text(tr("Find"))
                         .frame(Frame::NONE)
                         .desired_width(text_w)
-                        .font(FontId::proportional(13.0)),
+                        .font(FontId::proportional(13.5)),
                 );
                 if state.focus_query {
                     resp.request_focus();
@@ -312,7 +312,7 @@ fn show_replace_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32,
                         .hint_text(tr("Replace"))
                         .frame(Frame::NONE)
                         .desired_width(ui.available_width())
-                        .font(FontId::proportional(13.0)),
+                        .font(FontId::proportional(13.5)),
                 );
                 if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     submitted = true;
@@ -340,7 +340,7 @@ fn show_match_counter(ui: &mut Ui, state: &FindReplaceState, palette: &EditorPal
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 24.0), Sense::hover());
     if !text.is_empty() {
-        ui.painter().text(Pos2::new(rect.min.x + 4.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), color);
+        ui.painter().text(Pos2::new(rect.min.x + 4.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
     }
     if let Some(err) = tip {
         let _ = resp.on_hover_text(err);
@@ -494,7 +494,7 @@ fn paint_find_glyph(painter: &egui::Painter, c: Pos2, glyph: FindGlyph, color: C
 /// Renders a clean soft-filled rounded-rectangle toggle button matching TextCraft's `PushButtonLook::Filled`
 /// buttons with zero harsh dark border at rest and a soft accent-blue highlight when active.
 fn soft_toggle_button(ui: &mut Ui, label: &str, active: &mut bool, tooltip: &str, palette: &EditorPalette) -> bool {
-    let font = egui::FontId::proportional(13.0);
+    let font = egui::FontId::proportional(13.5);
     let text_color = if *active { palette.accent_text } else { palette.text_normal };
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, text_color));
     let width = (galley.size().x + 20.0).max(36.0);

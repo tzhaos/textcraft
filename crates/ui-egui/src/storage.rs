@@ -186,9 +186,22 @@ const TEXTCRAFT_SIZES_JSON: &[u8] = br#"{
         "size.bar.tab": 32.0,
         "size.bar.status": 30.0,
         "size.button": 26.0,
+        "size.row.text": 20.0,
         "space.pad.chip": 3.0,
         "space.pad.control": 10.0,
-        "space.gap.section": 12.0
+        "space.gap.section": 12.0,
+        "typography.caption.size": 12.0,
+        "typography.caption.line_height": 17.0,
+        "typography.label.size": 13.0,
+        "typography.label.line_height": 18.0,
+        "typography.body.size": 13.5,
+        "typography.body.line_height": 20.0,
+        "typography.body_strong.size": 13.5,
+        "typography.body_strong.line_height": 20.0,
+        "typography.title.size": 16.0,
+        "typography.title.line_height": 22.0,
+        "typography.heading.size": 22.0,
+        "typography.heading.line_height": 30.0
     }
 }"#;
 

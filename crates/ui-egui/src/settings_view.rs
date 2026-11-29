@@ -211,7 +211,7 @@ fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection,
             Pos2::new(title_rect.min.x + 6.0, title_rect.center().y),
             egui::Align2::LEFT_CENTER,
             tr("Settings"),
-            FontId::proportional(16.0),
+            FontId::proportional(17.0),
             palette.text_normal,
         );
         ui.add_space(10.0);
@@ -237,7 +237,7 @@ fn render_nav_group_label(ui: &mut Ui, label: &str, palette: &EditorPalette) {
         Pos2::new(rect.min.x + 8.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        FontId::proportional(11.5),
+        FontId::proportional(12.0),
         palette.gutter_text,
     );
     ui.add_space(2.0);
@@ -271,7 +271,7 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
         Pos2::new(item_rect.min.x + 34.0, item_rect.center().y),
         egui::Align2::LEFT_CENTER,
         section.title(),
-        FontId::proportional(13.0),
+        FontId::proportional(13.5),
         ink,
     );
     if resp.clicked() {
@@ -314,8 +314,8 @@ fn paint_nav_icon(painter: &egui::Painter, c: Pos2, section: SettingsSection, co
 }
 
 fn render_page_title(ui: &mut Ui, title: &str, palette: &EditorPalette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
-    ui.painter().text(Pos2::new(rect.min.x, rect.center().y), egui::Align2::LEFT_CENTER, title, FontId::proportional(22.0), palette.text_normal);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().text(Pos2::new(rect.min.x, rect.center().y), egui::Align2::LEFT_CENTER, title, FontId::proportional(24.0), palette.text_normal);
     ui.add_space(18.0);
 }
 
@@ -330,7 +330,7 @@ fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalette, body: i
         Pos2::new(hdr_rect.min.x + 2.0, hdr_rect.center().y),
         egui::Align2::LEFT_CENTER,
         group_title,
-        FontId::proportional(13.0),
+        FontId::proportional(14.0),
         palette.text_normal,
     );
     ui.add_space(6.0);
@@ -375,9 +375,9 @@ fn card_setting_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, titl
     ui.allocate_ui_with_layout(Vec2::new(row_w, 0.0), Layout::left_to_right(Align::Center), |ui| {
         let label_w = (row_w * 0.58).clamp(180.0, 420.0);
         ui.allocate_ui_with_layout(Vec2::new(label_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
-            let _ = Text::new(title_owned).show(ui);
+            ui.add(egui::Label::new(egui::RichText::new(title_owned).size(13.5).color(palette.text_normal)).wrap());
             ui.add_space(3.0);
-            let _ = Text::new(desc_owned).shade(Shade::Muted).show(ui);
+            ui.add(egui::Label::new(egui::RichText::new(desc_owned).size(12.5).color(palette.text_muted)).wrap());
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });

@@ -685,7 +685,7 @@ fn paint_drop_zone_preview(ctx: &egui::Context, zone: DropZone, palette: &Editor
             let badge_rect = Rect::from_center_size(inset.center(), Vec2::new(116.0, 28.0));
             painter.rect_filled(badge_rect, CornerRadius::same(6), badge_bg);
             painter.rect_stroke(badge_rect, CornerRadius::same(6), Stroke::new(1.0, palette.caret), StrokeKind::Inside);
-            painter.text(badge_rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), palette.text_normal);
+            painter.text(badge_rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), palette.text_normal);
         });
     ctx.move_to_top(overlay.response.layer_id);
 }
