@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use egui::{Context, FontData, FontDefinitions, FontFamily, Id};
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+use egui::{Context, FontData, FontFamily, Id};
 
 struct CachedOsFonts {
     mono: Option<(String, Arc<FontData>)>,
@@ -67,25 +68,21 @@ pub fn ensure_os_fonts_installed(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(flag_id, true));
 
     let cached = os_fonts();
-    if cached.mono.is_none() && cached.cjk.is_none() {
-        return;
-    }
-
-    let mut defs = FontDefinitions::default();
     if let Some((name, data)) = &cached.mono {
-        let _ = defs.font_data.insert(name.clone(), Arc::clone(data));
-        if let Some(family) = defs.families.get_mut(&FontFamily::Monospace) {
-            family.insert(0, name.clone());
-        }
+        ctx.add_font(FontInsert::new(
+            name,
+            (**data).clone(),
+            vec![InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Highest }],
+        ));
     }
     if let Some((name, data)) = &cached.cjk {
-        let _ = defs.font_data.insert(name.clone(), Arc::clone(data));
-        if let Some(family) = defs.families.get_mut(&FontFamily::Monospace) {
-            family.push(name.clone());
-        }
-        if let Some(family) = defs.families.get_mut(&FontFamily::Proportional) {
-            family.push(name.clone());
-        }
+        ctx.add_font(FontInsert::new(
+            name,
+            (**data).clone(),
+            vec![
+                InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Lowest },
+                InsertFontFamily { family: FontFamily::Proportional, priority: FontPriority::Lowest },
+            ],
+        ));
     }
-    ctx.set_fonts(defs);
 }

@@ -38,7 +38,7 @@ use craft_ui::contract::{
 };
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
-use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
+use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitleLook};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::shell::app::{AppSpec, ShellApp};
@@ -222,6 +222,7 @@ impl TextCraftApp {
         let mut env = RootEnv::default();
         env.values.set(MoveBandCursor::Arrow);
         env.values.set(DocumentTabLook::Semibold);
+        env.values.set(MenuTitleLook::Button);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
 

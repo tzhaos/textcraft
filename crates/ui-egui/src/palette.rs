@@ -12,6 +12,20 @@ pub fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+fn opaque_blend(fg: Color32, bg: Color32, alpha: f32) -> Color32 {
+    let mix = |a: u8, b: u8| -> u8 { (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+}
+
+fn to_opaque_color32(c: Rgba, base: Rgba) -> Color32 {
+    let [r, g, b, a] = c.0;
+    if a == 255 {
+        return Color32::from_rgb(r, g, b);
+    }
+    let alpha = f32::from(a) / 255.0;
+    opaque_blend(Color32::from_rgb(r, g, b), Color32::from_rgb(base.0[0], base.0[1], base.0[2]), alpha)
+}
+
 /// Looks up a built-in ArtCraft theme definition by [`ThemeId`], falling back to the suite default.
 #[must_use]
 pub fn theme_def_for_id(id: &ThemeId) -> &'static ThemeDef {
@@ -127,8 +141,8 @@ impl EditorPalette {
 
         Self {
             is_dark,
-            editor_bg: to_color32(bg_rgba),
-            gutter_bg: to_color32(c.surface.panel),
+            editor_bg: to_opaque_color32(bg_rgba, bg_rgba),
+            gutter_bg: to_opaque_color32(c.surface.panel, bg_rgba),
             gutter_divider: to_color32(c.line.divider),
             gutter_text: to_color32(c.text.faint),
             gutter_active_text: to_color32(c.text.normal),
@@ -177,17 +191,23 @@ impl EditorPalette {
         visuals.override_text_color = Some(self.text_normal);
         visuals.selection.bg_fill = self.selection_bg;
         visuals.selection.stroke = Stroke::new(1.0, self.caret);
+        // Scrollbar and raw egui widget handles need opaque neutral grays (not low-alpha state.hover
+        // tints, which turn dark/black over a dark scrollbar track on hover).
+        let scroll_inactive = opaque_blend(self.text_muted, self.editor_bg, if self.is_dark { 0.34 } else { 0.32 });
+        let scroll_hovered = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.50 } else { 0.46 });
+        let scroll_active = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.68 } else { 0.62 });
+
         visuals.widgets.noninteractive.bg_fill = self.chrome_bg;
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_normal);
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.gutter_divider);
-        visuals.widgets.inactive.bg_fill = self.gutter_bg;
+        visuals.widgets.inactive.bg_fill = scroll_inactive;
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_normal);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
-        visuals.widgets.hovered.bg_fill = self.hover_bg;
+        visuals.widgets.hovered.bg_fill = scroll_hovered;
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_normal);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.caret);
-        visuals.widgets.active.bg_fill = self.accent_soft;
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0, self.accent_text);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, scroll_hovered);
+        visuals.widgets.active.bg_fill = scroll_active;
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, self.text_normal);
         visuals.widgets.active.bg_stroke = Stroke::new(1.0, self.caret);
         ctx.set_visuals(visuals);
     }

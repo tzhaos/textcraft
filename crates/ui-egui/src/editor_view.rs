@@ -287,16 +287,16 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
         }
 
-        let painter = ui.painter_at(canvas_rect.intersect(ui.clip_rect()));
+        let base_clip = canvas_rect.intersect(ui.clip_rect());
+        let painter = ui.painter_at(base_clip);
         painter.rect_filled(canvas_rect, 0.0, frame.palette.editor_bg);
 
         let gutter_rect = Rect::from_min_max(
             Pos2::new(canvas_rect.min.x + viewport.min.x, canvas_rect.min.y),
             Pos2::new(canvas_rect.min.x + viewport.min.x + gutter_width, canvas_rect.max.y),
         );
-        if frame.config.show_gutter {
-            painter.rect_filled(gutter_rect, 0.0, frame.palette.gutter_bg);
-        }
+        let text_clip = Rect::from_min_max(Pos2::new(gutter_rect.max.x.max(base_clip.min.x), base_clip.min.y), base_clip.max);
+        let text_painter = ui.painter_at(text_clip);
 
         let all_selections = frame.buffer.selections().as_slice();
         let primary_sel = frame.buffer.selections().primary();
@@ -320,25 +320,24 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let job = build_line_layout_job(&line_text, spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let line_height = if frame.config.word_wrap { galley.size().y.max(row_height) } else { row_height };
-            let line_rect =
-                Rect::from_min_max(Pos2::new(canvas_rect.min.x + gutter_width, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
+            let line_rect = Rect::from_min_max(Pos2::new(gutter_rect.max.x, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
 
             let has_caret_on_line = all_selections.iter().any(|s| frame.buffer.char_to_line(s.head).is_ok_and(|l| l == line_idx));
             if has_caret_on_line {
-                painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
+                text_painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
             }
 
             let metrics = LineMetrics { line_start_char, line_char_len, text_origin_x, line_y, row_height: line_height };
 
-            paint_line_matches(&painter, frame, &metrics, &galley);
+            paint_line_matches(&text_painter, frame, &metrics, &galley);
             for &sel in all_selections {
                 if !sel.is_empty() {
-                    paint_line_selection(&painter, sel, &metrics, &galley, frame.palette.selection_bg);
+                    paint_line_selection(&text_painter, sel, &metrics, &galley, frame.palette.selection_bg);
                 }
             }
             if let Some((b0, b1)) = bracket_pair {
-                paint_bracket_highlight(&painter, b0, &metrics, &galley, frame.palette);
-                paint_bracket_highlight(&painter, b1, &metrics, &galley, frame.palette);
+                paint_bracket_highlight(&text_painter, b0, &metrics, &galley, frame.palette);
+                paint_bracket_highlight(&text_painter, b1, &metrics, &galley, frame.palette);
             }
 
             let text_y = if frame.config.word_wrap {
@@ -346,13 +345,13 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             } else {
                 line_y + ((row_height - galley.size().y) * 0.5).max(0.0)
             };
-            painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
+            text_painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
 
             if let Some(hidden) = proj.folded_hidden {
-                paint_fold_pill(&painter, text_origin_x + galley.size().x + 8.0, line_y, row_height, hidden, &font_id, frame.palette);
+                paint_fold_pill(&text_painter, text_origin_x + galley.size().x + 8.0, line_y, row_height, hidden, &font_id, frame.palette);
             } else if line_truncated {
                 paint_inline_badge(
-                    &painter,
+                    &text_painter,
                     text_origin_x + galley.size().x + 8.0,
                     line_y,
                     row_height,
@@ -369,34 +368,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
                     {
                         let preedit = if sel == primary_sel { state.ime_preedit.as_str() } else { "" };
                         let draw = CaretDraw { palette: frame.palette, font_id: &font_id, galley: &galley, col: pos.col, ime_preedit: preedit };
-                        paint_caret_and_ime(ui, &painter, &draw, &metrics);
+                        paint_caret_and_ime(ui, &text_painter, &draw, &metrics);
                     }
                 }
             }
 
             let foldable = !large_file && fold_range_at(frame.buffer, line_idx).is_some();
-            if frame.config.show_gutter {
-                let row_mid_y = line_y + row_height * 0.5;
-                if frame.bookmarks.contains(&line_idx) {
-                    painter.circle_filled(Pos2::new(gutter_rect.min.x + BOOKMARK_ZONE_WIDTH * 0.5 + 1.0, row_mid_y), 3.8, frame.palette.caret);
-                }
-
-                let num_color = if line_idx == primary_pos.line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
-                painter.text(
-                    Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH - 4.0, row_mid_y),
-                    Align2::RIGHT_CENTER,
-                    (line_idx + 1).to_string(),
-                    font_id.clone(),
-                    num_color,
-                );
-
-                if foldable {
-                    let is_folded = proj.folded_hidden.is_some();
-                    let color = if is_folded { frame.palette.accent_text } else { frame.palette.gutter_text };
-                    paint_fold_chevron(&painter, Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH * 0.5, row_mid_y), is_folded, color);
-                }
-            }
-
             rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len, line_y, line_height, foldable });
             cursor_y = line_y + line_height;
             if frame.config.word_wrap && cursor_y > canvas_rect.min.y + viewport.max.y + row_height {
@@ -404,7 +381,32 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             }
         }
 
+        // Paint the opaque line-number gutter on top of the scrolled text layer so horizontal scrolling
+        // never bleeds behind line numbers.
         if frame.config.show_gutter {
+            let gutter_painter = ui.painter_at(gutter_rect.intersect(base_clip));
+            gutter_painter.rect_filled(gutter_rect, 0.0, frame.palette.gutter_bg);
+            for row in &rows {
+                let row_mid_y = row.line_y + row_height * 0.5;
+                if frame.bookmarks.contains(&row.line_idx) {
+                    gutter_painter.circle_filled(Pos2::new(gutter_rect.min.x + BOOKMARK_ZONE_WIDTH * 0.5 + 1.0, row_mid_y), 3.8, frame.palette.caret);
+                }
+
+                let num_color = if row.line_idx == primary_pos.line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
+                gutter_painter.text(
+                    Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH - 4.0, row_mid_y),
+                    Align2::RIGHT_CENTER,
+                    (row.line_idx + 1).to_string(),
+                    font_id.clone(),
+                    num_color,
+                );
+
+                if row.foldable {
+                    let is_folded = frame.folded_lines.contains(&row.line_idx);
+                    let color = if is_folded { frame.palette.accent_text } else { frame.palette.gutter_text };
+                    paint_fold_chevron(&gutter_painter, Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH * 0.5, row_mid_y), is_folded, color);
+                }
+            }
             painter.line_segment(
                 [Pos2::new(gutter_rect.max.x, canvas_rect.min.y), Pos2::new(gutter_rect.max.x, canvas_rect.max.y)],
                 Stroke::new(1.0, frame.palette.gutter_divider),
