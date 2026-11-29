@@ -499,6 +499,8 @@ impl TextCraftApp {
                 | Command::SortLines { .. }
                 | Command::TrimTrailingWhitespace
                 | Command::RemoveEmptyLines
+                | Command::FormatJson { .. }
+                | Command::AlignByDelimiter { .. }
                 | Command::ToggleLineComment
                 | Command::TransformCase { .. }
                 | Command::FilterLines { .. }
@@ -521,6 +523,8 @@ impl TextCraftApp {
                     | Command::SortLines { .. }
                     | Command::TrimTrailingWhitespace
                     | Command::RemoveEmptyLines
+                    | Command::FormatJson { .. }
+                    | Command::AlignByDelimiter { .. }
             );
 
         let cmd_desc = format!("{command:?}");
@@ -1295,6 +1299,20 @@ impl TextCraftApp {
             PaletteCommand::SortLinesDesc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: true })),
             PaletteCommand::TrimTrailingWhitespace => self.apply_menu_action(ctx, MenuAction::Command(Command::TrimTrailingWhitespace)),
             PaletteCommand::RemoveEmptyLines => self.apply_menu_action(ctx, MenuAction::Command(Command::RemoveEmptyLines)),
+            PaletteCommand::FormatJsonPretty => {
+                self.apply_menu_action(ctx, MenuAction::Command(Command::FormatJson { pretty: true, indent: self.editor_config.tab_width }))
+            }
+            PaletteCommand::MinifyJson => self.apply_menu_action(ctx, MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
+            PaletteCommand::AlignByEquals => {
+                self.apply_menu_action(ctx, MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() }))
+            }
+            PaletteCommand::AlignByColon => self.apply_menu_action(ctx, MenuAction::Command(Command::AlignByDelimiter { delimiter: ":".to_owned() })),
+            PaletteCommand::AlignColumnsComma => {
+                self.apply_menu_action(ctx, MenuAction::Command(Command::AlignByDelimiter { delimiter: ",".to_owned() }))
+            }
+            PaletteCommand::AlignColumnsTab => {
+                self.apply_menu_action(ctx, MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() }))
+            }
             PaletteCommand::ToggleLineComment => self.apply_menu_action(ctx, MenuAction::Command(Command::ToggleLineComment)),
             PaletteCommand::Uppercase => self.apply_menu_action(ctx, MenuAction::Command(Command::TransformCase { uppercase: true })),
             PaletteCommand::Lowercase => self.apply_menu_action(ctx, MenuAction::Command(Command::TransformCase { uppercase: false })),

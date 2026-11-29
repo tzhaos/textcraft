@@ -249,6 +249,23 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                     ],
                 ),
                 MenuRow::submenu(
+                    tr("Format & Align"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Format JSON (Pretty)"), "", MenuAction::Command(Command::FormatJson { pretty: true, indent: 2 })),
+                        MenuRow::action(tr("Minify JSON"), "", MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
+                        MenuRow::Divider,
+                        MenuRow::action(tr("Align by '='"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() })),
+                        MenuRow::action(tr("Align by ':'"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: ":".to_owned() })),
+                        MenuRow::action(
+                            tr("Align Columns (Comma)"),
+                            "",
+                            MenuAction::Command(Command::AlignByDelimiter { delimiter: ",".to_owned() }),
+                        ),
+                        MenuRow::action(tr("Align Columns (Tab)"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() })),
+                    ],
+                ),
+                MenuRow::submenu(
                     tr("Convert Case"),
                     true,
                     vec![

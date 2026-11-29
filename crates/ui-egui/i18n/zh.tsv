@@ -363,3 +363,11 @@
 	Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched).	仅针对纯文本、Markdown、日志、CSV/TSV、JSON、TOML、YAML、INI、XML 及常见源码格式生效（不污染二进制与媒体文件）。
 	{count} formats	{count} 种格式
 	Active command: {cmd}	当前命令：{cmd}
+	Format	格式
+	Format & Align	格式化与对齐
+	Format JSON (Pretty)	格式化 JSON（美化）
+	Minify JSON	压缩 JSON（单行）
+	Align by '='	按 '=' 对齐
+	Align by ':'	按 ':' 对齐
+	Align Columns (Comma)	按逗号对齐列
+	Align Columns (Tab)	按制表符对齐列

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod format;
 pub mod session;
 pub mod shell_integration;
 
@@ -130,6 +131,10 @@ pub enum Command {
     TrimTrailingWhitespace,
     /// Removes empty and whitespace-only lines.
     RemoveEmptyLines,
+    /// Pretty-prints (`pretty = true`) or minifies (`pretty = false`) JSON in selection or whole document.
+    FormatJson { pretty: bool, indent: usize },
+    /// Aligns selected lines (or whole document) vertically by `delimiter` (e.g. `"="`, `":"`, `","`, `"\t"`).
+    AlignByDelimiter { delimiter: String },
     /// Converts active selections (or word under caret) to uppercase or lowercase.
     TransformCase { uppercase: bool },
     /// Toggles line comments on all lines covered by active selections (`Ctrl+/`).
@@ -182,6 +187,9 @@ pub enum EngineError {
     /// Document is currently marked read-only.
     #[error("document is read-only")]
     ReadOnly,
+    /// Structured text formatting failed (e.g. invalid JSON).
+    #[error("{0}")]
+    InvalidFormat(String),
     /// Buffer edit failed.
     #[error(transparent)]
     Buffer(#[from] BufferError),
@@ -383,6 +391,8 @@ impl Engine {
             Command::SortLines { descending } => self.cmd_sort_lines(descending),
             Command::TrimTrailingWhitespace => self.cmd_trim_trailing_whitespace(),
             Command::RemoveEmptyLines => self.cmd_remove_empty_lines(),
+            Command::FormatJson { pretty, indent } => self.cmd_format_json(pretty, indent),
+            Command::AlignByDelimiter { delimiter } => self.cmd_align_by_delimiter(&delimiter),
             Command::TransformCase { uppercase } => self.cmd_transform_case(uppercase),
             Command::ToggleLineComment => self.cmd_toggle_line_comment(),
             Command::ToggleBookmark { line } => self.cmd_toggle_bookmark(line),
@@ -719,6 +729,75 @@ impl Engine {
         doc.clamp_line_markers();
         let id = doc.id;
         Ok(outcome(Some(id), &format!("Removed {n} empty line(s)")))
+    }
+
+    fn cmd_format_json(&mut self, pretty: bool, indent: usize) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let sel = doc.buffer.selections().primary();
+        let whole_doc = sel.is_empty();
+        let (start, end, source) = if whole_doc {
+            (0, doc.buffer.len_chars(), doc.buffer.slice(0, doc.buffer.len_chars())?)
+        } else {
+            (sel.start(), sel.end(), doc.buffer.slice(sel.start(), sel.end())?)
+        };
+        let eol = doc.buffer.line_ending().as_str().to_owned();
+        match crate::format::format_json(&source, pretty, indent) {
+            Ok(formatted) => {
+                let normalized = if eol == "\n" { formatted } else { formatted.replace('\n', &eol) };
+                if normalized != source {
+                    doc.buffer.replace_range(start, end, &normalized)?;
+                    doc.clamp_line_markers();
+                }
+                if whole_doc && doc.syntax_name == "Plain Text" {
+                    doc.syntax_name = "JSON".to_owned();
+                }
+                let id = doc.id;
+                Ok(outcome(Some(id), if pretty { "Formatted JSON" } else { "Minified JSON" }))
+            }
+            Err(err) => {
+                // Move caret directly to the syntax error so the user can fix it immediately.
+                let base_line = doc.buffer.char_to_line(start).unwrap_or(0);
+                let target_line = base_line.saturating_add(err.line.saturating_sub(1));
+                let target_col = err.column.saturating_sub(1);
+                if let Ok(offset) = doc.buffer.position_to_char(Position::new(target_line, target_col)) {
+                    doc.buffer.set_primary_selection(Selection::caret(offset));
+                }
+                Err(EngineError::InvalidFormat(err.to_string()))
+            }
+        }
+    }
+
+    fn cmd_align_by_delimiter(&mut self, delimiter: &str) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let sel = doc.buffer.selections().primary();
+        let (start, end, source) = if sel.is_empty() {
+            (0, doc.buffer.len_chars(), doc.buffer.slice(0, doc.buffer.len_chars())?)
+        } else {
+            let start_line = doc.buffer.char_to_line(sel.start()).unwrap_or(0);
+            let end_line = doc.buffer.char_to_line(sel.end().saturating_sub(1).max(sel.start())).unwrap_or(start_line);
+            let line_start = doc.buffer.line_to_char(start_line).unwrap_or(0);
+            let line_end = if end_line + 1 < doc.buffer.len_lines() {
+                doc.buffer.line_to_char(end_line + 1).unwrap_or(doc.buffer.len_chars())
+            } else {
+                doc.buffer.len_chars()
+            };
+            (line_start, line_end, doc.buffer.slice(line_start, line_end)?)
+        };
+        let eol = doc.buffer.line_ending().as_str();
+        let (aligned, count) = crate::format::align_by_delimiter(&source, delimiter, eol);
+        let id = doc.id;
+        if count == 0 || aligned == source {
+            return Ok(outcome(Some(id), "No lines needed alignment"));
+        }
+        doc.buffer.replace_range(start, end, &aligned)?;
+        doc.clamp_line_markers();
+        Ok(outcome(Some(id), &format!("Aligned {count} line(s)")))
     }
 
     fn cmd_transform_case(&mut self, uppercase: bool) -> Result<CommandOutcome, EngineError> {
