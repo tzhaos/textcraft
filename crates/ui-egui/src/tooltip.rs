@@ -59,7 +59,23 @@ pub fn show_codex_tooltip_placed(
     placement: TooltipPlacement,
     palette: &EditorPalette,
 ) {
-    if ui.is_sizing_pass() || label.is_empty() || !response.hovered() {
+    if response.hovered() {
+        show_codex_tooltip_rect(ui, response.id, response.rect, label, shortcut, placement, palette);
+    }
+}
+
+/// Shows a Codex-style dark rounded pill tooltip anchored to an arbitrary hovered screen `anchor_rect`
+/// (used for composite controls such as individual `TabStrip` tabs).
+pub fn show_codex_tooltip_rect(
+    ui: &Ui,
+    anchor_id: Id,
+    anchor_rect: Rect,
+    label: &str,
+    shortcut: Option<&str>,
+    placement: TooltipPlacement,
+    palette: &EditorPalette,
+) {
+    if ui.is_sizing_pass() || label.is_empty() {
         return;
     }
 
@@ -73,8 +89,8 @@ pub fn show_codex_tooltip_placed(
     let mut tracker = ctx.data(|d| d.get_temp::<HoverTracker>(state_id)).unwrap_or_default();
     let switched_while_warm = now - tracker.last_visible_at <= HANDOFF_WINDOW_SECS;
 
-    if tracker.active_id != Some(response.id) {
-        tracker.active_id = Some(response.id);
+    if tracker.active_id != Some(anchor_id) {
+        tracker.active_id = Some(anchor_id);
         tracker.hover_since = if switched_while_warm { now - HOVER_DELAY_SECS } else { now };
     }
 
@@ -89,7 +105,7 @@ pub fn show_codex_tooltip_placed(
     tracker.last_visible_at = now;
     ctx.data_mut(|d| d.insert_temp(state_id, tracker));
 
-    paint_tooltip_pill(ctx, response.id, response.rect, label, shortcut, placement, palette);
+    paint_tooltip_pill(ctx, anchor_id, anchor_rect, label, shortcut, placement, palette);
 }
 
 fn paint_tooltip_pill(

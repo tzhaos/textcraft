@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use craft_behavior::{Cursor, CursorIcon, CursorPriority, EditEvent, SelectionChange, keyed};
-use craft_ui::contract::{CollectionEvent, Props as _, ReorderRule, RowPreview, ShowCollection as _};
+use craft_ui::contract::{CollectionEvent, ReorderRule, RowPreview, ShowCollection as _};
 use craft_ui::tabs::{Tab, TabStrip};
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use textcraft_engine::{Document, DocumentId};
@@ -20,7 +20,7 @@ use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewStat
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
-use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed, show_codex_tooltip_rect};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
 const TAB_BAR_HEIGHT: f32 = 32.0;
@@ -767,6 +767,7 @@ struct GroupTabEntry {
     title: String,
     modified: bool,
     tooltip: Option<String>,
+    shortcut: Option<&'static str>,
 }
 
 fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
@@ -866,7 +867,8 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
                     id: SETTINGS_DOC_ID,
                     title: tr("Settings").to_owned(),
                     modified: false,
-                    tooltip: Some(tr("TextCraft Settings (Ctrl+,)").to_owned()),
+                    tooltip: Some(tr("Settings").to_owned()),
+                    shortcut: Some("Ctrl+,"),
                 });
             }
             pass.doc_index.get(&id).and_then(|&idx| pass.ctx.documents.get(idx)).map(|doc| GroupTabEntry {
@@ -874,6 +876,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
                 title: doc.title.clone(),
                 modified: doc.is_dirty(),
                 tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
+                shortcut: None,
             })
         })
         .collect();
@@ -897,9 +900,6 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
             if entry.modified {
                 tab = tab.modified();
             }
-            if let Some(tip) = &entry.tooltip {
-                tab = tab.tooltip(tip.clone());
-            }
             tab
         });
 
@@ -913,6 +913,19 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
 
         strip_out = Some(out);
     });
+
+    // Show Codex dark pill tooltip on hovered tab (full file path or Settings shortcut),
+    // replacing craft-ui's legacy light tooltip bubble completely.
+    if let Some(out) = strip_out.as_ref()
+        && pass.drag_start.is_none()
+        && let Some(hover_pos) = ui.ctx().pointer_hover_pos()
+        && let Some((doc_id, tab_rect)) = out.tab_rects.iter().find(|(_, r)| r.contains(hover_pos))
+        && let Some(entry) = entries.iter().find(|e| e.id == *doc_id)
+        && let Some(tip) = &entry.tooltip
+    {
+        let tip_id = ui.make_persistent_id(("textcraft_tab_tooltip", pane_id.0, doc_id.0));
+        show_codex_tooltip_rect(ui, tip_id, *tab_rect, tip, entry.shortcut, TooltipPlacement::Below, palette);
+    }
 
     // Place the `+` New Tab button immediately after the last tab (like browsers / VS Code),
     // clamped cleanly inside the right edge when tabs overflow.
