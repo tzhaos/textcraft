@@ -5,6 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
@@ -45,6 +46,67 @@ pub struct HighlightSpan {
 }
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
+static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` if the `syntect` syntax database has finished loading into memory.
+#[must_use]
+pub fn is_syntax_set_ready() -> bool {
+    SYNTAX_SET.get().is_some()
+}
+
+/// Starts decompressing the `syntect` syntax database once on a background thread and invokes
+/// `on_ready` when complete so UI threads never stall on first file open or tab switch.
+pub fn warm_up_background(on_ready: impl FnOnce() + Send + 'static) {
+    if is_syntax_set_ready() || WARMUP_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("textcraft-syntax-warmup".to_owned()).spawn(move || {
+        let _ = syntax_set();
+        on_ready();
+    });
+}
+
+/// Instant, zero-blocking extension-to-language resolver for common file types.
+///
+/// Falls back to `syntect` only when the syntax set is already warm, guaranteeing `0 ms` UI latency
+/// when opening or hydrating files before background warm-up finishes.
+#[must_use]
+pub fn fast_syntax_name_for_extension(ext: &str) -> String {
+    let lower = ext.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "txt" | "text" | "log" | "csv" | "tsv" | "env" | "gitignore" => Some("Plain Text"),
+        "md" | "markdown" | "mdown" | "mkd" => Some("Markdown"),
+        "rs" => Some("Rust"),
+        "json" | "jsonc" => Some("JSON"),
+        "toml" => Some("TOML"),
+        "yml" | "yaml" => Some("YAML"),
+        "py" | "pyw" => Some("Python"),
+        "js" | "mjs" | "cjs" => Some("JavaScript"),
+        "ts" | "mts" | "cts" => Some("JavaScript"),
+        "html" | "htm" => Some("HTML"),
+        "css" => Some("CSS"),
+        "xml" | "svg" | "xaml" | "csproj" => Some("XML"),
+        "c" | "h" => Some("C"),
+        "cpp" | "cc" | "cxx" | "hpp" | "hxx" => Some("C++"),
+        "cs" => Some("C#"),
+        "java" => Some("Java"),
+        "go" => Some("Go"),
+        "sql" => Some("SQL"),
+        "sh" | "bash" | "zsh" => Some("Bourne Again Shell (bash)"),
+        "bat" | "cmd" => Some("Batch File"),
+        "rb" => Some("Ruby"),
+        "php" => Some("PHP"),
+        "lua" => Some("Lua"),
+        "diff" | "patch" => Some("Diff"),
+        "tex" => Some("LaTeX"),
+        "makefile" | "mk" => Some("Makefile"),
+        _ => None,
+    };
+    if let Some(name) = known {
+        return name.to_owned();
+    }
+    if is_syntax_set_ready() { syntax_for_extension(ext).name.clone() } else { "Plain Text".to_owned() }
+}
 
 /// Returns the shared lazily loaded `syntect` syntax set.
 #[must_use]

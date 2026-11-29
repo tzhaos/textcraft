@@ -15,6 +15,7 @@ use textcraft_ui_egui::automation::UiDriver;
 use textcraft_ui_egui::split::SplitDirection;
 
 fn main() -> ExitCode {
+    let _ = textcraft_syntax::syntax_set();
     let out_dir = std::env::args().nth(1).map_or_else(|| PathBuf::from("target/screenshots/v0.2a"), PathBuf::from);
     if let Err(err) = std::fs::create_dir_all(&out_dir) {
         eprintln!("failed to create {}: {err}", out_dir.display());

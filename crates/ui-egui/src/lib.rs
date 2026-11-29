@@ -53,7 +53,7 @@ use textcraft_search::{
     DirectorySearchOptions, DirectorySearchUpdate, find_all, find_streaming_lines, is_single_line_query, parse_glob_patterns,
     search_directory_parallel,
 };
-use textcraft_syntax::available_languages;
+use textcraft_syntax::{available_languages, warm_up_background};
 use web_time::Instant;
 
 use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_palette};
@@ -2009,6 +2009,8 @@ impl ShellApp for TextCraftApp {
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         fonts::ensure_os_fonts_installed(&ctx);
+        let warmup_ctx = ctx.clone();
+        warm_up_background(move || warmup_ctx.request_repaint());
         self.poll_ipc_requests(&ctx);
         self.poll_dialogs();
         self.poll_find_in_files();
@@ -2070,6 +2072,7 @@ mod tests {
 
     #[test]
     fn syntax_cache_handles_large_buffers_incrementally() {
+        let _ = textcraft_syntax::syntax_set();
         let mut text = String::new();
         for i in 0..500 {
             text.push_str(&format!("fn line_{i}() -> usize {{ {i} }}\n"));

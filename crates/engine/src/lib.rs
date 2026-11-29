@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use textcraft_buffer::{BufferError, LineEnding, Position, Selection, SelectionSet, TextBuffer, fold_range_at};
 use textcraft_encoding::{EncodingIoError, TextEncoding, read_file_auto, read_file_with, write_file_atomic};
 use textcraft_search::{SearchError, SearchOptions, compile_pattern, replace_all};
-use textcraft_syntax::syntax_for_extension;
+use textcraft_syntax::fast_syntax_name_for_extension;
 use thiserror::Error;
 
 use crate::session::{SESSION_SCHEMA_VERSION, SavedTab, SessionError, SessionSnapshot, load_snapshot, save_snapshot};
@@ -997,7 +997,7 @@ fn file_title(path: &Path) -> String {
 }
 
 fn detect_syntax_name(path: &Path) -> String {
-    path.extension().and_then(|ext| ext.to_str()).map_or_else(|| "Plain Text".to_owned(), |ext| syntax_for_extension(ext).name.clone())
+    path.extension().and_then(|ext| ext.to_str()).map_or_else(|| "Plain Text".to_owned(), fast_syntax_name_for_extension)
 }
 
 fn comment_prefix_for_language(language: &str) -> &'static str {

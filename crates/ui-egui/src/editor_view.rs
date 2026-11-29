@@ -14,7 +14,7 @@ use egui::{Align2, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, 
 use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
 use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
-use textcraft_syntax::{HighlightRole, HighlightSpan, LineHighlighter};
+use textcraft_syntax::{HighlightRole, HighlightSpan, LineHighlighter, is_syntax_set_ready};
 
 use crate::palette::EditorPalette;
 
@@ -82,6 +82,9 @@ pub struct SyntaxCache {
 impl SyntaxCache {
     /// Ensures cached highlight spans are computed through `target_line` (inclusive).
     pub fn ensure_through(&mut self, doc_id: DocumentId, buffer: &TextBuffer, language: &str, target_line: usize) {
+        if language == "Plain Text" || !is_syntax_set_ready() {
+            return;
+        }
         let rev = buffer.revision();
         if self.doc_id != Some(doc_id) || self.revision != rev || self.language != language {
             self.doc_id = Some(doc_id);
