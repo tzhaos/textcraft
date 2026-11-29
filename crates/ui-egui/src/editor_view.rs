@@ -1173,7 +1173,36 @@ fn compute_editor_content_height(is_empty: bool, display_row_count: usize, row_h
 
 #[cfg(test)]
 mod tests {
-    use super::compute_editor_content_height;
+    use egui::{Color32, Context, FontId};
+    use textcraft_engine::DocumentId;
+
+    use super::{CachedLineVisual, LineCacheContextKey, LineRenderCache, compute_editor_content_height};
+
+    fn sample_cache_key() -> LineCacheContextKey {
+        LineCacheContextKey {
+            doc_id: DocumentId(1),
+            revision: 1,
+            font_size_bits: 14.0_f32.to_bits(),
+            font_revision: 1,
+            font_atlas_epoch: 1,
+            font_tex_size: [2048, 256],
+            pixels_per_point_bits: 1.0_f32.to_bits(),
+            show_whitespace: false,
+            wrap_width_bits: f32::INFINITY.to_bits(),
+            palette_key: (Color32::WHITE, Color32::BLACK, Color32::BLUE, false),
+            syntax_ready: true,
+        }
+    }
+
+    fn dummy_cached_line() -> Option<CachedLineVisual> {
+        let ctx = Context::default();
+        let mut galley = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            galley = Some(ui.fonts_mut(|f| f.layout_no_wrap("hello".to_owned(), FontId::monospace(14.0), Color32::WHITE)));
+        });
+        output.textures_delta.clear();
+        galley.map(|galley| CachedLineVisual { galley, line_char_len: 5, truncated: false, foldable: false, had_syntax: true })
+    }
 
     #[test]
     fn non_empty_documents_scroll_beyond_last_line_while_empty_stays_fixed() {
@@ -1190,5 +1219,42 @@ mod tests {
         // Large file -> scrolls comfortably past the final line.
         let big = compute_editor_content_height(false, 500, row, vp);
         assert!(big > 500.0 * row + vp * 0.5);
+    }
+
+    #[test]
+    fn line_render_cache_invalidates_on_atlas_epoch_tex_size_and_dpi_change() {
+        let mut cache = LineRenderCache::default();
+        let base = sample_cache_key();
+        let entry = dummy_cached_line();
+        assert!(entry.is_some());
+        let Some(entry) = entry else {
+            return;
+        };
+
+        cache.sync_context(base);
+        cache.lines.insert(0, entry.clone());
+        // Identical key preserves cached galleys.
+        cache.sync_context(base);
+        assert_eq!(cache.lines.len(), 1);
+
+        // Atlas epoch bump (e.g. CJK glyph growth / font rebuild) must invalidate.
+        let mut epoch_changed = base;
+        epoch_changed.font_atlas_epoch += 1;
+        cache.sync_context(epoch_changed);
+        assert!(cache.lines.is_empty());
+
+        // Font texture resize must invalidate.
+        cache.lines.insert(0, entry.clone());
+        let mut tex_changed = epoch_changed;
+        tex_changed.font_tex_size = [2048, 512];
+        cache.sync_context(tex_changed);
+        assert!(cache.lines.is_empty());
+
+        // DPI / pixels_per_point change must invalidate.
+        cache.lines.insert(0, entry);
+        let mut dpi_changed = tex_changed;
+        dpi_changed.pixels_per_point_bits = 1.5_f32.to_bits();
+        cache.sync_context(dpi_changed);
+        assert!(cache.lines.is_empty());
     }
 }

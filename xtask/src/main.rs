@@ -25,6 +25,8 @@ const REQUIRED_GOVERNANCE_FILES: &[&str] = &[
 const FORBIDDEN_PATTERNS: &[(&str, &str)] = &[
     ("egui::ComboBox", "use craft_ui controls/menus instead of egui::ComboBox (clippy.toml)"),
     ("allow(unsafe_code)", "unsafe_code is forbidden across TextCraft"),
+    (".on_hover_text(", "use crate::tooltip::show_codex_tooltip* instead of raw egui hover tooltips"),
+    (".tooltip(", "use crate::tooltip::show_codex_tooltip* instead of craft-ui legacy pill tooltips"),
 ];
 
 fn run(program: &str, args: &[&str]) -> bool {

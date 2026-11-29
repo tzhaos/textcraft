@@ -295,3 +295,22 @@ impl EditorPalette {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::Color32;
+
+    use super::blend_rgb;
+
+    #[test]
+    fn blend_rgb_interpolates_and_clamps_cleanly() {
+        let black = Color32::from_rgb(0, 0, 0);
+        let white = Color32::from_rgb(200, 100, 50);
+
+        assert_eq!(blend_rgb(black, white, 0.0), black);
+        assert_eq!(blend_rgb(black, white, 1.0), white);
+        assert_eq!(blend_rgb(black, white, 0.5), Color32::from_rgb(100, 50, 25));
+        assert_eq!(blend_rgb(black, white, -0.5), black);
+        assert_eq!(blend_rgb(black, white, 1.5), white);
+    }
+}
