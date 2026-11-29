@@ -3,6 +3,17 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.0.0] - 2026-11-30
+
+### General Availability
+- **Production-Ready Pure-Rust Text & Code Editor**: zero `unsafe` code (`#![forbid(unsafe_code)]`), zero panic/unwrap/expect/allow lints in production paths, complete `xtask ci` (audit + fmt + clippy `-D warnings` + 68 workspace tests), `xtask bench` large-file regression suite, and 14-scenario headless GUI + AccessKit verification across Light, Dark, High-Contrast, English, and Simplified Chinese (`zh`).
+- **Complete Feature Set**:
+  - Rope-backed editor (`ropey`) with Large File Protection Mode (>16 MiB), zero-copy streaming search (`1,161 MiB/s`), lazy tab hydration (`46.4×` faster multi-file open), single-instance IPC, 17-encoding auto-detection & crash-safe atomic save.
+  - Multi-cursor & rectangular column editing, smart multi-line `Tab`/`Shift+Tab` indent/outdent, smart bracket/quote overtype & paired backspace, word-occurrence highlighting, scrollbar overview marks, bookmarks, code folding, relative semantic macros, Find history & Find/Replace in Selection, unsaved-changes close guard, and Open Tabs quick switcher.
+  - Multi-directional Split View (drag-to-split + Sync Scroll), built-in Side-by-Side Diff Viewer (`F7`), parallel Find-in-Files with globs, and Fuzzy Command Palette (`Ctrl+Shift+P`).
+  - Live Log Tail (`Tail -f`), `.log` severity highlighting, 1-click ERROR/WARN extraction, pure-Rust JSON/XML/Base64/URL/Unicode/Dedupe/Reverse/Column-Align toolbox, and native paginated PDF 1.7 export (`craft-pdf`, Latin + CJK) across GUI, `textcraft-cli`, and the 14-tool path-confined MCP server.
+  - ArtCraft Suite Themes (`craft-theme-store`), restrained monochrome default accent, unified edge-aware floating menus, interactive **Settings -> Shortcuts** keymap editor with conflict detection, zero-admin Windows Explorer context menu (`以 TextCraft 编辑`), and official `craft-update` in-app auto-updater.
+
 ## [0.9.0] - 2026-11-30
 
 ### Added

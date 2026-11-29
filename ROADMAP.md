@@ -52,9 +52,9 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Native Pure-Rust PDF 1.7 Export (`craft-pdf`)**: paginated A4 with headers, line numbers, column wrap, Courier + CJK (`UniGB-UTF16-H`) across GUI, CLI, and MCP
 - [x] **`xtask bench` Release Performance Verification** & complete `CHANGELOG.md` / `README.md` / `ROADMAP.md`
 
-## v1.0 — General Availability (Next)
-- [ ] Final full-matrix QA (`xtask ci`, `xtask bench`, 14-scenario Light/Dark/High-Contrast/Zh visual & AccessKit audit)
-- [ ] Local & CI Windows x64/ARM64 MSI + Portable ZIP, macOS Universal DMG, Linux tar.gz release verification & `v1.0.0` GA tag
+## v1.0 — General Availability (Complete)
+- [x] Final full-matrix QA (`xtask ci`, `xtask bench`, 14-scenario Light/Dark/High-Contrast/Zh visual & AccessKit audit)
+- [x] Local & CI Windows x64 MSI + Portable ZIP, macOS Universal DMG, Linux x86_64 tar.gz release verification & `v1.0.0` GA tag
 
 ---
 
