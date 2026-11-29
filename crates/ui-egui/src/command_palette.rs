@@ -57,6 +57,8 @@ pub enum PaletteCommand {
     ModeDark,
     ModeLight,
     ToggleHighContrast,
+    RegisterShellContextMenu,
+    UnregisterShellContextMenu,
 }
 
 /// One searchable entry displayed in the Command Palette.
@@ -76,6 +78,18 @@ const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::NewTab, category: "File", title: "New Tab", shortcut: "Ctrl+N" },
     PaletteEntry { command: PaletteCommand::OpenFile, category: "File", title: "Open File…", shortcut: "Ctrl+O" },
     PaletteEntry { command: PaletteCommand::OpenSettings, category: "Preferences", title: "Open Settings Tab", shortcut: "Ctrl+," },
+    PaletteEntry {
+        command: PaletteCommand::RegisterShellContextMenu,
+        category: "Windows",
+        title: "Register Explorer Context Menu (以 TextCraft 编辑)",
+        shortcut: "",
+    },
+    PaletteEntry {
+        command: PaletteCommand::UnregisterShellContextMenu,
+        category: "Windows",
+        title: "Unregister Explorer Context Menu",
+        shortcut: "",
+    },
     PaletteEntry { command: PaletteCommand::Save, category: "File", title: "Save", shortcut: "Ctrl+S" },
     PaletteEntry { command: PaletteCommand::SaveAs, category: "File", title: "Save As…", shortcut: "Ctrl+Shift+S" },
     PaletteEntry { command: PaletteCommand::SaveAll, category: "File", title: "Save All", shortcut: "" },

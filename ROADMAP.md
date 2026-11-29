@@ -36,11 +36,10 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
 - [x] **Command Palette (`Ctrl+Shift+P`) & Collapsible Workspace File Tree**
 
-## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity
-> *True drop-in Windows Notepad replacement.*
+## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity (Complete)
+> *True drop-in Windows Notepad replacement with zero background tray residency.*
 - [x] **ArtCraft 3-Color Geometric Stationery SVG App Icon** (notebook & pencil, `512x512`, `rx=112`, `#0b0b0c` ink + `#efe9dc` paper + `#0E8A8A` TextCraft teal) + pure-Rust Windows `.ico` resource embedding (`xtask icon` + `apps/textcraft/build.rs`)
-- [ ] **Windows File Associations & Explorer Context Menu**: zero-admin user-scope (`HKCU`) ProgID & right-click "Edit with TextCraft" registration, plus MSIX/WiX packaging hook for Windows 11 top-level context menu
-- [ ] **Optional Warm-Tray Mode** (off by default): opt-in minimize-to-tray for instant wakeup without imposing background residency
+- [x] **Windows Explorer Context Menu (`以 TextCraft 编辑`) & HKCU Open-With Integration**: zero-admin user-scope (`HKCU`) `SystemFileAssociations` registration scoped strictly to 43 common text/note/log/config/code formats, manageable 1-click from Settings (`Ctrl+,`), Command Palette, or `textcraft-cli register-shell` / `unregister-shell` (no background tray residency by design)
 
 ## P2 (v0.6) — Pragmatic Format Helpers (Non-IDE)
 - [ ] `.log` severity highlighting (`ERROR` / `WARN` / `INFO` / timestamps)

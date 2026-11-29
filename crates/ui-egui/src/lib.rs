@@ -48,6 +48,10 @@ use craft_ui::tabs::DocumentTabLook;
 use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::{TextEncoding, read_file_auto};
+use textcraft_engine::shell_integration::{
+    DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus, install_windows_context_menu, query_shell_integration_status, resolve_gui_executable,
+    uninstall_windows_context_menu,
+};
 use textcraft_engine::{Command, DocumentId, Engine};
 use textcraft_search::{
     DirectorySearchOptions, DirectorySearchUpdate, find_all, find_streaming_lines, is_single_line_query, parse_glob_patterns,
@@ -216,6 +220,8 @@ pub struct TextCraftApp {
     recent_files: Vec<PathBuf>,
     ipc_server: Option<SingleInstanceServer>,
     diagnostics: DiagnosticLog,
+    shell_status: Option<ShellIntegrationStatus>,
+    shell_feedback: Option<String>,
 }
 
 impl TextCraftApp {
@@ -307,6 +313,8 @@ impl TextCraftApp {
             recent_files,
             ipc_server,
             diagnostics: DiagnosticLog::default(),
+            shell_status: None,
+            shell_feedback: None,
         }
     }
 
@@ -375,10 +383,13 @@ impl TextCraftApp {
         self.command_palette.query = query.to_owned();
     }
 
-    /// Opens the Settings tab in the active split pane for automated visual testing.
+    /// Opens the Settings tab in a full single-pane view for automated visual testing.
     pub fn open_settings_for_automation(&mut self) {
         self.command_palette.open = false;
         self.diff_session = None;
+        let all_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
+        let active_id = self.engine.active_document().map_or(SETTINGS_DOC_ID, |d| d.id);
+        self.split.reset_single(&all_ids, active_id);
         self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
     }
 
@@ -1255,6 +1266,8 @@ impl TextCraftApp {
             PaletteCommand::ModeDark => self.apply_menu_action(ctx, MenuAction::SetMode(ModeChoice::Dark)),
             PaletteCommand::ModeLight => self.apply_menu_action(ctx, MenuAction::SetMode(ModeChoice::Light)),
             PaletteCommand::ToggleHighContrast => self.apply_menu_action(ctx, MenuAction::ToggleHighContrast),
+            PaletteCommand::RegisterShellContextMenu => self.register_windows_context_menu(),
+            PaletteCommand::UnregisterShellContextMenu => self.unregister_windows_context_menu(),
         }
     }
 
@@ -1318,6 +1331,40 @@ impl TextCraftApp {
             }
             SettingsAction::SetFileTreeOpen(on) => {
                 self.file_tree.open = on;
+            }
+            SettingsAction::RegisterShellContextMenu => self.register_windows_context_menu(),
+            SettingsAction::UnregisterShellContextMenu => self.unregister_windows_context_menu(),
+        }
+    }
+
+    fn register_windows_context_menu(&mut self) {
+        match resolve_gui_executable(None).and_then(|exe| install_windows_context_menu(&exe, DEFAULT_CONTEXT_MENU_LABEL)) {
+            Ok(msg) => {
+                self.shell_status = Some(query_shell_integration_status());
+                self.shell_feedback = Some(msg.clone());
+                self.status_note = msg.clone();
+                self.diagnostics.record(LogCategory::UiAction, "shell.register", msg);
+            }
+            Err(err) => {
+                self.shell_feedback = Some(err.clone());
+                self.status_note = err.clone();
+                self.diagnostics.record(LogCategory::Warning, "shell.register.error", err);
+            }
+        }
+    }
+
+    fn unregister_windows_context_menu(&mut self) {
+        match uninstall_windows_context_menu() {
+            Ok(msg) => {
+                self.shell_status = Some(query_shell_integration_status());
+                self.shell_feedback = Some(msg.clone());
+                self.status_note = msg.clone();
+                self.diagnostics.record(LogCategory::UiAction, "shell.unregister", msg);
+            }
+            Err(err) => {
+                self.shell_feedback = Some(err.clone());
+                self.status_note = err.clone();
+                self.diagnostics.record(LogCategory::Warning, "shell.unregister.error", err);
             }
         }
     }
@@ -1845,6 +1892,10 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     show_external_change_banner(ui, app);
 
     let search_doc_id = app.engine.active_document().map(|d| d.id);
+    if app.split.doc_view_count(SETTINGS_DOC_ID) > 0 && app.shell_status.is_none() {
+        app.shell_status = Some(query_shell_integration_status());
+    }
+    let shell_status = app.shell_status.clone().unwrap_or(ShellIntegrationStatus::NotRegistered);
     let split_ctx = SplitRenderContext {
         documents: app.engine.documents(),
         palette: &palette,
@@ -1859,6 +1910,8 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             editor: app.editor_config,
             sync_scroll: app.split.sync_scroll,
             file_tree_open: app.file_tree.open,
+            shell_status,
+            shell_feedback: app.shell_feedback.clone(),
         },
     };
     let egui_ctx = ui.ctx().clone();

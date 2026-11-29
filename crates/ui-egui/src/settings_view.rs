@@ -8,6 +8,7 @@ use craft_ui::display::{Badge, Divider, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use egui::{ScrollArea, Ui};
 use textcraft_engine::DocumentId;
+use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus};
 
 use crate::editor_view::EditorConfig;
 use crate::palette::EditorPalette;
@@ -30,6 +31,10 @@ pub struct SettingsSnapshot {
     pub sync_scroll: bool,
     /// Whether the left Workspace File Tree sidebar is visible.
     pub file_tree_open: bool,
+    /// Current Windows Explorer right-click menu registration state.
+    pub shell_status: ShellIntegrationStatus,
+    /// Optional status feedback from the last register/unregister action.
+    pub shell_feedback: Option<String>,
 }
 
 /// Immediate setting mutation emitted by [`show_settings_view`].
@@ -46,6 +51,8 @@ pub enum SettingsAction {
     SetTabWidth(usize),
     SetSyncScroll(bool),
     SetFileTreeOpen(bool),
+    RegisterShellContextMenu,
+    UnregisterShellContextMenu,
 }
 
 /// Renders the scrollable Settings tab view inside a pane body rect.
@@ -89,6 +96,8 @@ fn render_settings_sections(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut 
         render_editor_section(ui, snap, actions);
         let _ = Divider::horizontal().show(ui);
         render_workspace_section(ui, snap, actions);
+        let _ = Divider::horizontal().show(ui);
+        render_shell_integration_section(ui, snap, actions);
     });
 }
 
@@ -197,4 +206,49 @@ fn render_workspace_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut 
     let _ = Text::new("Tip: Drag any tab toward a pane's left, right, top, or bottom edge to split directly from the tab bar.")
         .shade(Shade::Muted)
         .show(ui);
+}
+
+fn render_shell_integration_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
+    let status_badge = match &snap.shell_status {
+        ShellIntegrationStatus::Registered { .. } => "Registered",
+        ShellIntegrationStatus::NotRegistered => "Not Registered",
+        ShellIntegrationStatus::UnsupportedPlatform => "Windows Only",
+    };
+
+    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        let _ = Text::new("Windows Explorer Context Menu").show(ui);
+        let _ = Badge::new(status_badge).show(ui);
+    });
+
+    let _ = Text::new(format!(
+        "Registers \"{DEFAULT_CONTEXT_MENU_LABEL}\" under HKCU (no admin required) for {} common text formats (.txt, .md, .log, .json, .toml, .yaml, .rs, .py, etc.) without touching binary or media files.",
+        COMMON_TEXT_EXTENSIONS.len()
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+
+    if !matches!(snap.shell_status, ShellIntegrationStatus::UnsupportedPlatform) {
+        let is_registered = snap.shell_status.is_registered();
+        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            let register_variant = if is_registered { Variant::GHOST } else { Variant::PRIMARY };
+            let register_label = if is_registered {
+                format!("Re-register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
+            } else {
+                format!("Register \"{DEFAULT_CONTEXT_MENU_LABEL}\"")
+            };
+            if Button::new(register_label).variant(register_variant).show(ui).clicked() {
+                actions.push(SettingsAction::RegisterShellContextMenu);
+            }
+            if Button::new("Unregister").variant(Variant::GHOST).enabled(is_registered).show(ui).clicked() {
+                actions.push(SettingsAction::UnregisterShellContextMenu);
+            }
+        });
+    }
+
+    if let ShellIntegrationStatus::Registered { command } = &snap.shell_status {
+        let _ = Text::new(format!("Active command: {command}")).shade(Shade::Muted).show(ui);
+    }
+    if let Some(feedback) = &snap.shell_feedback {
+        let _ = Text::new(feedback.clone()).shade(Shade::Muted).show(ui);
+    }
 }

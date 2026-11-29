@@ -9,6 +9,10 @@ use std::process::ExitCode;
 
 use textcraft_buffer::{LineEnding, TextBuffer, normalize_line_endings};
 use textcraft_encoding::{TextEncoding, read_file_auto, write_file_atomic};
+use textcraft_engine::shell_integration::{
+    COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus, generate_install_reg, generate_uninstall_reg,
+    install_windows_context_menu, query_shell_integration_status, resolve_gui_executable, uninstall_windows_context_menu,
+};
 use textcraft_mcp::{ConfinedRoots, serve_stdio};
 use textcraft_search::{DirectorySearchOptions, SearchOptions, find_all, search_directory, unified_diff};
 
@@ -20,6 +24,9 @@ fn print_usage() {
          textcraft-cli grep <query> <directory>\n  \
          textcraft-cli diff <old_file> <new_file>\n  \
          textcraft-cli convert <file> <encoding> [lf|crlf|cr] [output_file]\n  \
+         textcraft-cli register-shell [--exe <path>] [--dry-run]\n  \
+         textcraft-cli unregister-shell [--dry-run]\n  \
+         textcraft-cli shell-status\n  \
          textcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>"
     );
 }
@@ -176,6 +183,101 @@ fn cmd_convert(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_register_shell(args: &[String]) -> ExitCode {
+    let mut exe_override: Option<PathBuf> = None;
+    let mut dry_run = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args.get(i).map(String::as_str) {
+            Some("--exe") => {
+                let Some(path) = args.get(i + 1) else {
+                    eprintln!("missing value for --exe");
+                    return ExitCode::FAILURE;
+                };
+                exe_override = Some(PathBuf::from(path));
+                i += 2;
+            }
+            Some("--dry-run") => {
+                dry_run = true;
+                i += 1;
+            }
+            Some(other) => {
+                eprintln!("unknown flag `{other}`");
+                return ExitCode::FAILURE;
+            }
+            None => break,
+        }
+    }
+    let exe = match resolve_gui_executable(exe_override.as_deref()) {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if dry_run {
+        print!("{}", generate_install_reg(&exe, DEFAULT_CONTEXT_MENU_LABEL));
+        return ExitCode::SUCCESS;
+    }
+    match install_windows_context_menu(&exe, DEFAULT_CONTEXT_MENU_LABEL) {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_unregister_shell(args: &[String]) -> ExitCode {
+    let dry_run = args.iter().any(|arg| arg == "--dry-run");
+    if dry_run {
+        print!("{}", generate_uninstall_reg());
+        return ExitCode::SUCCESS;
+    }
+    match uninstall_windows_context_menu() {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_shell_status() -> ExitCode {
+    let status = query_shell_integration_status();
+    let payload = match status {
+        ShellIntegrationStatus::Registered { command } => {
+            serde_json::json!({
+                "registered": true,
+                "label": DEFAULT_CONTEXT_MENU_LABEL,
+                "extensions": COMMON_TEXT_EXTENSIONS.len(),
+                "command": command,
+            })
+        }
+        ShellIntegrationStatus::NotRegistered => {
+            serde_json::json!({
+                "registered": false,
+                "label": DEFAULT_CONTEXT_MENU_LABEL,
+                "extensions": COMMON_TEXT_EXTENSIONS.len(),
+            })
+        }
+        ShellIntegrationStatus::UnsupportedPlatform => {
+            serde_json::json!({
+                "registered": false,
+                "unsupported_platform": true,
+            })
+        }
+    };
+    println!("{payload}");
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -208,6 +310,9 @@ fn main() -> ExitCode {
             }
         },
         Some("convert") => cmd_convert(args.get(1..).unwrap_or_default()),
+        Some("register-shell") => cmd_register_shell(args.get(1..).unwrap_or_default()),
+        Some("unregister-shell") => cmd_unregister_shell(args.get(1..).unwrap_or_default()),
+        Some("shell-status") => cmd_shell_status(),
         Some("mcp") => match parse_mcp_roots(args.get(1..).unwrap_or_default()) {
             Ok(roots) => {
                 let stdin = io::stdin();
