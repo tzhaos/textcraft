@@ -210,7 +210,7 @@
 	Close	关闭
 	Files	文件过滤
 	Literal	纯文本
-	Extended (\n)	转义 (\n)
+	Extended (\\n)	扩展 (\\n)
 	Regex	正则
 	Cycle Literal / Extended / Regex	切换 纯文本 / 转义 / 正则
 	Searching… {count} match(es) found	正在搜索… 已找到 {count} 处匹配

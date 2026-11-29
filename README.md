@@ -6,6 +6,8 @@
 
 **A fast plain text and code editor in pure Rust — built for Windows and the ArtCraft suite.**
 
+<p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
 Opens huge logs and legacy encodings without flinching, edits with multi-cursors and a floating Search / Replace / Mark / Compare studio, and exposes the same engine to CLI and MCP agents. No Electron, no WebView, no `unsafe` code.
 
 [![written in Rust](https://img.shields.io/badge/written%20in-Rust-2B458F?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
@@ -25,7 +27,7 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
   <a href="#license-and-credits">License</a>
 </p>
 
-<img src="docs/images/hero-dark.png" alt="TextCraft main editor window in ArtCraft Pro Dark with Deep Indigo accent" width="100%">
+<img src="docs/images/en/hero.png" alt="TextCraft main editor window in ArtCraft Pro Dark with Deep Indigo accent" width="100%">
 
 </div>
 
@@ -36,37 +38,37 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/tour-search-notifications.png" alt="Centered movable Search Studio and live download progress toast" width="100%">
+      <img src="docs/images/en/tour-search-notifications.png" alt="Centered movable Search Studio and live download progress toast" width="100%">
       <br>
       <strong>Centered Search Studio &amp; Live Notifications.</strong> A movable, modeless 5-tab studio (Find, Replace, Mark, Compare, In Files) paired with a non-blocking Toast stack showing live download progress (<code>MB / MB · %</code>).
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/tour-compare-center-zh.png" alt="Chinese UI with Compare tab and Notification Center drawer" width="100%">
+      <img src="docs/images/en/tour-compare-center.png" alt="Compare tab and Notification Center drawer" width="100%">
       <br>
       <strong>Instant Compare &amp; Notification Center.</strong> Diff against disk, any open tab, split panes, or local files — plus a status-bar bell drawer keeping update readiness and history one click away.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/tour-diff.png" alt="Built-in side-by-side diff viewer" width="100%">
+      <img src="docs/images/en/tour-diff.png" alt="Built-in side-by-side diff viewer" width="100%">
       <br>
       <strong>Side-by-Side Diff Viewer.</strong> Inline character-level change highlights, synchronized scrolling, and <code>F7</code> / <code>Shift+F7</code> hunk navigation built straight into the workspace.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/tour-split.png" alt="Multi-directional split workspace" width="100%">
+      <img src="docs/images/en/tour-split.png" alt="Multi-directional split workspace" width="100%">
       <br>
       <strong>Flexible Split Panes.</strong> Split left, right, or down with drag-to-split gestures, synchronized scrolling, and independent tab strips in every pane.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/tour-settings.png" alt="Settings Appearance with Deep Indigo accent and Display & Fluidity" width="100%">
+      <img src="docs/images/en/tour-settings.png" alt="Settings Appearance with Deep Indigo accent and Display & Fluidity" width="100%">
       <br>
       <strong>ArtCraft Suite Themes &amp; Adaptive DPI/Hz.</strong> Deep Indigo default accent, per-monitor DPI pixel snapping, 60–240+ Hz adaptive fluidity, interactive Shortcuts editor, and full English / Simplified Chinese UI.
     </td>
     <td width="50%" valign="top">
       <br>
-      <strong>Windows Native, Zero Admin.</strong> Register the Explorer context menu (<code>以 TextCraft 编辑</code>) strictly for 43 text, log, config, and code formats under <code>HKCU</code> — no elevation required and clean one-click removal.
+      <strong>Windows Native, Zero Admin.</strong> Register the Explorer context menu strictly for 43 text, log, config, and code formats under <code>HKCU</code> — no elevation required and clean one-click removal.
       <br><br>
       <strong>Native PDF 1.7 Export.</strong> Export paginated A4 documents with line numbers, headers, Courier Latin, and Type0 CJK support via <code>craft-pdf</code> across GUI, CLI, and MCP.
     </td>
@@ -128,7 +130,7 @@ cargo run -p textcraft-cli -- --help
 # Run full verification (audit + fmt + clippy -D warnings + workspace tests)
 cargo xtask ci
 
-# Run release-mode large-file benchmarks & 16-scenario headless UI screenshot QA
+# Run release-mode large-file benchmarks & bilingual headless UI screenshot QA
 cargo xtask bench
 cargo xtask screenshot
 ```

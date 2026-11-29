@@ -324,5 +324,133 @@ fn main() -> ExitCode {
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);
     }
+
+    if let Err(err) = capture_bilingual_readme_gallery(&out_dir) {
+        eprintln!("bilingual gallery capture failed: {err}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
+}
+
+fn capture_bilingual_readme_gallery(out_dir: &std::path::Path) -> Result<(), String> {
+    for (lang_code, lang_pref) in [("en", LanguagePref::En), ("zh", LanguagePref::Zh)] {
+        let dir = out_dir.join(lang_code);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        capture_locale_gallery(&dir, lang_pref)?;
+    }
+    Ok(())
+}
+
+fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(), String> {
+    let is_zh = lang == LanguagePref::Zh;
+    set_language_pref(lang);
+
+    let sample_md = PathBuf::from("README.md");
+    let sample_rs = PathBuf::from("crates/buffer/src/lib.rs");
+    let mut initial = Vec::new();
+    if sample_md.is_file() {
+        initial.push(sample_md);
+    }
+    if sample_rs.is_file() {
+        initial.push(sample_rs);
+    }
+
+    let mut driver = UiDriver::new(initial, 1280.0, 800.0);
+    // Apply locale AFTER UiDriver::new (which resets language pref to PersistedSettings::default = System).
+    set_language_pref(lang);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+
+    // 1. Hero: Dark Rust editor with Deep Indigo accent.
+    driver.capture_png(&dir.join("hero.png")).map_err(|e| e.to_string())?;
+
+    // 2. Centered Search Studio (Replace) + Live Download Progress Toast (Dark).
+    driver.app_mut().open_find_tab_for_automation(SearchStudioTab::Replace, "TextBuffer");
+    {
+        let notifs = driver.app_mut().notifications_mut_for_automation();
+        if is_zh {
+            notifs.push_success("PDF 导出完成", "已导出 4 页到 PDF");
+            notifs.upsert(
+                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.2.0", "正在下载并准备校验更新包…")
+                    .with_key("textcraft_updater")
+                    .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
+                    .with_actions(vec![NotificationAction::secondary("取消", NotificationActionId::UpdateCancelDownload)]),
+            );
+        } else {
+            notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
+            notifs.upsert(
+                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.2.0", "Downloading and verifying release package…")
+                    .with_key("textcraft_updater")
+                    .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
+                    .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
+            );
+        }
+    }
+    driver.settle(2);
+    driver.capture_png(&dir.join("tour-search-notifications.png")).map_err(|e| e.to_string())?;
+
+    // 3. Compare Tab + Notification Center Drawer (Light).
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    driver.app_mut().open_find_tab_for_automation(SearchStudioTab::Compare, "");
+    {
+        let notifs = driver.app_mut().notifications_mut_for_automation();
+        if is_zh {
+            notifs.upsert(
+                NotificationSpec::new(NotificationTone::Success, "新版本 v1.2.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+                    .with_key("textcraft_updater")
+                    .with_persistent(true)
+                    .with_actions(vec![
+                        NotificationAction::primary("立即重启更新", NotificationActionId::UpdateRestartNow),
+                        NotificationAction::secondary("退出时安装", NotificationActionId::Dismiss(0)),
+                    ]),
+            );
+        } else {
+            notifs.upsert(
+                NotificationSpec::new(
+                    NotificationTone::Success,
+                    "Update v1.2.0 ready to install",
+                    "Verified with SHA-256. Restart TextCraft to complete the update.",
+                )
+                .with_key("textcraft_updater")
+                .with_persistent(true)
+                .with_actions(vec![
+                    NotificationAction::primary("Restart to Update", NotificationActionId::UpdateRestartNow),
+                    NotificationAction::secondary("Install on Exit", NotificationActionId::Dismiss(0)),
+                ]),
+            );
+        }
+        notifs.set_drawer_open(true);
+    }
+    driver.settle(2);
+    driver.capture_png(&dir.join("tour-compare-center.png")).map_err(|e| e.to_string())?;
+
+    // 4. Side-by-Side Diff Viewer (Dark).
+    driver.app_mut().notifications_mut_for_automation().set_drawer_open(false);
+    driver.app_mut().notifications_mut_for_automation().clear_completed();
+    driver.app_mut().close_find_for_automation();
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+    let diff_left = "pub struct EngineConfig {\n    pub tab_width: usize,\n    pub large_file_mb: usize,\n    pub sync_scroll: bool,\n    pub theme: &'static str,\n}\n\nfn default_config() -> EngineConfig {\n    EngineConfig {\n        tab_width: 4,\n        large_file_mb: 16,\n        sync_scroll: false,\n        theme: \"craft.artcraft\",\n    }\n}\n";
+    let diff_right = "pub struct EngineConfig {\n    pub tab_width: usize,\n    pub large_file_mb: usize,\n    pub sync_scroll: bool,\n    pub word_wrap: bool,\n    pub theme: &'static str,\n}\n\nfn default_config() -> EngineConfig {\n    EngineConfig {\n        tab_width: 4,\n        large_file_mb: 16,\n        sync_scroll: true,\n        word_wrap: false,\n        theme: \"craft.pro\",\n    }\n}\n";
+    let (left_title, right_title) =
+        if is_zh { ("config.rs (磁盘)", "config.rs (当前缓冲)") } else { ("config.rs (Disk)", "config.rs (Buffer)") };
+    driver.app_mut().open_diff_for_automation(left_title, diff_left, right_title, diff_right);
+    driver.settle(2);
+    driver.capture_png(&dir.join("tour-diff.png")).map_err(|e| e.to_string())?;
+
+    // 5. Multi-Directional Split Workspace (Dark).
+    driver.app_mut().close_diff_for_automation();
+    driver.app_mut().split_active_for_automation(SplitDirection::Right);
+    driver.execute_command(Command::SwitchTab { index: 0 });
+    driver.app_mut().split_active_for_automation(SplitDirection::Down);
+    driver.execute_command(Command::SwitchTab { index: 1 });
+    driver.app_mut().set_sync_scroll_for_automation(true);
+    driver.settle(2);
+    driver.capture_png(&dir.join("tour-split.png")).map_err(|e| e.to_string())?;
+
+    // 6. Settings -> Appearance (Light, Deep Indigo default accent).
+    driver.app_mut().open_settings_for_automation();
+    driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Appearance);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    driver.capture_png(&dir.join("tour-settings.png")).map_err(|e| e.to_string())?;
+
+    Ok(())
 }
