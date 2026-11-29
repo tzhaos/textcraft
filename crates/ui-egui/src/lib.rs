@@ -14,6 +14,7 @@ pub mod dropdown;
 pub mod editor_view;
 pub mod fonts;
 pub mod i18n;
+pub mod menu_bar;
 pub mod palette;
 pub mod panels;
 pub mod settings_view;
@@ -66,12 +67,10 @@ use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_p
 use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextAction, reveal_in_file_explorer};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
-use crate::dropdown::{
-    DropdownConfig, DropdownEntry, MenuRow, PopupPlacement, RowHighlight, TopMenu, is_dropdown_open, show_dropdown_popup, show_unified_menu_bar,
-    toggle_dropdown,
-};
+use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
+use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
@@ -147,45 +146,6 @@ enum DialogReply {
     OpenFiles(Vec<PathBuf>),
     SaveAs(PathBuf),
     PickSearchFolder(PathBuf),
-}
-
-#[derive(Clone)]
-enum MenuAction {
-    Command(Command),
-    OpenDialog,
-    OpenRecent(PathBuf),
-    ClearRecent,
-    SaveSmart,
-    SaveAsDialog,
-    OpenSettings,
-    CloseActiveTab,
-    OpenFind { replace: bool },
-    OpenFindInFiles,
-    OpenGoToLine,
-    ToggleBookmarkAtCaret,
-    JumpBookmark { forward: bool },
-    ToggleFoldAtCaret,
-    ToggleGutter,
-    ToggleWhitespace,
-    ToggleExpandTabs,
-    ToggleWordWrap,
-    OpenCommandPalette,
-    SplitPane(SplitDirection),
-    ToggleSyncScroll,
-    FocusNextPane,
-    CloseActivePane,
-    ResetSinglePane,
-    CompareWithDisk,
-    CompareWithTab(DocumentId),
-    CompareSplitPanes,
-    JumpDiffHunk { forward: bool },
-    CloseDiff,
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
-    SetMode(ModeChoice),
-    ToggleHighContrast,
-    PickTheme(usize),
 }
 
 /// Builds the `craft-ui` [`AppSpec`] for the desktop application with ArtCraft integrated title-bar chrome.
@@ -1514,174 +1474,6 @@ impl TextCraftApp {
     }
 }
 
-fn build_top_menus(app: &TextCraftApp) -> Vec<TopMenu<MenuAction>> {
-    let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
-    let active_has_path = app.engine.active_document().is_some_and(|d| d.path.is_some());
-    let active_doc_id = app.engine.active_document().map(|d| d.id);
-    let other_tabs: Vec<(DocumentId, String)> =
-        app.engine.documents().iter().filter(|d| Some(d.id) != active_doc_id).map(|d| (d.id, d.title.clone())).collect();
-    let diff_open = app.diff_session.is_some();
-    let cfg = app.editor_config;
-    let is_split = app.split.is_split();
-    let sync_scroll = app.split.sync_scroll;
-    let active_mode = app.env.mode;
-    let high_contrast = app.env.contrast == ContrastChoice::High;
-    let active_theme_id = app.env.theme_id();
-
-    let mut recent_children: Vec<MenuRow<MenuAction>> =
-        app.recent_files.iter().map(|path| MenuRow::action(path.display().to_string(), "", MenuAction::OpenRecent(path.clone()))).collect();
-    if !recent_children.is_empty() {
-        recent_children.push(MenuRow::Divider);
-        recent_children.push(MenuRow::action(tr("Clear Recent Files"), "", MenuAction::ClearRecent));
-    }
-
-    let compare_tab_children: Vec<MenuRow<MenuAction>> =
-        other_tabs.into_iter().map(|(tab_id, tab_title)| MenuRow::action(tab_title, "", MenuAction::CompareWithTab(tab_id))).collect();
-
-    let mut theme_items = vec![
-        MenuRow::Heading(tr("Appearance (Synced with Craft Suite)").to_owned()),
-        MenuRow::check(tr("System"), "", active_mode == ModeChoice::System, MenuAction::SetMode(ModeChoice::System)),
-        MenuRow::check(tr("Light"), "", active_mode == ModeChoice::Light, MenuAction::SetMode(ModeChoice::Light)),
-        MenuRow::check(tr("Dark"), "", active_mode == ModeChoice::Dark, MenuAction::SetMode(ModeChoice::Dark)),
-        MenuRow::check(tr("High Contrast"), "", high_contrast, MenuAction::ToggleHighContrast),
-        MenuRow::Divider,
-        MenuRow::Heading(tr("ArtCraft Suite Themes").to_owned()),
-    ];
-    for (idx, theme) in builtins().iter().enumerate() {
-        theme_items.push(MenuRow::check(theme.name.clone(), "", *active_theme_id == theme.id, MenuAction::PickTheme(idx)));
-    }
-    theme_items.push(MenuRow::Divider);
-    theme_items.push(MenuRow::action(tr("Open Settings…"), "Ctrl+,", MenuAction::OpenSettings));
-
-    vec![
-        TopMenu {
-            title: tr("&File").to_owned(),
-            items: vec![
-                MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
-                MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
-                MenuRow::submenu(tr("Recent Files"), !app.recent_files.is_empty(), recent_children),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
-                MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
-                MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
-                MenuRow::Divider,
-                MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Close Tab"), "Ctrl+W", MenuAction::CloseActiveTab),
-            ],
-        },
-        TopMenu {
-            title: tr("&Edit").to_owned(),
-            items: vec![
-                MenuRow::action(tr("&Undo"), "Ctrl+Z", MenuAction::Command(Command::Undo)),
-                MenuRow::action(tr("&Redo"), "Ctrl+Y", MenuAction::Command(Command::Redo)),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Duplicate Line / Selection"), "Ctrl+D", MenuAction::Command(Command::DuplicateLines)),
-                MenuRow::action(tr("Move Line &Up"), "Alt+Up", MenuAction::Command(Command::MoveLines { up: true })),
-                MenuRow::action(tr("Move Line Do&wn"), "Alt+Down", MenuAction::Command(Command::MoveLines { up: false })),
-                MenuRow::action(tr("Delete &Line"), "Ctrl+Shift+K", MenuAction::Command(Command::DeleteLines)),
-                MenuRow::action(tr("Toggle Line &Comment"), "Ctrl+/", MenuAction::Command(Command::ToggleLineComment)),
-                MenuRow::Divider,
-                MenuRow::submenu(
-                    tr("Line Operations"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
-                        MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
-                        MenuRow::Divider,
-                        MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
-                        MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Convert Case"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("UPPERCASE"), "Ctrl+Shift+U", MenuAction::Command(Command::TransformCase { uppercase: true })),
-                        MenuRow::action(tr("lowercase"), "Ctrl+U", MenuAction::Command(Command::TransformCase { uppercase: false })),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Multi-Cursor"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Add Cursor Above"), "Ctrl+Alt+Up", MenuAction::Command(Command::AddCursorVertical { up: true })),
-                        MenuRow::action(tr("Add Cursor Below"), "Ctrl+Alt+Down", MenuAction::Command(Command::AddCursorVertical { up: false })),
-                        MenuRow::action(tr("Select Next Occurrence"), "Alt+J", MenuAction::Command(Command::SelectNextOccurrence)),
-                        MenuRow::action(tr("Select All Occurrences"), "Ctrl+Shift+L", MenuAction::Command(Command::SelectAllOccurrences)),
-                    ],
-                ),
-                MenuRow::Divider,
-                MenuRow::check(tr("&Read-Only Mode"), "", read_only, MenuAction::Command(Command::SetReadOnly { read_only: !read_only })),
-            ],
-        },
-        TopMenu {
-            title: tr("&Search").to_owned(),
-            items: vec![
-                MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
-                MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
-                MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
-                MenuRow::Divider,
-                MenuRow::action(tr("Toggle &Bookmark"), "Ctrl+F2", MenuAction::ToggleBookmarkAtCaret),
-                MenuRow::action(tr("&Next Bookmark"), "F2", MenuAction::JumpBookmark { forward: true }),
-                MenuRow::action(tr("&Previous Bookmark"), "Shift+F2", MenuAction::JumpBookmark { forward: false }),
-                MenuRow::action(tr("Clear All Bookmarks"), "", MenuAction::Command(Command::ClearBookmarks)),
-            ],
-        },
-        TopMenu {
-            title: tr("&View").to_owned(),
-            items: vec![
-                MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
-                MenuRow::Divider,
-                MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
-                MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
-                MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
-                MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
-                MenuRow::Divider,
-                MenuRow::submenu(
-                    tr("Split View"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
-                        MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
-                        MenuRow::action(tr("Split &Left"), "", MenuAction::SplitPane(SplitDirection::Left)),
-                        MenuRow::action(tr("Split &Up"), "", MenuAction::SplitPane(SplitDirection::Up)),
-                        MenuRow::Divider,
-                        MenuRow::check(tr("Sync Scroll Across Panes"), "", sync_scroll, MenuAction::ToggleSyncScroll),
-                        MenuRow::action_enabled(tr("Focus Next Pane"), "F6", is_split, MenuAction::FocusNextPane),
-                        MenuRow::action_enabled(tr("Close Active Pane"), "", is_split, MenuAction::CloseActivePane),
-                        MenuRow::action_enabled(tr("Reset to Single Pane"), "", is_split, MenuAction::ResetSinglePane),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Compare (Diff)"),
-                    true,
-                    vec![
-                        MenuRow::action_enabled(tr("Compare with Disk (Unsaved Changes)"), "", active_has_path, MenuAction::CompareWithDisk),
-                        MenuRow::submenu(tr("Compare with Tab"), !compare_tab_children.is_empty(), compare_tab_children),
-                        MenuRow::action_enabled(tr("Compare Split Panes"), "", is_split, MenuAction::CompareSplitPanes),
-                        MenuRow::Divider,
-                        MenuRow::action_enabled(tr("Next Diff Hunk"), "F7", diff_open, MenuAction::JumpDiffHunk { forward: true }),
-                        MenuRow::action_enabled(tr("Previous Diff Hunk"), "Shift+F7", diff_open, MenuAction::JumpDiffHunk { forward: false }),
-                        MenuRow::action_enabled(tr("Close Diff View"), "Esc", diff_open, MenuAction::CloseDiff),
-                    ],
-                ),
-                MenuRow::Divider,
-                MenuRow::action(tr("Toggle &Fold at Caret"), "Ctrl+Shift+[", MenuAction::ToggleFoldAtCaret),
-                MenuRow::action(tr("Fold All"), "", MenuAction::Command(Command::FoldAll)),
-                MenuRow::action(tr("Unfold All"), "", MenuAction::Command(Command::UnfoldAll)),
-                MenuRow::Divider,
-                MenuRow::action(tr("Zoom &In"), "Ctrl++", MenuAction::ZoomIn),
-                MenuRow::action(tr("Zoom &Out"), "Ctrl+-", MenuAction::ZoomOut),
-                MenuRow::action(tr("&Reset Zoom"), "Ctrl+0", MenuAction::ZoomReset),
-            ],
-        },
-        TopMenu { title: tr("&Theme").to_owned(), items: theme_items },
-    ]
-}
-
 fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let ctx = ui.ctx().clone();
     let mut chosen_action: Option<MenuAction> = None;
@@ -1690,7 +1482,23 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let managed_by = app.managed_by.clone();
     let palette = EditorPalette::resolve_from_ui(ui);
     let is_dark = palette.is_dark;
-    let menus = build_top_menus(app);
+    let active_doc = app.engine.active_document();
+    let active_doc_id = active_doc.map(|d| d.id);
+    let other_tabs: Vec<(DocumentId, String)> =
+        app.engine.documents().iter().filter(|d| Some(d.id) != active_doc_id).map(|d| (d.id, d.title.clone())).collect();
+    let menus = build_top_menus(&MenuBarSnapshot {
+        read_only: active_doc.is_some_and(|d| d.read_only),
+        active_has_path: active_doc.is_some_and(|d| d.path.is_some()),
+        other_tabs,
+        recent_files: &app.recent_files,
+        diff_open: app.diff_session.is_some(),
+        editor_config: app.editor_config,
+        is_split: app.split.is_split(),
+        sync_scroll: app.split.sync_scroll,
+        active_mode: app.env.mode,
+        high_contrast: app.env.contrast == ContrastChoice::High,
+        active_theme_id: app.env.theme_id(),
+    });
     // TitleBar spans `title_slot_rect` (34px) with a 1px bottom divider; centering on its
     // exact midpoint guarantees equal top & bottom outer spacing (4px top / 4px bottom).
     let title_slot_rect = ui.available_rect_before_wrap();

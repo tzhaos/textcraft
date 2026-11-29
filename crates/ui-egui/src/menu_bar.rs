@@ -1,0 +1,669 @@
+//! Unified top MenuBar definition (`MenuAction`, `build_top_menus`) and rounded floating menu cards
+//! backed by a single lock-safe typed overlay state (`MenuBarOverlayState`).
+
+use std::path::PathBuf;
+
+use craft_theme::{ModeChoice, ThemeId, builtins};
+use egui::{Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Order, Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
+use textcraft_engine::{Command, DocumentId};
+
+use crate::dropdown::close_active_dropdown;
+use crate::editor_view::EditorConfig;
+use crate::i18n::tr;
+use crate::palette::EditorPalette;
+use crate::split::SplitDirection;
+use crate::ui_kit::{UiRadius, UiType, clean_menu_label, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect, update_temp_state};
+
+const ROW_HEIGHT: f32 = 31.0;
+const HEADING_HEIGHT: f32 = 24.0;
+const DIVIDER_HEIGHT: f32 = 9.0;
+const POPUP_GAP: f32 = 4.0;
+const MENUBAR_STATE_KEY: &str = "textcraft_menubar_overlay_state";
+
+#[derive(Clone, Debug, Default)]
+struct MenuBarOverlayState {
+    open_idx: Option<usize>,
+    opened_pass: u64,
+    open_submenu: Option<usize>,
+    submenu_anchor_rect: Option<Rect>,
+}
+
+fn state_id() -> Id {
+    Id::NULL.with(MENUBAR_STATE_KEY)
+}
+
+/// Typed action emitted when the user activates an item in TextCraft's top MenuBar.
+#[derive(Clone)]
+pub enum MenuAction {
+    /// Execute a core editor engine [`Command`].
+    Command(Command),
+    /// Open native file picker dialog.
+    OpenDialog,
+    /// Open a recently accessed file path.
+    OpenRecent(PathBuf),
+    /// Clear the MRU recent-files list.
+    ClearRecent,
+    /// Save to active path, or fall back to Save As dialog when untitled.
+    SaveSmart,
+    /// Open native Save As file dialog.
+    SaveAsDialog,
+    /// Open or focus the Settings tab (`Ctrl+,`).
+    OpenSettings,
+    /// Close the active document tab (`Ctrl+W`).
+    CloseActiveTab,
+    /// Open Find (or Find & Replace) floating bar.
+    OpenFind { replace: bool },
+    /// Open the docked Find in Files panel.
+    OpenFindInFiles,
+    /// Open the floating Go to Line dialog.
+    OpenGoToLine,
+    /// Toggle a bookmark at the active caret line.
+    ToggleBookmarkAtCaret,
+    /// Jump to next/previous bookmark.
+    JumpBookmark { forward: bool },
+    /// Toggle code folding at the active caret line.
+    ToggleFoldAtCaret,
+    /// Toggle line-number gutter visibility.
+    ToggleGutter,
+    /// Toggle visible whitespace glyphs.
+    ToggleWhitespace,
+    /// Toggle inserting spaces for Tab.
+    ToggleExpandTabs,
+    /// Toggle soft word wrapping.
+    ToggleWordWrap,
+    /// Open the fuzzy Command Palette (`Ctrl+Shift+P`).
+    OpenCommandPalette,
+    /// Split the active pane in `SplitDirection`.
+    SplitPane(SplitDirection),
+    /// Toggle synchronized scrolling across split panes.
+    ToggleSyncScroll,
+    /// Cycle focus to the next split pane (`F6`).
+    FocusNextPane,
+    /// Close the currently focused split pane.
+    CloseActivePane,
+    /// Collapse all split panes back into a single pane.
+    ResetSinglePane,
+    /// Compare active document buffer with its saved copy on disk.
+    CompareWithDisk,
+    /// Compare active document with another open tab.
+    CompareWithTab(DocumentId),
+    /// Compare the documents shown in two split panes.
+    CompareSplitPanes,
+    /// Jump to next/previous diff hunk (`F7` / `Shift+F7`).
+    JumpDiffHunk { forward: bool },
+    /// Close the built-in diff viewer.
+    CloseDiff,
+    /// Increase editor font size.
+    ZoomIn,
+    /// Decrease editor font size.
+    ZoomOut,
+    /// Reset editor font size to 14pt.
+    ZoomReset,
+    /// Switch ArtCraft Suite appearance mode (System / Light / Dark).
+    SetMode(ModeChoice),
+    /// Toggle High Contrast accessibility mode.
+    ToggleHighContrast,
+    /// Switch active ArtCraft Suite theme by builtin index.
+    PickTheme(usize),
+}
+
+/// Read-only application snapshot used to build the top-bar menu tree cleanly without borrowing `TextCraftApp`.
+pub struct MenuBarSnapshot<'a> {
+    /// Active document read-only flag.
+    pub read_only: bool,
+    /// Whether the active document is backed by a path on disk.
+    pub active_has_path: bool,
+    /// Other open tabs available for diff comparison.
+    pub other_tabs: Vec<(DocumentId, String)>,
+    /// Recently opened files MRU list.
+    pub recent_files: &'a [PathBuf],
+    /// Whether the diff viewer is currently active.
+    pub diff_open: bool,
+    /// Current editor formatting and visibility settings.
+    pub editor_config: EditorConfig,
+    /// Whether split view currently has more than one pane.
+    pub is_split: bool,
+    /// Whether split panes scroll in sync.
+    pub sync_scroll: bool,
+    /// Current light/dark/system mode.
+    pub active_mode: ModeChoice,
+    /// Whether high-contrast mode is enabled.
+    pub high_contrast: bool,
+    /// Currently active ArtCraft Suite theme identifier.
+    pub active_theme_id: &'a ThemeId,
+}
+
+/// One row inside a unified top-bar dropdown menu or nested submenu.
+pub enum MenuRow<T> {
+    /// Clickable menu item with optional shortcut hint, checkmark, and enabled state.
+    Action { label: String, shortcut: &'static str, checked: bool, enabled: bool, value: T },
+    /// Nested submenu row with hover-triggered child popup card.
+    Submenu { label: String, enabled: bool, children: Vec<MenuRow<T>> },
+    /// Non-interactive muted group heading.
+    Heading(String),
+    /// Subtle hairline divider.
+    Divider,
+}
+
+impl<T> MenuRow<T> {
+    /// Convenience constructor for an enabled action row.
+    #[must_use]
+    pub fn action(label: impl Into<String>, shortcut: &'static str, value: T) -> Self {
+        Self::Action { label: clean_menu_label(&label.into()), shortcut, checked: false, enabled: true, value }
+    }
+
+    /// Convenience constructor for a checkable action row.
+    #[must_use]
+    pub fn check(label: impl Into<String>, shortcut: &'static str, checked: bool, value: T) -> Self {
+        Self::Action { label: clean_menu_label(&label.into()), shortcut, checked, enabled: true, value }
+    }
+
+    /// Convenience constructor for a conditionally enabled action row.
+    #[must_use]
+    pub fn action_enabled(label: impl Into<String>, shortcut: &'static str, enabled: bool, value: T) -> Self {
+        Self::Action { label: clean_menu_label(&label.into()), shortcut, checked: false, enabled, value }
+    }
+
+    /// Convenience constructor for a nested submenu row.
+    #[must_use]
+    pub fn submenu(label: impl Into<String>, enabled: bool, children: Vec<Self>) -> Self {
+        Self::Submenu { label: clean_menu_label(&label.into()), enabled, children }
+    }
+}
+
+/// One top-level menu in the unified MenuBar (`File`, `Edit`, `Search`, `View`, `Theme`).
+pub struct TopMenu<T> {
+    /// Display title (accelerator `&` stripped cleanly).
+    pub title: String,
+    /// Items shown inside the floating rounded menu card when open.
+    pub items: Vec<MenuRow<T>>,
+}
+
+/// Builds the localized TextCraft top MenuBar tree from a read-only [`MenuBarSnapshot`].
+#[must_use]
+pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
+    let mut recent_children: Vec<MenuRow<MenuAction>> =
+        snap.recent_files.iter().map(|path| MenuRow::action(path.display().to_string(), "", MenuAction::OpenRecent(path.clone()))).collect();
+    if !recent_children.is_empty() {
+        recent_children.push(MenuRow::Divider);
+        recent_children.push(MenuRow::action(tr("Clear Recent Files"), "", MenuAction::ClearRecent));
+    }
+
+    let compare_tab_children: Vec<MenuRow<MenuAction>> =
+        snap.other_tabs.iter().map(|(tab_id, tab_title)| MenuRow::action(tab_title.clone(), "", MenuAction::CompareWithTab(*tab_id))).collect();
+
+    let mut theme_items = vec![
+        MenuRow::Heading(tr("Appearance (Synced with Craft Suite)").to_owned()),
+        MenuRow::check(tr("System"), "", snap.active_mode == ModeChoice::System, MenuAction::SetMode(ModeChoice::System)),
+        MenuRow::check(tr("Light"), "", snap.active_mode == ModeChoice::Light, MenuAction::SetMode(ModeChoice::Light)),
+        MenuRow::check(tr("Dark"), "", snap.active_mode == ModeChoice::Dark, MenuAction::SetMode(ModeChoice::Dark)),
+        MenuRow::check(tr("High Contrast"), "", snap.high_contrast, MenuAction::ToggleHighContrast),
+        MenuRow::Divider,
+        MenuRow::Heading(tr("ArtCraft Suite Themes").to_owned()),
+    ];
+    for (idx, theme) in builtins().iter().enumerate() {
+        theme_items.push(MenuRow::check(theme.name.clone(), "", *snap.active_theme_id == theme.id, MenuAction::PickTheme(idx)));
+    }
+    theme_items.push(MenuRow::Divider);
+    theme_items.push(MenuRow::action(tr("Open Settings…"), "Ctrl+,", MenuAction::OpenSettings));
+
+    let cfg = snap.editor_config;
+    vec![
+        TopMenu {
+            title: tr("&File").to_owned(),
+            items: vec![
+                MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
+                MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
+                MenuRow::submenu(tr("Recent Files"), !snap.recent_files.is_empty(), recent_children),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
+                MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
+                MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
+                MenuRow::Divider,
+                MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Close Tab"), "Ctrl+W", MenuAction::CloseActiveTab),
+            ],
+        },
+        TopMenu {
+            title: tr("&Edit").to_owned(),
+            items: vec![
+                MenuRow::action(tr("&Undo"), "Ctrl+Z", MenuAction::Command(Command::Undo)),
+                MenuRow::action(tr("&Redo"), "Ctrl+Y", MenuAction::Command(Command::Redo)),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Duplicate Line / Selection"), "Ctrl+D", MenuAction::Command(Command::DuplicateLines)),
+                MenuRow::action(tr("Move Line &Up"), "Alt+Up", MenuAction::Command(Command::MoveLines { up: true })),
+                MenuRow::action(tr("Move Line Do&wn"), "Alt+Down", MenuAction::Command(Command::MoveLines { up: false })),
+                MenuRow::action(tr("Delete &Line"), "Ctrl+Shift+K", MenuAction::Command(Command::DeleteLines)),
+                MenuRow::action(tr("Toggle Line &Comment"), "Ctrl+/", MenuAction::Command(Command::ToggleLineComment)),
+                MenuRow::Divider,
+                MenuRow::submenu(
+                    tr("Line Operations"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
+                        MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
+                        MenuRow::Divider,
+                        MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
+                        MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Convert Case"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("UPPERCASE"), "Ctrl+Shift+U", MenuAction::Command(Command::TransformCase { uppercase: true })),
+                        MenuRow::action(tr("lowercase"), "Ctrl+U", MenuAction::Command(Command::TransformCase { uppercase: false })),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Multi-Cursor"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Add Cursor Above"), "Ctrl+Alt+Up", MenuAction::Command(Command::AddCursorVertical { up: true })),
+                        MenuRow::action(tr("Add Cursor Below"), "Ctrl+Alt+Down", MenuAction::Command(Command::AddCursorVertical { up: false })),
+                        MenuRow::action(tr("Select Next Occurrence"), "Alt+J", MenuAction::Command(Command::SelectNextOccurrence)),
+                        MenuRow::action(tr("Select All Occurrences"), "Ctrl+Shift+L", MenuAction::Command(Command::SelectAllOccurrences)),
+                    ],
+                ),
+                MenuRow::Divider,
+                MenuRow::check(tr("&Read-Only Mode"), "", snap.read_only, MenuAction::Command(Command::SetReadOnly { read_only: !snap.read_only })),
+            ],
+        },
+        TopMenu {
+            title: tr("&Search").to_owned(),
+            items: vec![
+                MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
+                MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
+                MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
+                MenuRow::Divider,
+                MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
+                MenuRow::Divider,
+                MenuRow::action(tr("Toggle &Bookmark"), "Ctrl+F2", MenuAction::ToggleBookmarkAtCaret),
+                MenuRow::action(tr("&Next Bookmark"), "F2", MenuAction::JumpBookmark { forward: true }),
+                MenuRow::action(tr("&Previous Bookmark"), "Shift+F2", MenuAction::JumpBookmark { forward: false }),
+                MenuRow::action(tr("Clear All Bookmarks"), "", MenuAction::Command(Command::ClearBookmarks)),
+            ],
+        },
+        TopMenu {
+            title: tr("&View").to_owned(),
+            items: vec![
+                MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
+                MenuRow::Divider,
+                MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
+                MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
+                MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
+                MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
+                MenuRow::Divider,
+                MenuRow::submenu(
+                    tr("Split View"),
+                    true,
+                    vec![
+                        MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
+                        MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
+                        MenuRow::action(tr("Split &Left"), "", MenuAction::SplitPane(SplitDirection::Left)),
+                        MenuRow::action(tr("Split &Up"), "", MenuAction::SplitPane(SplitDirection::Up)),
+                        MenuRow::Divider,
+                        MenuRow::check(tr("Sync Scroll Across Panes"), "", snap.sync_scroll, MenuAction::ToggleSyncScroll),
+                        MenuRow::action_enabled(tr("Focus Next Pane"), "F6", snap.is_split, MenuAction::FocusNextPane),
+                        MenuRow::action_enabled(tr("Close Active Pane"), "", snap.is_split, MenuAction::CloseActivePane),
+                        MenuRow::action_enabled(tr("Reset to Single Pane"), "", snap.is_split, MenuAction::ResetSinglePane),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Compare (Diff)"),
+                    true,
+                    vec![
+                        MenuRow::action_enabled(tr("Compare with Disk (Unsaved Changes)"), "", snap.active_has_path, MenuAction::CompareWithDisk),
+                        MenuRow::submenu(tr("Compare with Tab"), !compare_tab_children.is_empty(), compare_tab_children),
+                        MenuRow::action_enabled(tr("Compare Split Panes"), "", snap.is_split, MenuAction::CompareSplitPanes),
+                        MenuRow::Divider,
+                        MenuRow::action_enabled(tr("Next Diff Hunk"), "F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: true }),
+                        MenuRow::action_enabled(tr("Previous Diff Hunk"), "Shift+F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: false }),
+                        MenuRow::action_enabled(tr("Close Diff View"), "Esc", snap.diff_open, MenuAction::CloseDiff),
+                    ],
+                ),
+                MenuRow::Divider,
+                MenuRow::action(tr("Toggle &Fold at Caret"), "Ctrl+Shift+[", MenuAction::ToggleFoldAtCaret),
+                MenuRow::action(tr("Fold All"), "", MenuAction::Command(Command::FoldAll)),
+                MenuRow::action(tr("Unfold All"), "", MenuAction::Command(Command::UnfoldAll)),
+                MenuRow::Divider,
+                MenuRow::action(tr("Zoom &In"), "Ctrl++", MenuAction::ZoomIn),
+                MenuRow::action(tr("Zoom &Out"), "Ctrl+-", MenuAction::ZoomOut),
+                MenuRow::action(tr("&Reset Zoom"), "Ctrl+0", MenuAction::ZoomReset),
+            ],
+        },
+        TopMenu { title: tr("&Theme").to_owned(), items: theme_items },
+    ]
+}
+
+/// Renders TextCraft's unified modern rounded MenuBar centered on `bar_center_y`, sharing
+/// smooth 64-vertex hover pills, 12px floating cards, and lock-safe typed overlay state.
+pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_center_y: f32, palette: &EditorPalette) -> Option<T> {
+    let ctx = ui.ctx().clone();
+    let is_sizing = ui.is_sizing_pass();
+    let current_pass = ctx.cumulative_pass_nr();
+    let mut state =
+        if is_sizing { MenuBarOverlayState::default() } else { ctx.data(|d| d.get_temp::<MenuBarOverlayState>(state_id())).unwrap_or_default() };
+    let just_opened = current_pass <= state.opened_pass.saturating_add(1);
+
+    let mut trigger_rects = Vec::with_capacity(menus.len());
+    let mut bar_clicked_idx: Option<usize> = None;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let btn_h = 24.0;
+        let font = UiType::proportional(UiType::BODY);
+        for (idx, menu) in menus.iter().enumerate() {
+            let label = clean_menu_label(&menu.title);
+            let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal));
+            let w = (galley.size().x + 20.0).max(46.0);
+            let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(w, btn_h), Sense::hover());
+            if is_sizing {
+                continue;
+            }
+            let rect = Rect::from_center_size(Pos2::new(slot_rect.center().x, bar_center_y.round()), Vec2::new(w, btn_h));
+            let resp = ui.interact(rect, ui.make_persistent_id(("textcraft_menubar_title", idx)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_str()));
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
+            let is_open = state.open_idx == Some(idx);
+            if is_open || resp.hovered() {
+                paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, Stroke::NONE);
+            }
+            let text_pos = Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
+            ui.painter().galley(text_pos, galley, palette.text_normal);
+
+            if resp.clicked() {
+                bar_clicked_idx = Some(idx);
+            } else if resp.hovered() && state.open_idx.is_some() && !is_open {
+                state.open_idx = Some(idx);
+                state.opened_pass = current_pass;
+                state.open_submenu = None;
+                update_temp_state::<MenuBarOverlayState, ()>(&ctx, state_id(), |s| *s = state.clone());
+            }
+            trigger_rects.push(rect);
+        }
+    });
+
+    if is_sizing {
+        return None;
+    }
+
+    if let Some(clicked_idx) = bar_clicked_idx {
+        close_active_dropdown(&ctx);
+        let next = if state.open_idx == Some(clicked_idx) { None } else { Some(clicked_idx) };
+        state.open_idx = next;
+        state.opened_pass = current_pass;
+        state.open_submenu = None;
+        update_temp_state::<MenuBarOverlayState, ()>(&ctx, state_id(), |s| *s = state.clone());
+    }
+
+    let active_idx = state.open_idx?;
+    let (Some(menu), Some(&anchor)) = (menus.get(active_idx), trigger_rects.get(active_idx)) else {
+        return None;
+    };
+
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        close_menu_bar(&ctx);
+        return None;
+    }
+
+    let mut chosen: Option<T> = None;
+    let mut open_submenu = state.open_submenu;
+    let mut submenu_anchor: Option<(usize, Rect)> = None;
+
+    let screen = ctx.content_rect();
+    let card_w = estimate_menu_width(&ctx, &menu.items).clamp(210.0, 320.0);
+    let x = anchor.min.x.clamp(screen.min.x + 6.0, (screen.max.x - card_w - 6.0).max(screen.min.x + 6.0));
+    let y = anchor.max.y + POPUP_GAP;
+
+    let main_params = MenuCardParams { pos: Pos2::new(x.round(), y.round()), card_w, items: &menu.items, palette, active_submenu: open_submenu };
+    let main_out = show_menu_card_inner(&ctx, ("textcraft_menubar_popup", active_idx), &main_params);
+    let main_area = main_out.rect;
+    if let Some(val) = main_out.chosen {
+        chosen = Some(val);
+    }
+    if let Some(sub_hover) = main_out.hovered_submenu {
+        match sub_hover {
+            Some((row_idx, row_rect)) => {
+                open_submenu = Some(row_idx);
+                submenu_anchor = Some((row_idx, row_rect));
+            }
+            None => {
+                open_submenu = None;
+            }
+        }
+    }
+
+    let mut sub_rect: Option<Rect> = None;
+    let mut next_anchor_rect = state.submenu_anchor_rect;
+    if let Some(sub_idx) = open_submenu
+        && let Some(MenuRow::Submenu { children, enabled: true, .. }) = menu.items.get(sub_idx)
+        && let Some((_, parent_row_rect)) = submenu_anchor.or_else(|| next_anchor_rect.map(|r| (sub_idx, r)))
+    {
+        next_anchor_rect = Some(parent_row_rect);
+        let sub_w = estimate_menu_width(&ctx, children).clamp(196.0, 320.0);
+        let right_x = main_area.max.x + 3.0;
+        let sub_x = if right_x + sub_w + 6.0 <= screen.max.x { right_x } else { (main_area.min.x - sub_w - 3.0).max(screen.min.x + 6.0) };
+        let est_sub_h = estimate_menu_height(children);
+        let sub_y = (parent_row_rect.min.y - 6.0).clamp(screen.min.y + 8.0, (screen.max.y - est_sub_h - 8.0).max(screen.min.y + 8.0));
+        let sub_params =
+            MenuCardParams { pos: Pos2::new(sub_x.round(), sub_y.round()), card_w: sub_w, items: children, palette, active_submenu: None };
+        let sub_out = show_menu_card_inner(&ctx, ("textcraft_menubar_subpopup", active_idx, sub_idx), &sub_params);
+        if let Some(val) = sub_out.chosen {
+            chosen = Some(val);
+        }
+        sub_rect = Some(sub_out.rect);
+    }
+
+    if chosen.is_some() {
+        close_menu_bar(&ctx);
+        return chosen;
+    }
+
+    update_temp_state::<MenuBarOverlayState, ()>(&ctx, state_id(), |s| {
+        s.open_submenu = open_submenu;
+        s.submenu_anchor_rect = next_anchor_rect;
+    });
+
+    if !just_opened
+        && ctx.input(|i| i.pointer.any_pressed())
+        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+    {
+        let in_bar = trigger_rects.iter().any(|r| r.contains(pos));
+        let in_main = main_area.contains(pos);
+        let in_sub = sub_rect.is_some_and(|r| r.contains(pos));
+        if !in_bar && !in_main && !in_sub {
+            close_menu_bar(&ctx);
+        }
+    }
+
+    None
+}
+
+fn close_menu_bar(ctx: &egui::Context) {
+    update_temp_state::<MenuBarOverlayState, ()>(ctx, state_id(), |s| {
+        s.open_idx = None;
+        s.open_submenu = None;
+    });
+}
+
+fn estimate_menu_height<T>(items: &[MenuRow<T>]) -> f32 {
+    let raw: f32 = items
+        .iter()
+        .map(|row| match row {
+            MenuRow::Action { .. } | MenuRow::Submenu { .. } => ROW_HEIGHT + 1.0,
+            MenuRow::Heading(_) => HEADING_HEIGHT + 1.0,
+            MenuRow::Divider => DIVIDER_HEIGHT + 1.0,
+        })
+        .sum();
+    raw.min(460.0) + 14.0
+}
+
+fn estimate_menu_width<T>(ctx: &egui::Context, items: &[MenuRow<T>]) -> f32 {
+    let font = UiType::proportional(UiType::BODY);
+    let key_font = UiType::proportional(UiType::CAPTION);
+    let mut max_w = 196.0f32;
+    ctx.fonts_mut(|fonts| {
+        for item in items {
+            match item {
+                MenuRow::Action { label, shortcut, .. } => {
+                    let lw = fonts.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size().x;
+                    let sw = if shortcut.is_empty() {
+                        22.0
+                    } else {
+                        fonts.layout_no_wrap((*shortcut).to_owned(), key_font.clone(), Color32::WHITE).size().x + 28.0
+                    };
+                    max_w = max_w.max(lw + sw + 34.0);
+                }
+                MenuRow::Submenu { label, .. } => {
+                    let lw = fonts.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size().x;
+                    max_w = max_w.max(lw + 52.0);
+                }
+                MenuRow::Heading(title) => {
+                    let hw = fonts.layout_no_wrap(title.clone(), key_font.clone(), Color32::WHITE).size().x;
+                    max_w = max_w.max(hw + 30.0);
+                }
+                MenuRow::Divider => {}
+            }
+        }
+    });
+    max_w
+}
+
+struct MenuCardParams<'a, T> {
+    pos: Pos2,
+    card_w: f32,
+    items: &'a [MenuRow<T>],
+    palette: &'a EditorPalette,
+    active_submenu: Option<usize>,
+}
+
+struct MenuCardOutcome<T> {
+    rect: Rect,
+    chosen: Option<T>,
+    hovered_submenu: Option<Option<(usize, Rect)>>,
+}
+
+fn show_menu_card_inner<T: Clone>(
+    ctx: &egui::Context,
+    area_salt: impl std::hash::Hash + std::fmt::Debug,
+    p: &MenuCardParams<'_, T>,
+) -> MenuCardOutcome<T> {
+    let palette = p.palette;
+    let shadow_alpha = if palette.is_dark { 130 } else { 36 };
+    let est_h = estimate_menu_height(p.items);
+    let needs_scroll = est_h >= 470.0;
+    let gutter = if needs_scroll { 12.0 } else { 0.0 };
+    let mut chosen: Option<T> = None;
+    let mut hovered_submenu: Option<Option<(usize, Rect)>> = None;
+
+    let area = Area::new(Id::NULL.with(area_salt)).order(Order::Tooltip).fade_in(false).fixed_pos(p.pos).show(ctx, |ui| {
+        let frame = Frame::NONE
+            .fill(palette.card_bg)
+            .stroke(Stroke::new(1.0, palette.card_border))
+            .corner_radius(CornerRadius::same(UiRadius::CARD as u8))
+            .shadow(Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
+            .inner_margin(Margin::same(6));
+        frame.show(ui, |ui| {
+            ui.set_width(p.card_w - 12.0);
+            ScrollArea::vertical()
+                .id_salt(("textcraft_menu_card_scroll", p.pos.x.to_bits(), p.pos.y.to_bits()))
+                .max_height(460.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+                    let row_w = (ui.available_width() - gutter).max(140.0);
+                    for (row_idx, item) in p.items.iter().enumerate() {
+                        match item {
+                            MenuRow::Heading(title) => {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, HEADING_HEIGHT), Sense::hover());
+                                ui.painter().text(
+                                    Pos2::new(rect.min.x + 10.0, rect.center().y + 1.0),
+                                    Align2::LEFT_CENTER,
+                                    title,
+                                    UiType::proportional(UiType::CAPTION),
+                                    palette.text_muted,
+                                );
+                            }
+                            MenuRow::Divider => {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, DIVIDER_HEIGHT), Sense::hover());
+                                ui.painter().line_segment(
+                                    [Pos2::new(rect.min.x + 8.0, rect.center().y), Pos2::new(rect.max.x - 8.0, rect.center().y)],
+                                    Stroke::new(1.0, palette.card_divider),
+                                );
+                            }
+                            MenuRow::Action { label, shortcut, checked, enabled, value } => {
+                                let sense = if *enabled { Sense::click() } else { Sense::hover() };
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), sense);
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, *enabled, *checked, label.as_str()));
+                                if resp.hovered() {
+                                    hovered_submenu = Some(None);
+                                    if *enabled {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
+                                    }
+                                }
+                                let ink = if *enabled {
+                                    palette.text_normal
+                                } else {
+                                    Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
+                                };
+                                ui.painter().text(
+                                    Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    UiType::proportional(UiType::BODY),
+                                    ink,
+                                );
+                                if *checked {
+                                    paint_checkmark(ui.painter(), Pos2::new(rect.max.x - 16.0, rect.center().y), ink);
+                                } else if !shortcut.is_empty() {
+                                    ui.painter().text(
+                                        Pos2::new(rect.max.x - 10.0, rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        *shortcut,
+                                        UiType::proportional(UiType::CAPTION),
+                                        palette.text_muted,
+                                    );
+                                }
+                                if *enabled && resp.clicked() {
+                                    chosen = Some(value.clone());
+                                }
+                            }
+                            MenuRow::Submenu { label, enabled, .. } => {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), Sense::hover());
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, *enabled, label.as_str()));
+                                let active = p.active_submenu == Some(row_idx);
+                                if *enabled && resp.hovered() {
+                                    hovered_submenu = Some(Some((row_idx, rect)));
+                                }
+                                if *enabled && (resp.hovered() || active) {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
+                                }
+                                let ink = if *enabled {
+                                    palette.text_normal
+                                } else {
+                                    Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
+                                };
+                                ui.painter().text(
+                                    Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    UiType::proportional(UiType::BODY),
+                                    ink,
+                                );
+                                paint_right_chevron(ui.painter(), Pos2::new(rect.max.x - 14.0, rect.center().y), palette.text_muted);
+                            }
+                        }
+                    }
+                });
+        });
+    });
+    ctx.move_to_top(area.response.layer_id);
+    MenuCardOutcome { rect: area.response.rect, chosen, hovered_submenu }
+}
