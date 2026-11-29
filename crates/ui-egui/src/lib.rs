@@ -73,8 +73,8 @@ use crate::i18n::{tr, tr_fmt};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
 use crate::palette::EditorPalette;
 use crate::panels::{
-    FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
-    show_goto_line_overlay,
+    FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, UnsavedCloseDecision, show_find_in_files_panel,
+    show_find_replace_overlay, show_goto_line_overlay, show_unsaved_close_dialog,
 };
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgb_for_preset, accent_rgba_for_preset};
 use crate::shortcuts::{ShortcutContext, resolve_global_shortcut};
@@ -227,6 +227,7 @@ pub struct TextCraftApp {
     accent_preset: String,
     prefs: AppPreferences,
     was_focused: bool,
+    pending_close: Option<(PaneId, DocumentId)>,
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
     updater: AppUpdater,
@@ -347,6 +348,7 @@ impl TextCraftApp {
             accent_preset,
             prefs,
             was_focused: true,
+            pending_close: None,
             shell_status: None,
             shell_feedback: None,
             updater: AppUpdater::new(disable_auto_update),
@@ -745,7 +747,12 @@ impl TextCraftApp {
             })
         };
         match result {
-            Ok(report) => {
+            Ok(mut report) => {
+                if self.find_replace.in_selection
+                    && let Some((scope_start, scope_end)) = self.find_replace.selection_scope
+                {
+                    report.matches.retain(|m| m.start >= scope_start && m.end <= scope_end);
+                }
                 self.find_replace.error = None;
                 self.find_replace.matches = report.matches;
                 self.find_replace.truncated = report.truncated;
@@ -1059,10 +1066,8 @@ impl TextCraftApp {
                 self.diagnostics.record(LogCategory::UiAction, "settings.open", "tab");
             }
             MenuAction::CloseActiveTab => {
-                if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
-                    let _ = self.split.close_tab_in_pane(self.split.active_pane(), SETTINGS_DOC_ID);
-                } else if let Some(idx) = self.engine.active_index() {
-                    self.run_command(Command::CloseTab { index: idx });
+                if let Some(doc_id) = self.split.active_doc_id() {
+                    self.request_close_tab(self.split.active_pane(), doc_id);
                 }
             }
             MenuAction::OpenFind { replace } => {
@@ -1388,12 +1393,22 @@ impl TextCraftApp {
         if let Some(doc) = self.engine.active_document() {
             let sel = doc.buffer.selections().primary();
             if !sel.is_empty()
-                && sel.len() <= 200
-                && let Ok(selected) = doc.buffer.slice(sel.start(), sel.end())
-                && !selected.contains('\n')
-                && !selected.contains('\r')
+                && let (Ok(sb), Ok(eb)) = (doc.buffer.char_to_byte(sel.start()), doc.buffer.char_to_byte(sel.end()))
             {
-                self.find_replace.query = selected;
+                let selected = doc.buffer.slice(sel.start(), sel.end()).unwrap_or_default();
+                if selected.contains('\n') || selected.contains('\r') {
+                    self.find_replace.in_selection = true;
+                    self.find_replace.selection_scope = Some((sb, eb));
+                } else {
+                    self.find_replace.in_selection = false;
+                    self.find_replace.selection_scope = Some((sb, eb));
+                    if sel.len() <= 200 {
+                        self.find_replace.query = selected;
+                    }
+                }
+            } else {
+                self.find_replace.in_selection = false;
+                self.find_replace.selection_scope = None;
             }
         }
         self.find_replace.open = true;
@@ -1469,6 +1484,14 @@ impl TextCraftApp {
             }
             SettingsAction::SetHighlightMatchingBrackets(on) => {
                 self.editor_config.highlight_matching_brackets = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetHighlightWordOccurrences(on) => {
+                self.editor_config.highlight_word_occurrences = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetShowOverviewMarks(on) => {
+                self.editor_config.show_overview_marks = on;
                 self.settings_dirty = true;
             }
             SettingsAction::SetShowIndentGuides(on) => {
@@ -1617,6 +1640,31 @@ impl TextCraftApp {
                 self.status_note = err.clone();
                 self.diagnostics.record(LogCategory::Warning, "shell.unregister.error", err);
             }
+        }
+    }
+
+    fn request_close_tab(&mut self, pane: PaneId, doc_id: DocumentId) {
+        if doc_id == SETTINGS_DOC_ID {
+            let _ = self.split.close_tab_in_pane(pane, doc_id);
+            return;
+        }
+        let is_last_view = self.split.doc_view_count(doc_id) <= 1;
+        let is_dirty = self.engine.documents().iter().find(|d| d.id == doc_id).is_some_and(textcraft_engine::Document::is_dirty);
+        if is_last_view && is_dirty {
+            self.sync_engine_to_doc(doc_id);
+            self.pending_close = Some((pane, doc_id));
+        } else {
+            self.force_close_tab(pane, doc_id);
+        }
+    }
+
+    fn force_close_tab(&mut self, pane: PaneId, doc_id: DocumentId) {
+        if self.split.close_tab_in_pane(pane, doc_id) {
+            if let Some(index) = self.doc_index(doc_id) {
+                self.run_command(Command::CloseTab { index });
+            }
+        } else if let Some(active) = self.split.active_doc_id() {
+            self.sync_engine_to_doc(active);
         }
     }
 
@@ -1815,13 +1863,7 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 app.sync_engine_to_doc(doc_id);
             }
             SplitUiEvent::CloseTab { pane, doc_id } => {
-                if app.split.close_tab_in_pane(pane, doc_id) {
-                    if let Some(index) = app.doc_index(doc_id) {
-                        app.run_command(Command::CloseTab { index });
-                    }
-                } else if let Some(active) = app.split.active_doc_id() {
-                    app.sync_engine_to_doc(active);
-                }
+                app.request_close_tab(pane, doc_id);
             }
             SplitUiEvent::NewTabInPane(pane) => {
                 let _ = app.split.focus_pane(pane);
@@ -1853,6 +1895,9 @@ fn apply_editor_action(app: &mut TextCraftApp, ctx: &egui::Context, action: Edit
         EditorAction::EditSelections(text) => app.run_command(Command::EditSelections { text }),
         EditorAction::EditSelectionsPerCursor(texts) => app.run_command(Command::EditSelectionsPerCursor { texts }),
         EditorAction::DeleteSelections { backward } => app.run_command(Command::DeleteSelections { backward }),
+        EditorAction::IndentLines { outdent } => {
+            app.run_command(Command::IndentLines { tab_width: app.editor_config.tab_width, expand_tabs: app.editor_config.expand_tabs, outdent })
+        }
         EditorAction::SetSelection(selection) => {
             let cmd = Command::SetSelection { selection };
             if app.macro_recorder.is_recording() {
@@ -1984,14 +2029,37 @@ fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
 fn handle_find_replace_event(app: &mut TextCraftApp, event: FindReplaceEvent) {
     match event {
         FindReplaceEvent::Recompute => app.recompute_search_matches(),
-        FindReplaceEvent::Next => app.jump_to_match(true),
-        FindReplaceEvent::Prev => app.jump_to_match(false),
-        FindReplaceEvent::ReplaceOne => app.replace_current_match(),
+        FindReplaceEvent::Next => {
+            app.find_replace.record_history();
+            app.jump_to_match(true);
+        }
+        FindReplaceEvent::Prev => {
+            app.find_replace.record_history();
+            app.jump_to_match(false);
+        }
+        FindReplaceEvent::ReplaceOne => {
+            app.find_replace.record_history();
+            app.replace_current_match();
+        }
         FindReplaceEvent::ReplaceAll => {
+            app.find_replace.record_history();
             let query = app.find_replace.query.clone();
             let replacement = app.find_replace.replacement.clone();
             let options = app.find_replace.options.clone();
-            app.run_command(Command::ReplaceAll { query, replacement, options });
+            if app.find_replace.in_selection
+                && let Some((sb, eb)) = app.find_replace.selection_scope
+                && let Some(doc) = app.engine.active_document()
+                && let (Ok(sc), Ok(ec)) = (doc.buffer.byte_to_char(sb), doc.buffer.byte_to_char(eb))
+                && let Ok(slice) = doc.buffer.slice(sc, ec)
+                && let Ok(res) = textcraft_search::replace_all(&slice, &query, &replacement, &options)
+            {
+                if res.replacements > 0 {
+                    app.run_command(Command::ReplaceRange { start: sc, end: ec, text: res.text });
+                    app.status_note = format!("Replaced {} match(es) in selection", res.replacements);
+                }
+            } else {
+                app.run_command(Command::ReplaceAll { query, replacement, options });
+            }
         }
         FindReplaceEvent::BookmarkAll => {
             let query = app.find_replace.query.clone();
@@ -2089,7 +2157,7 @@ impl ShellApp for TextCraftApp {
             .body(workbench_body)
             .show(ui, self);
 
-        if self.find_replace.open || self.goto_line.open || self.command_palette.open {
+        if self.find_replace.open || self.goto_line.open || self.command_palette.open || self.pending_close.is_some() {
             let palette = EditorPalette::resolve_from_ui(ui);
             if self.find_replace.open {
                 let read_only = self.engine.active_document().is_some_and(|d| d.read_only);
@@ -2107,6 +2175,25 @@ impl ShellApp for TextCraftApp {
                 && let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette)
             {
                 self.execute_palette_command(&ctx, cmd);
+            }
+            if let Some((pane, doc_id)) = self.pending_close {
+                let title = self.engine.documents().iter().find(|d| d.id == doc_id).map_or_else(|| String::from("Untitled"), |d| d.title.clone());
+                if let Some(decision) = show_unsaved_close_dialog(&ctx, &title, &palette) {
+                    self.pending_close = None;
+                    match decision {
+                        UnsavedCloseDecision::Save => {
+                            self.sync_engine_to_doc(doc_id);
+                            if self.engine.active_document().is_some_and(|d| d.path.is_some()) {
+                                self.run_command(Command::Save { path_override: None });
+                                self.force_close_tab(pane, doc_id);
+                            } else {
+                                self.spawn_save_as_dialog(&ctx);
+                            }
+                        }
+                        UnsavedCloseDecision::Discard => self.force_close_tab(pane, doc_id),
+                        UnsavedCloseDecision::Cancel => {}
+                    }
+                }
             }
         }
 

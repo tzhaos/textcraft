@@ -170,6 +170,10 @@ pub struct PersistedSettings {
     pub highlight_current_line: bool,
     /// Highlight matching brackets adjacent to the caret.
     pub highlight_matching_brackets: bool,
+    /// Highlight other occurrences of the word under the caret or selection.
+    pub highlight_word_occurrences: bool,
+    /// Render subtle overview marks (bookmarks, search matches, caret) on the scrollbar track.
+    pub show_overview_marks: bool,
     /// Render vertical indentation guide hairlines.
     pub show_indent_guides: bool,
     /// Optional vertical column ruler (`0` disables).
@@ -212,6 +216,8 @@ impl Default for PersistedSettings {
             relative_line_numbers: false,
             highlight_current_line: true,
             highlight_matching_brackets: true,
+            highlight_word_occurrences: true,
+            show_overview_marks: true,
             show_indent_guides: true,
             ruler_column: 0,
             scroll_past_end: true,
@@ -256,6 +262,8 @@ impl PersistedSettings {
             relative_line_numbers: c.relative_line_numbers,
             highlight_current_line: c.highlight_current_line,
             highlight_matching_brackets: c.highlight_matching_brackets,
+            highlight_word_occurrences: c.highlight_word_occurrences,
+            show_overview_marks: c.show_overview_marks,
             show_indent_guides: c.show_indent_guides,
             ruler_column: c.ruler_column,
             scroll_past_end: c.scroll_past_end,
@@ -284,6 +292,8 @@ impl PersistedSettings {
             relative_line_numbers: self.relative_line_numbers,
             highlight_current_line: self.highlight_current_line,
             highlight_matching_brackets: self.highlight_matching_brackets,
+            highlight_word_occurrences: self.highlight_word_occurrences,
+            show_overview_marks: self.show_overview_marks,
             show_indent_guides: self.show_indent_guides,
             ruler_column: if self.ruler_column == 0 { 0 } else { self.ruler_column.clamp(40, 200) },
             scroll_past_end: self.scroll_past_end,

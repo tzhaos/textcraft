@@ -469,6 +469,47 @@ impl TextBuffer {
         self.apply_multi_edits(edits)
     }
 
+    /// Indents (`outdent == false`) or outdents (`outdent == true`) every line covered by active
+    /// selections as a single atomic undoable transaction.
+    pub fn indent_selected_lines(&mut self, tab_width: usize, expand_tabs: bool, outdent: bool) -> Result<(), BufferError> {
+        let width = tab_width.max(1);
+        let mut lines = BTreeSet::new();
+        for sel in self.selections.as_slice() {
+            let start_line = self.char_to_line(sel.start())?;
+            let mut end_line = self.char_to_line(sel.end())?;
+            if !sel.is_empty()
+                && end_line > start_line
+                && let Ok(end_line_start) = self.line_to_char(end_line)
+                && sel.end() == end_line_start
+            {
+                end_line -= 1;
+            }
+            for l in start_line..=end_line {
+                let _ = lines.insert(l);
+            }
+        }
+        let multi_line = lines.len() > 1;
+        let indent_str = if expand_tabs { " ".repeat(width) } else { "\t".to_owned() };
+        let mut edits = Vec::new();
+        for line_idx in lines {
+            let line_start = self.line_to_char(line_idx)?;
+            let body = self.line_without_eol(line_idx).unwrap_or_default();
+            if outdent {
+                if body.starts_with('\t') {
+                    edits.push(MultiEdit { start: line_start, end: line_start + 1, text: String::new() });
+                } else {
+                    let spaces = body.chars().take_while(|c| *c == ' ').count().min(width);
+                    if spaces > 0 {
+                        edits.push(MultiEdit { start: line_start, end: line_start + spaces, text: String::new() });
+                    }
+                }
+            } else if !multi_line || !body.is_empty() {
+                edits.push(MultiEdit { start: line_start, end: line_start, text: indent_str.clone() });
+            }
+        }
+        self.apply_multi_edits(edits)
+    }
+
     /// Returns `(start_char, end_char)` bounds of the identifier/word at `char_offset`.
     #[must_use]
     pub fn word_bounds_at(&self, char_offset: usize) -> (usize, usize) {
@@ -695,5 +736,18 @@ mod tests {
         assert_eq!(buf.text(), "aaAxx\nbbByy\nccC\nddDww");
         assert!(buf.undo());
         assert_eq!(buf.text(), "aa11xx\nbb22yy\ncc\ndd44ww");
+    }
+
+    #[test]
+    fn indent_and_outdent_lines_are_atomic_and_preserve_undo() {
+        let mut buf = TextBuffer::from_text("alpha\nbeta\ngamma");
+        buf.set_primary_selection(Selection::new(0, 10));
+        assert!(buf.indent_selected_lines(2, true, false).is_ok());
+        assert_eq!(buf.text(), "  alpha\n  beta\ngamma");
+        buf.set_primary_selection(Selection::new(0, 14));
+        assert!(buf.indent_selected_lines(2, true, true).is_ok());
+        assert_eq!(buf.text(), "alpha\nbeta\ngamma");
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "  alpha\n  beta\ngamma");
     }
 }

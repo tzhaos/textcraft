@@ -16,12 +16,13 @@ use textcraft_engine::{Document, DocumentId};
 use textcraft_search::MatchSpan;
 
 use crate::context_menus::{TabBarContextAction, TabContextAction, TabContextInfo, show_tab_bar_context_menu, show_tab_context_menu};
+use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed, show_codex_tooltip_rect};
-use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
+use crate::ui_kit::{UiRadius, paint_down_chevron, paint_smooth_rounded_rect};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
 const TAB_BAR_HEIGHT: f32 = 32.0;
@@ -849,6 +850,56 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     }
 }
 
+fn render_open_tabs_switcher(
+    ui: &mut Ui,
+    tab_bar_rect: Rect,
+    pane_id: PaneId,
+    entries: &[GroupTabEntry],
+    active_doc: DocumentId,
+    palette: &EditorPalette,
+) -> Option<DocumentId> {
+    let switcher_id = format!("textcraft_open_tabs_switcher_{}", pane_id.0);
+    let sw_rect = Rect::from_center_size(Pos2::new(tab_bar_rect.max.x - 16.0, tab_bar_rect.center().y), Vec2::splat(24.0));
+    let sw_resp = ui.interact(sw_rect, ui.make_persistent_id(&switcher_id), Sense::click());
+    sw_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Open Tabs")));
+    let is_open = is_dropdown_open(ui.ctx(), &switcher_id);
+    if sw_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if is_open || sw_resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), sw_rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
+    }
+    let chev_ink = if is_open || sw_resp.hovered() { palette.text_normal } else { palette.text_muted };
+    paint_down_chevron(ui.painter(), sw_rect.center(), chev_ink);
+    if !is_open {
+        show_codex_tooltip_placed(ui, &sw_resp, tr("Open Tabs"), None, TooltipPlacement::Below, palette);
+    }
+    if sw_resp.clicked() {
+        toggle_dropdown(ui.ctx(), &switcher_id);
+    }
+    if !is_dropdown_open(ui.ctx(), &switcher_id) {
+        return None;
+    }
+    let tab_entries: Vec<DropdownEntry<DocumentId>> = entries
+        .iter()
+        .map(|e| DropdownEntry::Item {
+            label: if e.modified { format!("• {}", e.title) } else { e.title.clone() },
+            value: e.id,
+            checked: e.id == active_doc,
+        })
+        .collect();
+    let cfg = DropdownConfig {
+        id_salt: &switcher_id,
+        anchor_rect: sw_rect,
+        placement: PopupPlacement::Below,
+        highlight: RowHighlight::Soft,
+        min_width: 240.0,
+        searchable: tab_entries.len() > 6,
+        search_placeholder: tr("Switch tab…"),
+    };
+    show_dropdown_popup(ui.ctx(), &cfg, &tab_entries, palette)
+}
+
 fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
     let Some((tab_ids, active_doc, saved_ctx_target)) = pass.panes.get(&pane_id).map(|p| (p.tabs.clone(), p.active_doc, p.tab_context_target)) else {
         return;
@@ -888,7 +939,10 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
 
     let mut new_tab_clicked = false;
     let mut strip_out = None;
-    let strip_rect = Rect::from_min_max(tab_bar_rect.min, Pos2::new((tab_bar_rect.max.x - 32.0).max(tab_bar_rect.min.x + 48.0), tab_bar_rect.max.y));
+    let show_switcher = entries.len() > 1;
+    let trailing_reserve = if show_switcher { 60.0 } else { 32.0 };
+    let strip_rect =
+        Rect::from_min_max(tab_bar_rect.min, Pos2::new((tab_bar_rect.max.x - trailing_reserve).max(tab_bar_rect.min.x + 48.0), tab_bar_rect.max.y));
     let _ = ui.scope_builder(UiBuilder::new().max_rect(strip_rect).id_salt(("textcraft_pane_tabs", pane_id.0)), |ui| {
         ui.set_clip_rect(strip_rect);
         let mut strip =
@@ -932,13 +986,11 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
     }
 
     // Place the `+` New Tab button immediately after the last tab (like browsers / VS Code),
-    // clamped cleanly inside the right edge when tabs overflow.
+    // clamped cleanly before the optional Open Tabs switcher chevron.
     if let Some(out) = strip_out.as_ref() {
-        let plus_left = out
-            .tab_rects
-            .last()
-            .map_or(tab_bar_rect.min.x + 6.0, |(_, r)| r.max.x + 5.0)
-            .min((tab_bar_rect.max.x - 28.0).max(tab_bar_rect.min.x + 4.0));
+        let plus_clamp_right = if show_switcher { tab_bar_rect.max.x - 56.0 } else { tab_bar_rect.max.x - 28.0 };
+        let plus_left =
+            out.tab_rects.last().map_or(tab_bar_rect.min.x + 6.0, |(_, r)| r.max.x + 5.0).min(plus_clamp_right.max(tab_bar_rect.min.x + 4.0));
         let plus_rect = Rect::from_center_size(Pos2::new(plus_left + 12.0, tab_bar_rect.center().y), Vec2::splat(24.0));
         let plus_id = ui.make_persistent_id(("textcraft_new_tab_btn", pane_id.0));
         let plus_resp = ui.interact(plus_rect, plus_id, Sense::click());
@@ -955,6 +1007,13 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         show_codex_tooltip_placed(ui, &plus_resp, tr("New Tab"), Some("Ctrl+N"), TooltipPlacement::Below, palette);
         if plus_resp.clicked() {
             new_tab_clicked = true;
+        }
+    }
+
+    // Searchable Open Tabs quick switcher (`▾`) anchored cleanly at the right edge of the tab bar.
+    if show_switcher {
+        if let Some(picked_doc) = render_open_tabs_switcher(ui, tab_bar_rect, pane_id, &entries, active_doc, palette) {
+            pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: picked_doc });
         }
     }
 

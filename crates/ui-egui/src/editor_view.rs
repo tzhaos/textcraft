@@ -36,6 +36,8 @@ pub enum EditorAction {
     EditSelectionsPerCursor(Vec<String>),
     /// Delete backward or forward at every active cursor.
     DeleteSelections { backward: bool },
+    /// Indent (`outdent == false`) or outdent (`outdent == true`) selected lines atomically.
+    IndentLines { outdent: bool },
     /// Move or update the primary selection (collapses multi-cursor).
     SetSelection(Selection),
     /// Replace the full multi-cursor selection set.
@@ -83,6 +85,10 @@ pub struct EditorConfig {
     pub highlight_current_line: bool,
     /// Highlight matching brackets (`()`, `[]`, `{}`) adjacent to the caret.
     pub highlight_matching_brackets: bool,
+    /// Highlight all other visible occurrences of the identifier under the caret or selection.
+    pub highlight_word_occurrences: bool,
+    /// Render compact overview marks (bookmarks, search matches, caret) along the right scrollbar edge.
+    pub show_overview_marks: bool,
     /// Render subtle vertical indentation guides at each `tab_width` column inside leading whitespace.
     pub show_indent_guides: bool,
     /// Optional vertical column ruler guide (`0` disables; typical values `80`, `100`, `120`).
@@ -118,6 +124,8 @@ impl Default for EditorConfig {
             relative_line_numbers: false,
             highlight_current_line: true,
             highlight_matching_brackets: true,
+            highlight_word_occurrences: true,
+            show_overview_marks: true,
             show_indent_guides: true,
             ruler_column: 0,
             scroll_past_end: true,
@@ -472,6 +480,8 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let primary_sel = frame.buffer.selections().primary();
         let primary_pos = frame.buffer.char_to_position(primary_sel.head).unwrap_or_default();
         let bracket_pair = if frame.config.highlight_matching_brackets { find_matching_bracket(frame.buffer, primary_sel.head) } else { None };
+        let active_word =
+            if frame.config.highlight_word_occurrences && !large_file { active_word_for_occurrences(frame.buffer, primary_sel) } else { None };
         let text_origin_x = canvas_rect.min.x + gutter_width + text_pad_x;
 
         // Optional vertical column ruler guide (e.g. 80 / 100 / 120 columns).
@@ -529,16 +539,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
                 paint_line_indent_guides(&text_painter, frame, line_idx, digit_width, &metrics);
             }
 
-            paint_line_matches(&text_painter, frame, &metrics, &galley);
-            for &sel in all_selections {
-                if !sel.is_empty() {
-                    paint_line_selection(&text_painter, sel, &metrics, &galley, frame.palette.selection_bg);
-                }
-            }
-            if let Some((b0, b1)) = bracket_pair {
-                paint_bracket_highlight(&text_painter, b0, &metrics, &galley, frame.palette);
-                paint_bracket_highlight(&text_painter, b1, &metrics, &galley, frame.palette);
-            }
+            paint_line_highlights(&text_painter, frame, line_idx, active_word.as_ref(), bracket_pair, &metrics, &galley);
 
             let text_y = if frame.config.word_wrap {
                 line_y + ((row_height - frame.config.font_size) * 0.35).max(0.0)
@@ -592,6 +593,9 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         };
         if frame.config.show_gutter {
             paint_opaque_gutter(ui, &painter, &geometry, &rows, primary_pos.line, &font_id, frame);
+        }
+        if frame.config.show_overview_marks && total_buffer_lines > 1 {
+            paint_overview_marks(ui, frame, total_buffer_lines, primary_pos.line);
         }
 
         handle_pointer_input(ui, &response, &geometry, frame, &rows, state, &mut actions);
@@ -877,6 +881,159 @@ fn auto_close_pair(ch: char) -> Option<char> {
     }
 }
 
+fn is_closing_auto_pair_char(ch: char) -> bool {
+    matches!(ch, ')' | ']' | '}' | '"' | '\'')
+}
+
+/// Extracts the active identifier under the caret or single-line selection for occurrence highlights.
+fn active_word_for_occurrences(buffer: &TextBuffer, primary_sel: Selection) -> Option<(String, usize, usize)> {
+    let (start, end) = if !primary_sel.is_empty() {
+        let len = primary_sel.len();
+        if !(2..=64).contains(&len) {
+            return None;
+        }
+        (primary_sel.start(), primary_sel.end())
+    } else {
+        let (ws, we) = buffer.word_bounds_at(primary_sel.head);
+        let len = we.saturating_sub(ws);
+        if !(2..=64).contains(&len) {
+            return None;
+        }
+        (ws, we)
+    };
+    let word = buffer.slice(start, end).ok()?;
+    if word.chars().all(is_word_char) { Some((word, start, end)) } else { None }
+}
+
+fn paint_line_highlights(
+    painter: &egui::Painter,
+    frame: &EditorFrame<'_>,
+    line_idx: usize,
+    active_word: Option<&(String, usize, usize)>,
+    bracket_pair: Option<(usize, usize)>,
+    metrics: &LineMetrics,
+    galley: &Galley,
+) {
+    paint_line_matches(painter, frame, metrics, galley);
+    if let Some((word, src_start, src_end)) = active_word {
+        let query = WordOccurrenceQuery { line_idx, word, source_span: (*src_start, *src_end) };
+        paint_word_occurrences(painter, frame.buffer, &query, metrics, galley, frame.palette);
+    }
+    for &sel in frame.buffer.selections().as_slice() {
+        if !sel.is_empty() {
+            paint_line_selection(painter, sel, metrics, galley, frame.palette.selection_bg);
+        }
+    }
+    if let Some((b0, b1)) = bracket_pair {
+        paint_bracket_highlight(painter, b0, metrics, galley, frame.palette);
+        paint_bracket_highlight(painter, b1, metrics, galley, frame.palette);
+    }
+}
+
+struct WordOccurrenceQuery<'a> {
+    line_idx: usize,
+    word: &'a str,
+    source_span: (usize, usize),
+}
+
+fn paint_word_occurrences(
+    painter: &egui::Painter,
+    buffer: &TextBuffer,
+    query: &WordOccurrenceQuery<'_>,
+    metrics: &LineMetrics,
+    galley: &Galley,
+    palette: &EditorPalette,
+) {
+    let Some((line_text, _)) = buffer.line_prefix_without_eol(query.line_idx, MAX_RENDER_LINE_CHARS) else {
+        return;
+    };
+    let word = query.word;
+    if !line_text.contains(word) {
+        return;
+    }
+    let word_chars = word.chars().count();
+    let chars: Vec<char> = line_text.chars().collect();
+    if chars.len() < word_chars {
+        return;
+    }
+    let fill = Color32::from_rgba_unmultiplied(
+        palette.accent_solid.r(),
+        palette.accent_solid.g(),
+        palette.accent_solid.b(),
+        if palette.is_dark { 36 } else { 22 },
+    );
+    let stroke_color = Color32::from_rgba_unmultiplied(
+        palette.accent_solid.r(),
+        palette.accent_solid.g(),
+        palette.accent_solid.b(),
+        if palette.is_dark { 110 } else { 78 },
+    );
+    let mut byte_offset = 0usize;
+    while let Some(rel) = line_text[byte_offset..].find(word) {
+        let match_byte = byte_offset + rel;
+        let col = line_text[..match_byte].chars().count();
+        let left_ok = col == 0 || !is_word_char(chars[col - 1]);
+        let right_ok = col + word_chars >= chars.len() || !is_word_char(chars[col + word_chars]);
+        let abs_start = metrics.line_start_char + col;
+        let abs_end = abs_start + word_chars;
+        if left_ok && right_ok && (abs_start, abs_end) != query.source_span {
+            let x0 = metrics.text_origin_x + x_for_char_col(galley, col);
+            let x1 = metrics.text_origin_x + x_for_char_col(galley, col + word_chars);
+            if x1 > x0 {
+                let rect = Rect::from_min_max(Pos2::new(x0, metrics.line_y + 1.0), Pos2::new(x1, metrics.line_y + metrics.row_height - 1.0));
+                painter.rect_filled(rect, 3.0, fill);
+                painter.rect_stroke(rect, 3.0, Stroke::new(1.0, stroke_color), egui::StrokeKind::Inside);
+            }
+        }
+        byte_offset = match_byte + word.len();
+    }
+}
+
+/// Paints a sleek 5px overview marker lane along the far-right viewport edge showing bookmarks,
+/// search matches, and the active caret line for instant spatial orientation in long files.
+fn paint_overview_marks(ui: &Ui, frame: &EditorFrame<'_>, total_lines: usize, active_line: usize) {
+    let clip = ui.clip_rect();
+    if clip.height() < 48.0 || clip.width() < 80.0 {
+        return;
+    }
+    let lane_w = 5.0;
+    let lane_x = clip.max.x - lane_w - 2.0;
+    let top_y = clip.min.y + 4.0;
+    let span_h = (clip.height() - 8.0).max(1.0);
+    let denom = (total_lines.saturating_sub(1)).max(1) as f32;
+    let painter = ui.painter_at(clip);
+
+    // Search match marks (sampled smoothly up to 240 ticks).
+    let match_count = frame.search_matches.len();
+    if match_count > 0 {
+        let step = (match_count / 240).max(1);
+        let mark_color = Color32::from_rgba_unmultiplied(
+            frame.palette.match_current_bg.r(),
+            frame.palette.match_current_bg.g(),
+            frame.palette.match_current_bg.b(),
+            210,
+        );
+        for span in frame.search_matches.iter().step_by(step) {
+            if let Ok(ch) = frame.buffer.byte_to_char(span.start)
+                && let Ok(line) = frame.buffer.char_to_line(ch)
+            {
+                let y = top_y + (line as f32 / denom) * span_h;
+                painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x, y.round()), Vec2::new(lane_w, 2.0)), 1.0, mark_color);
+            }
+        }
+    }
+
+    // Bookmark marks.
+    for &bm_line in frame.bookmarks {
+        let y = top_y + (bm_line.min(total_lines.saturating_sub(1)) as f32 / denom) * span_h;
+        painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x, y.round()), Vec2::new(lane_w, 3.0)), 1.0, frame.palette.accent_solid);
+    }
+
+    // Active caret line indicator.
+    let caret_y = top_y + (active_line.min(total_lines.saturating_sub(1)) as f32 / denom) * span_h;
+    painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x - 1.0, caret_y.round()), Vec2::new(lane_w + 1.0, 2.0)), 1.0, frame.palette.text_muted);
+}
+
 fn build_line_layout_job(
     line_text: &str,
     spans: Option<&[HighlightSpan]>,
@@ -1125,26 +1282,32 @@ fn dispatch_single_event(
             if multi {
                 actions.push(EditorAction::EditSelections(text));
             } else if frame.config.auto_close_brackets && text.chars().count() == 1 {
-                if let Some(open) = text.chars().next()
-                    && let Some(close) = auto_close_pair(open)
-                {
-                    if !sel.is_empty() {
-                        let inner = frame.buffer.slice(sel.start(), sel.end()).unwrap_or_default();
-                        let wrapped = format!("{open}{inner}{close}");
-                        let inner_start = sel.start() + 1;
-                        let inner_end = inner_start + inner.chars().count();
-                        actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: wrapped });
-                        actions.push(EditorAction::SetSelection(Selection::new(inner_start, inner_end)));
+                if let Some(ch) = text.chars().next() {
+                    // Smart overtype: typing a closing delimiter immediately before the same char advances past it.
+                    if sel.is_empty() && is_closing_auto_pair_char(ch) && frame.buffer.char_at(sel.head) == Some(ch) {
+                        actions.push(EditorAction::SetSelection(Selection::caret(sel.head + 1)));
                         return true;
                     }
-                    let next_char = frame.buffer.slice(sel.end(), (sel.end() + 1).min(frame.buffer.len_chars())).ok().and_then(|s| s.chars().next());
-                    let next_is_word = next_char.is_some_and(is_word_char);
-                    if !next_is_word {
-                        let pair = format!("{open}{close}");
-                        let mid = sel.start() + 1;
-                        actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pair });
-                        actions.push(EditorAction::SetSelection(Selection::caret(mid)));
-                        return true;
+                    if let Some(close) = auto_close_pair(ch) {
+                        if !sel.is_empty() {
+                            let inner = frame.buffer.slice(sel.start(), sel.end()).unwrap_or_default();
+                            let wrapped = format!("{ch}{inner}{close}");
+                            let inner_start = sel.start() + 1;
+                            let inner_end = inner_start + inner.chars().count();
+                            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: wrapped });
+                            actions.push(EditorAction::SetSelection(Selection::new(inner_start, inner_end)));
+                            return true;
+                        }
+                        let next_char =
+                            frame.buffer.slice(sel.end(), (sel.end() + 1).min(frame.buffer.len_chars())).ok().and_then(|s| s.chars().next());
+                        let next_is_word = next_char.is_some_and(is_word_char);
+                        if !next_is_word {
+                            let pair = format!("{ch}{close}");
+                            let mid = sel.start() + 1;
+                            actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pair });
+                            actions.push(EditorAction::SetSelection(Selection::caret(mid)));
+                            return true;
+                        }
                     }
                 }
                 actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text });
@@ -1336,7 +1499,15 @@ fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>,
             };
             Some(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text })
         }
+        Key::Tab if !frame.read_only && shift => Some(EditorAction::IndentLines { outdent: true }),
         Key::Tab if !frame.read_only => {
+            if !multi && !sel.is_empty() {
+                let spans_lines =
+                    frame.buffer.char_to_line(sel.start()).ok().zip(frame.buffer.char_to_line(sel.end()).ok()).is_some_and(|(a, b)| a != b);
+                if spans_lines {
+                    return Some(EditorAction::IndentLines { outdent: false });
+                }
+            }
             let text = if frame.config.expand_tabs { " ".repeat(frame.config.tab_width) } else { "\t".to_owned() };
             if multi {
                 Some(EditorAction::EditSelections(text))
@@ -1347,6 +1518,14 @@ fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>,
         Key::Backspace if !frame.read_only => {
             if multi {
                 Some(EditorAction::DeleteSelections { backward: true })
+            } else if frame.config.auto_close_brackets
+                && sel.is_empty()
+                && sel.head > 0
+                && let Some(prev_ch) = frame.buffer.char_at(sel.head - 1)
+                && let Some(expected_close) = auto_close_pair(prev_ch)
+                && frame.buffer.char_at(sel.head) == Some(expected_close)
+            {
+                Some(EditorAction::ReplaceRange { start: sel.head - 1, end: sel.head + 1, text: String::new() })
             } else {
                 delete_action(sel, true, frame.buffer.len_chars())
             }

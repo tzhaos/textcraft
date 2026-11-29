@@ -137,6 +137,8 @@ pub enum SettingsAction {
     SetRelativeLineNumbers(bool),
     SetHighlightCurrentLine(bool),
     SetHighlightMatchingBrackets(bool),
+    SetHighlightWordOccurrences(bool),
+    SetShowOverviewMarks(bool),
     SetShowIndentGuides(bool),
     SetShowWhitespace(bool),
     SetRulerColumn(usize),
@@ -1127,6 +1129,34 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                 )
             {
                 actions.push(SettingsAction::SetHighlightMatchingBrackets(br));
+            }
+
+            if matches_filter(filter, &["word", "occurrence", "highlight", "identifier", "editor", "相同词", "高亮"])
+                && let Some(occ) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_highlight_word_occurrences",
+                    tr("Highlight Word Occurrences"),
+                    tr("Subtly outline other visible occurrences of the identifier under the caret or selection."),
+                    snap.editor.highlight_word_occurrences,
+                )
+            {
+                actions.push(SettingsAction::SetHighlightWordOccurrences(occ));
+            }
+
+            if matches_filter(filter, &["overview", "scrollbar", "marks", "minimap", "bookmarks", "editor", "概览", "滚动条", "标记"])
+                && let Some(marks) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_show_overview_marks",
+                    tr("Scrollbar Overview Marks"),
+                    tr("Show bookmark, search-match, and cursor indicators along the right scrollbar edge."),
+                    snap.editor.show_overview_marks,
+                )
+            {
+                actions.push(SettingsAction::SetShowOverviewMarks(marks));
             }
 
             if matches_filter(filter, &["indent guide", "guides", "indent", "editor", "缩进线", "参考线"])

@@ -46,6 +46,91 @@ pub struct FindReplaceState {
     pub error: Option<String>,
     /// Request keyboard focus on the query field next frame.
     pub focus_query: bool,
+    /// Recent search queries recalled via Up/Down arrow keys (newest first, capped at 20).
+    pub history: Vec<String>,
+    /// Current navigation index into `history`.
+    pub history_cursor: Option<usize>,
+    /// Restrict Find & Replace strictly to `selection_scope` byte range when enabled.
+    pub in_selection: bool,
+    /// Active byte range `(start_byte, end_byte)` when `in_selection` is enabled.
+    pub selection_scope: Option<(usize, usize)>,
+}
+
+impl FindReplaceState {
+    /// Pushes the active non-empty query to the front of `history` (deduplicated, max 20).
+    pub fn record_history(&mut self) {
+        let q = self.query.trim();
+        if q.is_empty() {
+            return;
+        }
+        let owned = self.query.clone();
+        self.history.retain(|h| h != &owned);
+        self.history.insert(0, owned);
+        self.history.truncate(20);
+        self.history_cursor = None;
+    }
+}
+
+/// Decision returned by [`show_unsaved_close_dialog`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsavedCloseDecision {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// Renders a crisp modal confirmation card before closing a document with unsaved edits.
+pub fn show_unsaved_close_dialog(ctx: &egui::Context, doc_title: &str, palette: &EditorPalette) -> Option<UnsavedCloseDecision> {
+    let mut decision = None;
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        return Some(UnsavedCloseDecision::Cancel);
+    }
+
+    let screen = ctx.content_rect();
+    let scrim_layer = egui::LayerId::new(Order::Foreground, egui::Id::NULL.with("textcraft_unsaved_scrim"));
+    ctx.layer_painter(scrim_layer).rect_filled(screen, 0.0, Color32::from_black_alpha(if palette.is_dark { 130 } else { 64 }));
+
+    let card_w = 400.0f32.min((screen.width() - 32.0).max(280.0));
+    let shadow_alpha = if palette.is_dark { 160 } else { 52 };
+    let area = Area::new(egui::Id::NULL.with("textcraft_unsaved_close_dialog"))
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            let frame = Frame::NONE
+                .fill(palette.card_bg)
+                .stroke(Stroke::new(1.0, palette.card_border))
+                .corner_radius(CornerRadius::same(UiRadius::CARD as u8))
+                .shadow(Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
+                .inner_margin(Margin::symmetric(20, 18));
+            frame.show(ui, |ui| {
+                ui.set_width(card_w - 40.0);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(tr("Save changes before closing?")).size(15.5).strong().color(palette.text_normal))
+                        .wrap()
+                        .selectable(false),
+                );
+                ui.add_space(6.0);
+                let detail = tr_fmt("\"{name}\" has unsaved changes. Your edits will be lost if you close without saving.", &[("name", doc_title)]);
+                ui.add(egui::Label::new(egui::RichText::new(detail).size(13.0).color(palette.text_muted)).wrap().selectable(false));
+                ui.add_space(16.0);
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if Button::new(tr("Save")).variant(Variant::PRIMARY).show(ui).clicked() {
+                        decision = Some(UnsavedCloseDecision::Save);
+                    }
+                    if Button::new(tr("Don't Save")).show(ui).clicked() {
+                        decision = Some(UnsavedCloseDecision::Discard);
+                    }
+                    if Button::new(tr("Cancel")).variant(Variant::GHOST).show(ui).clicked() {
+                        decision = Some(UnsavedCloseDecision::Cancel);
+                    }
+                });
+            });
+        });
+    ctx.move_to_top(area.response.layer_id);
+    decision
 }
 
 /// Events emitted by [`show_find_replace_overlay`].
@@ -99,7 +184,7 @@ pub fn show_find_replace_overlay(
     }
     let mut event = None;
     let screen = ctx.content_rect();
-    let card_w = 468.0f32.min((screen.width() - 32.0).max(340.0));
+    let card_w = 496.0f32.min((screen.width() - 32.0).max(360.0));
     let default_pos = Pos2::new((screen.max.x - card_w - 20.0).max(screen.min.x + 12.0), screen.min.y + 72.0);
     let card_bg =
         if palette.is_dark { Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b()) } else { Color32::WHITE };
@@ -256,7 +341,7 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
             ui.set_height(24.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let text_w = (ui.available_width() - 72.0).max(60.0);
+                let text_w = (ui.available_width() - 98.0).max(60.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut state.query)
                         .id(edit_id)
@@ -273,14 +358,35 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                     state.focus_query = false;
                 }
                 if resp.changed() {
+                    state.history_cursor = None;
                     event = Some(FindReplaceEvent::Recompute);
                 }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    event = Some(if shift { FindReplaceEvent::Prev } else { FindReplaceEvent::Next });
+                if resp.has_focus() {
+                    if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        state.record_history();
+                        event = Some(if shift { FindReplaceEvent::Prev } else { FindReplaceEvent::Next });
+                    } else if !state.history.is_empty() && ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                        let next_idx = state.history_cursor.map_or(0, |c| (c + 1).min(state.history.len().saturating_sub(1)));
+                        state.history_cursor = Some(next_idx);
+                        state.query = state.history[next_idx].clone();
+                        event = Some(FindReplaceEvent::Recompute);
+                    } else if ui.input(|i| i.key_pressed(Key::ArrowDown))
+                        && let Some(cur) = state.history_cursor
+                    {
+                        if cur == 0 {
+                            state.history_cursor = None;
+                            state.query.clear();
+                        } else {
+                            let next_idx = cur - 1;
+                            state.history_cursor = Some(next_idx);
+                            state.query = state.history[next_idx].clone();
+                        }
+                        event = Some(FindReplaceEvent::Recompute);
+                    }
                 }
 
-                // Inline VS Code option icons: Aa (case), ab̲ (whole word), .* / \n (regex/extended).
+                // Inline VS Code option icons: Aa (case), ab̲ (whole word), .* / \n (regex/extended), Sel (in selection).
                 if inline_case_toggle(ui, &mut state.options.case_sensitive, palette) {
                     event = Some(FindReplaceEvent::Recompute);
                 }
@@ -288,6 +394,9 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                     event = Some(FindReplaceEvent::Recompute);
                 }
                 if inline_mode_toggle(ui, &mut state.options.mode, palette) {
+                    event = Some(FindReplaceEvent::Recompute);
+                }
+                if inline_selection_toggle(ui, &mut state.in_selection, palette) {
                     event = Some(FindReplaceEvent::Recompute);
                 }
             });
@@ -374,6 +483,23 @@ fn inline_case_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -
     let tip = tr("Match Case");
     let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Aa", FontId::proportional(11.5), ink);
+    let clicked = resp.clicked();
+    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
+    if clicked {
+        *active = !*active;
+    }
+    clicked
+}
+
+fn inline_selection_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -> bool {
+    let tip = tr("Find in Selection");
+    let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
+    // Clean 3-line indented selection glyph.
+    let c = rect.center();
+    let stroke = Stroke::new(1.25, ink);
+    ui.painter().line_segment([Pos2::new(c.x - 5.5, c.y - 3.5), Pos2::new(c.x + 5.5, c.y - 3.5)], stroke);
+    ui.painter().line_segment([Pos2::new(c.x - 3.5, c.y), Pos2::new(c.x + 5.5, c.y)], stroke);
+    ui.painter().line_segment([Pos2::new(c.x - 5.5, c.y + 3.5), Pos2::new(c.x + 3.5, c.y + 3.5)], stroke);
     let clicked = resp.clicked();
     show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
     if clicked {

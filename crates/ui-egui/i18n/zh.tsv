@@ -174,6 +174,16 @@
 	Toggle Replace	展开 / 收起替换栏
 	Match Case	区分大小写
 	Match Whole Word	全词匹配
+	Find in Selection	仅在选区内查找
+	Open Tabs	已打开标签页
+	Switch tab…	切换标签页…
+	Save changes before closing?	关闭前是否保存更改？
+	"{name}" has unsaved changes. Your edits will be lost if you close without saving.	“{name}”包含未保存的修改。如果不保存直接关闭，更改将会丢失。
+	Don't Save	不保存
+	Highlight Word Occurrences	相同词自动高亮
+	Subtly outline other visible occurrences of the identifier under the caret or selection.	柔和标出当前视口内与光标或选区相同的其他标识符。
+	Scrollbar Overview Marks	滚动条概览标记
+	Show bookmark, search-match, and cursor indicators along the right scrollbar edge.	在右侧滚动条边缘显示书签、搜索命中与当前光标所在位置标记。
 	Use Regular Expression (click cycles Regex / Extended \n / Literal)	使用正则表达式（点击切换 正则 / 转义 \n / 纯文本）
 	Regular Expression Active (click for Extended \n)	已启用正则表达式（点击切换为转义 \n）
 	Extended Escapes (\n, \t) Active (click for Literal)	已启用转义字符 (\n, \t)（点击切换为纯文本）

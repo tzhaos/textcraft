@@ -142,6 +142,8 @@ pub enum Command {
     TransformCase { uppercase: bool },
     /// Toggles line comments on all lines covered by active selections (`Ctrl+/`).
     ToggleLineComment,
+    /// Indents (`outdent = false`) or outdents (`outdent = true`) selected lines atomically.
+    IndentLines { tab_width: usize, expand_tabs: bool, outdent: bool },
     /// Toggles a bookmark on zero-based `line`.
     ToggleBookmark { line: usize },
     /// Jumps the primary caret to the next (`forward = true`) or previous bookmark.
@@ -399,6 +401,10 @@ impl Engine {
             Command::AlignByDelimiter { delimiter } => self.cmd_align_by_delimiter(&delimiter),
             Command::TransformCase { uppercase } => self.cmd_transform_case(uppercase),
             Command::ToggleLineComment => self.cmd_toggle_line_comment(),
+            Command::IndentLines { tab_width, expand_tabs, outdent } => {
+                let msg = if outdent { "Outdented line(s)" } else { "Indented line(s)" };
+                self.cmd_edit(|doc| doc.buffer.indent_selected_lines(tab_width, expand_tabs, outdent), msg)
+            }
             Command::ToggleBookmark { line } => self.cmd_toggle_bookmark(line),
             Command::JumpBookmark { forward } => self.cmd_jump_bookmark(forward),
             Command::ClearBookmarks => self.cmd_clear_bookmarks(),
