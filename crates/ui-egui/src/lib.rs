@@ -63,8 +63,8 @@ use crate::editor_view::{EditorAction, EditorConfig};
 use crate::file_tree::{FileTreeEvent, FileTreeState, show_file_tree_sidebar};
 use crate::palette::EditorPalette;
 use crate::panels::{
-    FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_bar,
-    show_goto_line_bar,
+    FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
+    show_goto_line_overlay,
 };
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
@@ -924,15 +924,10 @@ impl TextCraftApp {
                 }
                 Key::F if shift => self.find_in_files.open = true,
                 Key::F => {
-                    self.find_replace.open = true;
-                    self.find_replace.focus_query = true;
-                    self.recompute_search_matches();
+                    self.open_find_with_selection(false);
                 }
                 Key::H => {
-                    self.find_replace.open = true;
-                    self.find_replace.show_replace = true;
-                    self.find_replace.focus_query = true;
-                    self.recompute_search_matches();
+                    self.open_find_with_selection(true);
                 }
                 Key::G => {
                     self.goto_line.open = true;
@@ -1001,10 +996,7 @@ impl TextCraftApp {
                 }
             }
             MenuAction::OpenFind { replace } => {
-                self.find_replace.open = true;
-                self.find_replace.show_replace = replace;
-                self.find_replace.focus_query = true;
-                self.recompute_search_matches();
+                self.open_find_with_selection(replace);
             }
             MenuAction::OpenFindInFiles => self.find_in_files.open = true,
             MenuAction::OpenGoToLine => {
@@ -1240,6 +1232,26 @@ impl TextCraftApp {
             PaletteCommand::ModeLight => self.apply_menu_action(ctx, MenuAction::SetMode(ModeChoice::Light)),
             PaletteCommand::ToggleHighContrast => self.apply_menu_action(ctx, MenuAction::ToggleHighContrast),
         }
+    }
+
+    fn open_find_with_selection(&mut self, replace: bool) {
+        if let Some(doc) = self.engine.active_document() {
+            let sel = doc.buffer.selections().primary();
+            if !sel.is_empty()
+                && sel.len() <= 200
+                && let Ok(selected) = doc.buffer.slice(sel.start(), sel.end())
+                && !selected.contains('\n')
+                && !selected.contains('\r')
+            {
+                self.find_replace.query = selected;
+            }
+        }
+        self.find_replace.open = true;
+        if replace {
+            self.find_replace.show_replace = true;
+        }
+        self.find_replace.focus_query = true;
+        self.recompute_search_matches();
     }
 
     fn compare_split_panes(&mut self) {
@@ -1661,17 +1673,6 @@ fn show_tabs_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     }
 }
 
-fn show_find_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
-    let read_only = app.engine.active_document().is_some_and(|d| d.read_only);
-    if let Some(ev) = show_find_replace_bar(ui, &mut app.find_replace, read_only) {
-        handle_find_replace_event(app, ev);
-    }
-    let max_lines = app.engine.active_document().map_or(1, |d| d.buffer.len_lines());
-    if let Some(target_line) = show_goto_line_bar(ui, &mut app.goto_line, max_lines) {
-        jump_to_line(app, target_line);
-    }
-}
-
 fn show_find_in_files_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let ctx = ui.ctx().clone();
     if let Some(ev) = show_find_in_files_panel(ui, &mut app.find_in_files) {
@@ -2019,7 +2020,6 @@ impl ShellApp for TextCraftApp {
         self.handle_global_shortcuts(&ctx);
 
         let window_title = self.window_title();
-        let find_visible = self.find_replace.open || self.goto_line.open;
         let fif_visible = self.find_in_files.open;
         let tree_visible = self.file_tree.open;
 
@@ -2027,7 +2027,6 @@ impl ShellApp for TextCraftApp {
             .window_title(window_title)
             .title_bar(|_| None, show_title_bar_slot)
             .top(Slot::new("tabs").size(SlotSize::TabBar).label("Documents"), |_| None, show_tabs_slot)
-            .top(Slot::new("find").size(SlotSize::Content).visible(find_visible).label("Find and Replace"), |_| None, show_find_slot)
             .start(
                 Slot::new("workspace_tree").size(SlotSize::Content).visible(tree_visible).label("Workspace Explorer"),
                 |_| None,
@@ -2039,9 +2038,23 @@ impl ShellApp for TextCraftApp {
             .body(workbench_body)
             .show(ui, self);
 
-        if self.command_palette.open {
+        if self.find_replace.open || self.goto_line.open || self.command_palette.open {
             let palette = EditorPalette::resolve_from_env(&self.env, &ctx);
-            if let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette) {
+            if self.find_replace.open {
+                let read_only = self.engine.active_document().is_some_and(|d| d.read_only);
+                if let Some(ev) = show_find_replace_overlay(&ctx, &mut self.find_replace, read_only, &palette) {
+                    handle_find_replace_event(self, ev);
+                }
+            }
+            if self.goto_line.open {
+                let max_lines = self.engine.active_document().map_or(1, |d| d.buffer.len_lines());
+                if let Some(target_line) = show_goto_line_overlay(&ctx, &mut self.goto_line, max_lines, &palette) {
+                    jump_to_line(self, target_line);
+                }
+            }
+            if self.command_palette.open
+                && let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette)
+            {
                 self.execute_palette_command(&ctx, cmd);
             }
         }

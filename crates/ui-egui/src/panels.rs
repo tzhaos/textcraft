@@ -1,23 +1,25 @@
-//! Find/Replace bar, Go-to-Line bar and Find-in-Files bottom panel built on authentic `craft-ui` components.
+//! Floating VS Code-style Find/Replace & Go-to-Line overlays and docked Find-in-Files bottom panel
+//! built on authentic `craft-ui` components.
 
 use std::path::PathBuf;
 
 use craft_behavior::IconId;
 use craft_theme::{Variant, variant::Tone};
-use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Elide, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::HAlign;
 use craft_ui::text::TextField;
-use egui::{Key, ScrollArea, Ui};
+use egui::{Area, Color32, CornerRadius, Frame, Key, Margin, Order, Pos2, ScrollArea, Shadow, Stroke, Ui};
 use textcraft_search::{DirectorySearchSummary, FileMatch, MatchSpan, SearchMode, SearchOptions};
 
-/// State for the inline Find & Replace bar.
+use crate::palette::EditorPalette;
+
+/// State for the floating Find & Replace overlay.
 #[derive(Default)]
 pub struct FindReplaceState {
-    /// Whether the Find bar is visible.
+    /// Whether the Find overlay is visible.
     pub open: bool,
     /// Whether the Replace row is expanded.
     pub show_replace: bool,
@@ -39,7 +41,7 @@ pub struct FindReplaceState {
     pub focus_query: bool,
 }
 
-/// Events emitted by [`show_find_replace_bar`].
+/// Events emitted by [`show_find_replace_overlay`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FindReplaceEvent {
     /// Query or options changed; recompute matches.
@@ -58,126 +60,175 @@ pub enum FindReplaceEvent {
     ExtractLines,
     /// Keep only matching lines in the active document (undoable).
     FilterKeepMatching,
-    /// Close the bar.
+    /// Close the overlay.
     Close,
 }
 
-/// Renders the inline Find & Replace bar using `craft-ui` `Bar`, `TextField`, `ToggleButton`, `Button` and `IconButton`.
-pub fn show_find_replace_bar(ui: &mut Ui, state: &mut FindReplaceState, read_only: bool) -> Option<FindReplaceEvent> {
+/// Renders the VS Code-style floating, draggable Find & Replace card anchored to the top-right
+/// of the editor viewport (zero layout shift on the editor canvas).
+pub fn show_find_replace_overlay(
+    ctx: &egui::Context,
+    state: &mut FindReplaceState,
+    read_only: bool,
+    palette: &EditorPalette,
+) -> Option<FindReplaceEvent> {
     if !state.open {
         return None;
     }
     let mut event = None;
+    let screen = ctx.content_rect();
+    let card_w = 510.0f32.min((screen.width() - 32.0).max(320.0));
+    let default_pos = Pos2::new((screen.max.x - card_w - 24.0).max(screen.min.x + 12.0), screen.min.y + 74.0);
+    let opaque_bg = Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b());
 
-    let _ = Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
-        let _ = Bar::new("Find", BarKind::Options).show(ui, |ui, _| {
-            let query_resp =
-                TextField::search("Find", Bind::bound(&mut state.query)).placeholder("Search…").width_chars(28).keeps_on_escape().show(ui);
-            if state.focus_query {
-                query_resp.response.request_focus();
-                state.focus_query = false;
-            }
-            if !query_resp.events.is_empty() {
-                event = Some(FindReplaceEvent::Recompute);
-            }
-            if query_resp.submitted {
-                let shift = ui.input(|i| i.modifiers.shift);
-                event = Some(if shift { FindReplaceEvent::Prev } else { FindReplaceEvent::Next });
-            }
+    let modal = Area::new(egui::Id::NULL.with("textcraft_find_overlay"))
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .movable(true)
+        .constrain(true)
+        .default_pos(default_pos)
+        .show(ctx, |ui| {
+            let frame = Frame::NONE
+                .fill(opaque_bg)
+                .stroke(Stroke::new(1.0, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(120) })
+                .inner_margin(Margin::same(10));
+            frame.show(ui, |ui| {
+                ui.set_width(card_w - 20.0);
+                let _ = Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                    let _ = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        let query_resp = TextField::search("Find", Bind::bound(&mut state.query))
+                            .placeholder("Search…")
+                            .width_chars(24)
+                            .keeps_on_escape()
+                            .show(ui);
+                        if state.focus_query {
+                            query_resp.response.request_focus();
+                            state.focus_query = false;
+                        }
+                        if !query_resp.events.is_empty() {
+                            event = Some(FindReplaceEvent::Recompute);
+                        }
+                        if query_resp.submitted {
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            event = Some(if shift { FindReplaceEvent::Prev } else { FindReplaceEvent::Next });
+                        }
 
-            if !ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive)).tooltip("Match case").show(ui).events.is_empty() {
-                event = Some(FindReplaceEvent::Recompute);
-            }
-            if !ToggleButton::new("Word", Bind::bound(&mut state.options.whole_word)).tooltip("Match whole word").show(ui).events.is_empty() {
-                event = Some(FindReplaceEvent::Recompute);
-            }
+                        if Button::new("Prev").variant(Variant::GHOST).tooltip("Previous Match (Shift+Enter)").show(ui).clicked() {
+                            event = Some(FindReplaceEvent::Prev);
+                        }
+                        if Button::new("Next").variant(Variant::GHOST).tooltip("Next Match (Enter)").show(ui).clicked() {
+                            event = Some(FindReplaceEvent::Next);
+                        }
+                        let _ = ToggleButton::new("Replace", Bind::bound(&mut state.show_replace)).tooltip("Show Replace controls").show(ui);
 
-            let mode_label = match state.options.mode {
-                SearchMode::Literal => "Literal",
-                SearchMode::Extended => r"Extended (\n)",
-                SearchMode::Regex => "Regex",
-            };
-            if Button::new(mode_label).tooltip("Cycle Literal / Extended / Regex").show(ui).clicked() {
-                state.options.mode = match state.options.mode {
-                    SearchMode::Literal => SearchMode::Extended,
-                    SearchMode::Extended => SearchMode::Regex,
-                    SearchMode::Regex => SearchMode::Literal,
-                };
-                event = Some(FindReplaceEvent::Recompute);
-            }
+                        if IconButton::new(IconId::new("close")).label("Close Find").tooltip("Close (Esc)").show(ui).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            event = Some(FindReplaceEvent::Close);
+                        }
+                    });
 
-            let _ = Divider::vertical().show(ui);
+                    let _ = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        if !ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive)).tooltip("Match case").show(ui).events.is_empty() {
+                            event = Some(FindReplaceEvent::Recompute);
+                        }
+                        if !ToggleButton::new("Word", Bind::bound(&mut state.options.whole_word))
+                            .tooltip("Match whole word")
+                            .show(ui)
+                            .events
+                            .is_empty()
+                        {
+                            event = Some(FindReplaceEvent::Recompute);
+                        }
+                        let mode_label = match state.options.mode {
+                            SearchMode::Literal => "Literal",
+                            SearchMode::Extended => r"Ext (\n)",
+                            SearchMode::Regex => "Regex",
+                        };
+                        if Button::new(mode_label).tooltip("Cycle Literal / Extended / Regex").show(ui).clicked() {
+                            state.options.mode = match state.options.mode {
+                                SearchMode::Literal => SearchMode::Extended,
+                                SearchMode::Extended => SearchMode::Regex,
+                                SearchMode::Regex => SearchMode::Literal,
+                            };
+                            event = Some(FindReplaceEvent::Recompute);
+                        }
 
-            if Button::new("Prev").variant(Variant::GHOST).tooltip("Previous Match (Shift+Enter)").show(ui).clicked() {
-                event = Some(FindReplaceEvent::Prev);
-            }
-            if Button::new("Next").variant(Variant::GHOST).tooltip("Next Match (Enter)").show(ui).clicked() {
-                event = Some(FindReplaceEvent::Next);
-            }
+                        let _ = Divider::vertical().show(ui);
+                        let has_query = !state.query.is_empty();
+                        if Button::new("Mark All")
+                            .variant(Variant::GHOST)
+                            .enabled(has_query)
+                            .tooltip("Bookmark all matching lines")
+                            .show(ui)
+                            .clicked()
+                        {
+                            event = Some(FindReplaceEvent::BookmarkAll);
+                        }
+                        if Button::new("Extract")
+                            .variant(Variant::GHOST)
+                            .enabled(has_query)
+                            .tooltip("Extract matching lines into a new tab")
+                            .show(ui)
+                            .clicked()
+                        {
+                            event = Some(FindReplaceEvent::ExtractLines);
+                        }
+                        if Button::new("Filter")
+                            .variant(Variant::GHOST)
+                            .enabled(has_query && !read_only)
+                            .tooltip("Keep only matching lines (undoable with Ctrl+Z)")
+                            .show(ui)
+                            .clicked()
+                        {
+                            event = Some(FindReplaceEvent::FilterKeepMatching);
+                        }
 
-            let _ = ToggleButton::new("Replace", Bind::bound(&mut state.show_replace)).tooltip("Show Replace controls").show(ui);
-            let has_query = !state.query.is_empty();
-            if Button::new("Mark All").variant(Variant::GHOST).enabled(has_query).tooltip("Bookmark all matching lines").show(ui).clicked() {
-                event = Some(FindReplaceEvent::BookmarkAll);
-            }
-            if Button::new("Extract").variant(Variant::GHOST).enabled(has_query).tooltip("Extract matching lines into a new tab").show(ui).clicked() {
-                event = Some(FindReplaceEvent::ExtractLines);
-            }
-            if Button::new("Filter")
-                .variant(Variant::GHOST)
-                .enabled(has_query && !read_only)
-                .tooltip("Keep only matching lines (undoable with Ctrl+Z)")
-                .show(ui)
-                .clicked()
-            {
-                event = Some(FindReplaceEvent::FilterKeepMatching);
-            }
+                        match (&state.error, state.matches.len(), state.active_match) {
+                            (Some(err), _, _) => {
+                                let _ = Text::new(format!("Error: {err}")).tone(Tone::Bad).elide(Elide::End).show(ui);
+                            }
+                            (None, 0, _) if state.query.is_empty() => {}
+                            (None, 0, _) => {
+                                let _ = Text::new("0").shade(Shade::Muted).show(ui);
+                            }
+                            (None, total, Some(idx)) => {
+                                let suffix = if state.truncated { "+" } else { "" };
+                                let _ = Text::new(format!("{}/{total}{suffix}", idx + 1)).shade(Shade::Muted).show(ui);
+                            }
+                            (None, total, None) => {
+                                let suffix = if state.truncated { "+" } else { "" };
+                                let _ = Text::new(format!("{total}{suffix}")).shade(Shade::Muted).show(ui);
+                            }
+                        }
+                    });
 
-            match (&state.error, state.matches.len(), state.active_match) {
-                (Some(err), _, _) => {
-                    let _ = Text::new(format!("Error: {err}")).tone(Tone::Bad).elide(Elide::End).show(ui);
-                }
-                (None, 0, _) if state.query.is_empty() => {}
-                (None, 0, _) => {
-                    let _ = Text::new("0 matches").shade(Shade::Muted).show(ui);
-                }
-                (None, total, Some(idx)) => {
-                    let suffix = if state.truncated { "+" } else { "" };
-                    let _ = Text::new(format!("{} / {total}{suffix}", idx + 1)).shade(Shade::Muted).show(ui);
-                }
-                (None, total, None) => {
-                    let suffix = if state.truncated { "+" } else { "" };
-                    let _ = Text::new(format!("{total}{suffix} matches")).shade(Shade::Muted).show(ui);
-                }
-            }
-
-            if IconButton::new(IconId::new("close")).label("Close Find Bar").tooltip("Close (Esc)").show(ui).clicked()
-                || ui.input(|i| i.key_pressed(Key::Escape))
-            {
-                event = Some(FindReplaceEvent::Close);
-            }
-        });
-
-        if state.show_replace {
-            let _ = Bar::new("Replace", BarKind::Options).show(ui, |ui, _| {
-                let _ = TextField::new("Replace", Bind::bound(&mut state.replacement)).placeholder("Replace with…").width_chars(28).show(ui);
-                if Button::new("Replace").enabled(!read_only).show(ui).clicked() {
-                    event = Some(FindReplaceEvent::ReplaceOne);
-                }
-                if Button::new("Replace All").enabled(!read_only).show(ui).clicked() {
-                    event = Some(FindReplaceEvent::ReplaceAll);
-                }
+                    if state.show_replace {
+                        let _ = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                            let _ =
+                                TextField::new("Replace", Bind::bound(&mut state.replacement)).placeholder("Replace with…").width_chars(24).show(ui);
+                            if Button::new("Replace").enabled(!read_only).show(ui).clicked() {
+                                event = Some(FindReplaceEvent::ReplaceOne);
+                            }
+                            if Button::new("Replace All").enabled(!read_only).show(ui).clicked() {
+                                event = Some(FindReplaceEvent::ReplaceAll);
+                            }
+                        });
+                    }
+                });
             });
-        }
-    });
+        });
+    ctx.move_to_top(modal.response.layer_id);
 
     event
 }
 
-/// State for the quick Go-to-Line bar (`Ctrl+G`).
+/// State for the quick Go-to-Line popup (`Ctrl+G`).
 #[derive(Default)]
 pub struct GoToLineState {
-    /// Whether the Go-to-Line bar is visible.
+    /// Whether the Go-to-Line popup is visible.
     pub open: bool,
     /// One-based line number text input.
     pub input: String,
@@ -185,30 +236,53 @@ pub struct GoToLineState {
     pub focus_input: bool,
 }
 
-/// Renders the inline Go-to-Line bar and returns a zero-based line index when submitted.
-pub fn show_goto_line_bar(ui: &mut Ui, state: &mut GoToLineState, max_lines: usize) -> Option<usize> {
+/// Renders the floating top-center Go-to-Line card and returns a zero-based line index when submitted.
+pub fn show_goto_line_overlay(ctx: &egui::Context, state: &mut GoToLineState, max_lines: usize, palette: &EditorPalette) -> Option<usize> {
     if !state.open {
         return None;
     }
     let mut target = None;
-    let _ = Bar::new("Go to Line", BarKind::Options).show(ui, |ui, _| {
-        let _ = Text::new(format!("Go to line (1..={max_lines})")).shade(Shade::Muted).show(ui);
-        let resp = TextField::new("Line number", Bind::bound(&mut state.input)).width_chars(10).show(ui);
-        if state.focus_input {
-            resp.response.request_focus();
-            state.focus_input = false;
-        }
-        let submit = Button::new("Go").variant(Variant::PRIMARY).show(ui).clicked() || resp.submitted;
-        if submit && let Ok(one_based) = state.input.trim().parse::<usize>() {
-            target = Some(one_based.saturating_sub(1).min(max_lines.saturating_sub(1)));
-            state.open = false;
-        }
-        if IconButton::new(IconId::new("close")).label("Close Go to Line").tooltip("Close (Esc)").show(ui).clicked()
-            || ui.input(|i| i.key_pressed(Key::Escape))
-        {
-            state.open = false;
-        }
-    });
+    let screen = ctx.content_rect();
+    let card_w = 340.0f32.min((screen.width() - 32.0).max(260.0));
+    let default_pos = Pos2::new((screen.min.x + (screen.width() - card_w) * 0.5).round(), screen.min.y + 74.0);
+    let opaque_bg = Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b());
+
+    let modal = Area::new(egui::Id::NULL.with("textcraft_goto_overlay"))
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .movable(true)
+        .constrain(true)
+        .default_pos(default_pos)
+        .show(ctx, |ui| {
+            let frame = Frame::NONE
+                .fill(opaque_bg)
+                .stroke(Stroke::new(1.0, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(120) })
+                .inner_margin(Margin::same(10));
+            frame.show(ui, |ui| {
+                let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    let _ = Text::new(format!("Line (1..={max_lines})")).shade(Shade::Muted).show(ui);
+                    let resp = TextField::new("Line number", Bind::bound(&mut state.input)).width_chars(10).keeps_on_escape().show(ui);
+                    if state.focus_input {
+                        resp.response.request_focus();
+                        state.focus_input = false;
+                    }
+                    let submit = Button::new("Go").variant(Variant::PRIMARY).show(ui).clicked() || resp.submitted;
+                    if submit && let Ok(one_based) = state.input.trim().parse::<usize>() {
+                        target = Some(one_based.saturating_sub(1).min(max_lines.saturating_sub(1)));
+                        state.open = false;
+                    }
+                    if IconButton::new(IconId::new("close")).label("Close Go to Line").tooltip("Close (Esc)").show(ui).clicked()
+                        || ui.input(|i| i.key_pressed(Key::Escape))
+                    {
+                        state.open = false;
+                    }
+                });
+            });
+        });
+    ctx.move_to_top(modal.response.layer_id);
+
     target
 }
 
