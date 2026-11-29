@@ -292,14 +292,14 @@
 	ArtCraft Suite Theme	ArtCraft 套件主题
 	Shared color palette synchronized across all ArtCraft apps.	在所有 ArtCraft 套件应用之间实时同步的共享主题色板。
 	Accent Color	强调色
-	Override the theme accent ramp with automatic WCAG contrast checks.	自定义全局强调色，并自动通过 WCAG 对比度校验。
-	Theme Default	主题默认
-	ArtCraft Blue	ArtCraft 蓝
-	Stationery Teal	文具青绿
-	Emerald	翡翠绿
-	Persimmon	柿子橙
-	Violet	紫罗兰
-	Crimson	绯红
+	Unified highlight color across active tabs, switches, menus, and carets.	统一应用于激活标签页指示条、开关、菜单悬停与光标的全局强调色。
+	Monochrome	极简炭黑
+	Slate	冷岩灰
+	Stationery Teal	墨青
+	Indigo	深靛蓝
+	Sage	松林绿
+	Terracotta	陶土橙
+	Rose	绛红
 	Interface & Accessibility	界面与辅助功能
 	Language	界面语言
 	Choose the display language for menus, settings, and dialogs.	选择菜单、设置与界面的显示语言（切换后即时生效）。
@@ -309,6 +309,8 @@
 	Compact	紧凑
 	Comfortable	舒适
 	Boost text and border contrast for improved legibility.	提升文字与边框对比度，增强极端光线下的可读性。
+	Show Status Bar	显示底部状态栏
+	Display cursor coordinates, document stats, encoding, EOL, and language pickers at the bottom.	在窗口底部显示光标行列、字数统计、编码、换行符与语法语言快捷入口。
 	Typography	排版与字体
 	Editor Font Family	编辑器等宽字体
 	Choose an OS-installed monospace font for the editor canvas.	从本机已安装的等宽字体中选择编辑器渲染字体。
@@ -317,37 +319,93 @@
 	Editor monospace typography size (9–32 pt).	编辑器等宽字体大小（9–32 pt）。
 	Decrease Font Size	减小字号
 	Increase Font Size	增大字号
-	Reset	重置
 	Reset to 14 pt	重置为 14 pt
 	Line Height	行高
-	Vertical spacing multiplier between editor lines.	编辑器相邻两行之间的垂直行距倍率。
-	Compact (1.25×)	紧凑 (1.25×)
-	Standard (1.48×)	标准 (1.48×)
-	Relaxed (1.65×)	宽松 (1.65×)
-	Spacious (1.85×)	超宽 (1.85×)
-	Formatting & Guides	格式与辅助线
-	Tab Width	制表符宽度
-	Number of spaces displayed per indentation stop.	每个缩进层级对应的空格宽度。
-	2 spaces	2 个空格
-	4 spaces	4 个空格
-	8 spaces	8 个空格
+	Vertical spacing multiplier between editor lines (1.15×–2.20×).	编辑器相邻两行之间的垂直行距倍率（1.15×–2.20×）。
+	Decrease Line Height	减小行高
+	Increase Line Height	增大行高
+	Reset to 1.48×	重置为 1.48×
+	Display & Guides	显示与参考线
 	Wrap long lines within the editor viewport width.	超长行自动按编辑器视口宽度折行显示。
 	Line Numbers	显示行号
 	Show the line-number and code-folding gutter.	在左侧显示行号与代码折叠槽。
+	Relative Line Numbers	相对行号
+	Show relative distance from the active cursor line in the gutter.	在行号栏显示各行距当前光标行的相对偏移（当前行保留绝对行号）。
+	Highlight Current Line	高亮当前行
+	Tint the background behind lines containing an active cursor.	为光标所在行添加柔和背景高亮，便于快速定位。
+	Highlight Matching Brackets	括号匹配高亮
+	Outline matching parentheses, square brackets, and braces adjacent to the caret.	光标贴近圆括号、方括号或花括号时自动高亮配对括号。
+	Indent Guides	缩进参考线
+	Draw subtle vertical hairlines at each indentation level.	在每级缩进位置绘制淡色垂直参考线，辅助对齐代码块。
 	Show Whitespace	显示空白字符
 	Render subtle dots and arrows for spaces and tab characters.	以柔和圆点与箭头标示空格和制表符。
+	Off	关闭
+	All	全部
+	Column Ruler	列标尺参考线
+	Draw a vertical guideline at a fixed column width (0 = off, typical 80 / 100 / 120).	在固定列宽处绘制垂直标尺线（0 为关闭，常用 80 / 100 / 120 列）。
+	Decrease Ruler Column	减小标尺列宽
+	Increase Ruler Column	增大标尺列宽
+	Turn Off Ruler	关闭列标尺
+	Scroll Beyond Last Line	允许滚动超过末行
+	Allow vertical scrolling comfortably past the final line of a document.	允许将文档末尾继续向上滚动到视口中部，提升底部编辑舒适度。
+	Cursor & Editing	光标与编辑行为
+	Cursor Style	光标样式
+	Choose the caret shape drawn in the editor.	选择编辑器中渲染的光标形态。
+	Line	细线
+	Block	方块
+	Underline	下划线
+	Cursor Width	光标粗细
+	Stroke thickness for Line cursor style (1–4 px).	细线光标模式下的线条像素宽度（1–4 px）。
+	Thinner Cursor	变细光标
+	Wider Cursor	变粗光标
+	Reset to 2 px	重置为 2 px
+	Auto Indent	回车自动缩进
+	Preserve leading indentation automatically when pressing Enter.	按下 Enter 换行时自动继承当前行的前导缩进空白。
+	Auto-Close Brackets & Quotes	自动闭合括号与引号
+	Automatically insert matching closing brackets or quotes, and wrap active selections.	输入左括号或引号时自动补全配对符号；有选区时自动包裹选中内容。
+	Tab Width	制表符宽度
+	Number of spaces displayed per indentation stop.	每个缩进层级对应的空格宽度。
 	Insert Spaces for Tab	用空格替代制表符
 	Insert soft spaces instead of a literal tab character when pressing Tab.	按下 Tab 键时自动插入空格而非制表符。
+	Files & Saving	文件与保存
+	New File Defaults	新建文件默认值
+	Default Line Ending	默认换行符
+	Line ending style applied to newly created untitled documents.	新建空白标签页时默认使用的行尾换行符格式。
+	Default Encoding	默认文件编码
+	Character encoding used when saving newly created documents.	新建文档保存时默认使用的字符编码。
+	Save Hygiene	保存时格式化
+	Trim Trailing Whitespace on Save	保存时去除行尾空白
+	Automatically remove trailing spaces and tabs from every line before writing to disk.	写入磁盘前自动清理每行末尾多余的空格与制表符。
+	Ensure Final Newline on Save	保存时自动补齐末尾换行
+	Guarantee non-empty files end with a trailing line ending when saved.	保存非空文件时确保文件末尾包含标准换行符。
+	Session & History	会话与历史记录
+	Restore Previous Session on Startup	启动时恢复上次会话
+	Reopen previously active tabs and recover unsaved drafts on launch.	下次启动时自动重新打开上次的标签页并恢复未保存草稿。
+	Auto-Save on Focus Loss	失焦时自动保存
+	Automatically save modified files that already exist on disk when switching away from TextCraft.	切换离开 TextCraft 窗口时，自动保存已关联磁盘路径的已修改文件。
+	Recent Files History	最近打开文件记录
+	Manage the list of recently opened files shown under File -> Open Recent.	管理“文件 -> 最近打开的文件”菜单中的历史记录。
+	{count} files	{count} 个文件
+	Clear Recent	清空记录
+	Cleared recent files	已清空最近打开文件记录
 	Split View & Navigation	分屏与导航
+	Sync Scroll Across Split Panes	分屏同步滚动
 	Synchronize vertical scroll offsets across side-by-side panes.	多栏分屏阅读对比时保持纵向滚动位置同步。
-	Show the collapsible workspace folder explorer sidebar (Ctrl+B).	显示左侧可折叠的工作区目录浏览器（Ctrl+B）。
-	Performance Safeguards	大文件与性能保护
-	Large File Protection	大文件保护模式
-	Auto-activates above 16 MiB with zero-copy Rope streaming search and 8,192-char line slicing.	文件超过 16 MiB 时自动启用零拷贝 Rope 流式搜索与 8,192 字符行切片保护。
-	Automatic · 16 MiB	自动 · 16 MiB
 	Drag-to-Split Gestures	拖拽标签分屏
 	Drag any tab toward a pane edge to split directly from the tab bar; drag back to merge.	拖出任意标签页到边缘即可就地分屏，拖回另一栏标签栏自动合并。
-	Enabled	已启用
+	Performance & External Changes	性能保护与外部变更
+	Large File Protection Threshold	大文件保护阈值
+	Auto-activates zero-copy streaming and syntax bypass above this file size (4–128 MiB).	超过该体积时自动切换零拷贝流式搜索与轻量高亮保护（4–128 MiB）。
+	Lower Threshold	调低阈值
+	Raise Threshold	调高阈值
+	Reset to 16 MiB	重置为 16 MiB
+	External File Changes	外部文件变更策略
+	Action taken when an open file is modified outside TextCraft.	已打开的文件被外部程序修改时的默认处理方式。
+	Prompt	提示重载
+	Auto Reload	自动重载
+	Ignore	忽略
+	Reloaded modified file from disk	已自动从磁盘重载外部修改的文件
+	System & Updates	系统与更新
 	Windows Explorer Context Menu	Windows 资源管理器右键菜单
 	Context Menu Status	右键菜单状态
 	Adds "{label}" under HKCU (no admin required) to Windows Explorer.	在当前用户注册表 (HKCU) 添加“{label}”右键入口（无需管理员权限）。
@@ -363,6 +421,16 @@
 	Plain text, Markdown, logs, CSV/TSV, JSON, TOML, YAML, INI, XML, and common source files (binary/media files untouched).	仅针对纯文本、Markdown、日志、CSV/TSV、JSON、TOML、YAML、INI、XML 及常见源码格式生效（不污染二进制与媒体文件）。
 	{count} formats	{count} 种格式
 	Active command: {cmd}	当前命令：{cmd}
+	Updates & Maintenance	应用更新与维护
+	Application Updates	应用内更新
+	Checks official GitHub Releases (tzhaos/textcraft) with SHA-256 verification.	从官方 GitHub Releases（tzhaos/textcraft）检查新版本并执行 SHA-256 完整性校验。
+	Check for Updates on Startup	启动时自动检查更新
+	Quietly check for new TextCraft releases in the background when launching.	应用启动时在后台静默检查 TextCraft 新版本。
+	Reset All Settings	恢复全部默认设置
+	Restore typography, editor guides, file defaults, and workspace preferences to factory values.	将字体排版、编辑器参考线、文件默认值与工作区偏好全部恢复为出厂设置。
+	Reset Defaults	恢复默认
+	Confirm Reset	确认恢复默认
+	Restored default settings	已恢复全部默认设置
 	Format	格式
 	Format & Align	格式化与对齐
 	Format JSON (Pretty)	格式化 JSON（美化）

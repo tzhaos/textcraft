@@ -3,9 +3,11 @@
 
 use egui::{Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Order, Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
 
+use crate::context_menus::close_context_menu;
 use crate::i18n::tr;
+use crate::menu_bar::close_menu_bar;
 use crate::palette::EditorPalette;
-use crate::ui_kit::{UiRadius, UiType, paint_checkmark, paint_down_chevron, paint_smooth_rounded_rect, update_temp_state};
+use crate::ui_kit::{UiRadius, UiType, compute_rect_popup_pos, paint_checkmark, paint_down_chevron, paint_smooth_rounded_rect, update_temp_state};
 
 const ROW_HEIGHT: f32 = 31.0;
 const HEADING_HEIGHT: f32 = 24.0;
@@ -119,8 +121,10 @@ pub fn is_dropdown_open(ctx: &egui::Context, id_salt: &str) -> bool {
     ctx.data(|d| d.get_temp::<DropdownOverlayState>(state_id())).is_some_and(|s| s.open_id.as_deref() == Some(id_salt))
 }
 
-/// Toggles the open state of the dropdown identified by `id_salt`, closing any other open dropdown.
+/// Toggles the open state of the dropdown identified by `id_salt`, closing any other open popup.
 pub fn toggle_dropdown(ctx: &egui::Context, id_salt: &str) {
+    close_menu_bar(ctx);
+    close_context_menu(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
     update_temp_state::<DropdownOverlayState, ()>(ctx, state_id(), |state| {
         if state.open_id.as_deref() == Some(id_salt) {
@@ -166,7 +170,7 @@ pub fn show_select_dropdown(
         id_salt,
         anchor_rect: trigger_rect,
         placement: PopupPlacement::Below,
-        highlight: RowHighlight::Soft,
+        highlight: RowHighlight::Accent,
         min_width: trigger_rect.width().max(196.0),
         searchable,
         search_placeholder: tr("Filter…"),
@@ -244,26 +248,14 @@ pub fn show_dropdown_popup<T: Clone>(
     let search_h = if cfg.searchable { 38.0 } else { 0.0 };
     let est_card_h = list_h + search_h + 14.0;
 
-    let x = (cfg.anchor_rect.max.x - card_w).clamp(screen.min.x + 8.0, (screen.max.x - card_w - 8.0).max(screen.min.x + 8.0));
-    let place_above = match cfg.placement {
-        PopupPlacement::Above => true,
-        PopupPlacement::Below => {
-            let room_below = screen.max.y - cfg.anchor_rect.max.y - POPUP_GAP - 8.0;
-            let room_above = cfg.anchor_rect.min.y - screen.min.y - POPUP_GAP - 8.0;
-            room_below < est_card_h && room_above > room_below
-        }
-    };
-    let y = if place_above {
-        (cfg.anchor_rect.min.y - POPUP_GAP - est_card_h).clamp(screen.min.y + 8.0, (screen.max.y - est_card_h - 8.0).max(screen.min.y + 8.0))
-    } else {
-        (cfg.anchor_rect.max.y + POPUP_GAP).clamp(screen.min.y + 8.0, (screen.max.y - est_card_h - 8.0).max(screen.min.y + 8.0))
-    };
+    let prefer_above = matches!(cfg.placement, PopupPlacement::Above);
+    let popup_pos = compute_rect_popup_pos(cfg.anchor_rect, Vec2::new(card_w, est_card_h), screen, prefer_above, true, POPUP_GAP);
 
     let shadow_alpha = if palette.is_dark { 130 } else { 36 };
     let popup_area = Area::new(Id::NULL.with(("textcraft_rounded_dropdown_popup", cfg.id_salt)))
         .order(Order::Tooltip)
         .fade_in(false)
-        .fixed_pos(Pos2::new(x.round(), y.round()))
+        .fixed_pos(popup_pos)
         .show(ctx, |ui| {
             let frame = Frame::NONE
                 .fill(palette.card_bg)
@@ -348,8 +340,7 @@ pub fn show_dropdown_popup<T: Clone>(
                                         let highlighted = resp.hovered() || active_vis_idx == Some(vis_idx);
                                         let (row_fill, ink_color) = if highlighted {
                                             match cfg.highlight {
-                                                RowHighlight::Soft => (Some(palette.card_row_hover_bg), palette.text_normal),
-                                                RowHighlight::Accent => (Some(palette.caret), Color32::WHITE),
+                                                RowHighlight::Soft | RowHighlight::Accent => (Some(palette.menu_hover_bg), palette.text_normal),
                                             }
                                         } else {
                                             (None, palette.text_normal)
@@ -365,7 +356,7 @@ pub fn show_dropdown_popup<T: Clone>(
                                             ink_color,
                                         );
                                         if *checked {
-                                            paint_checkmark(ui.painter(), Pos2::new(rect.max.x - 16.0, rect.center().y), ink_color);
+                                            paint_checkmark(ui.painter(), Pos2::new(rect.max.x - 16.0, rect.center().y), palette.accent_solid);
                                         }
                                         if resp.clicked() {
                                             chosen = Some(value.clone());

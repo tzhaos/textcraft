@@ -2,7 +2,7 @@
 //! and lock-safe temporary state helpers shared across all TextCraft UI surfaces.
 
 use egui::epaint::PathShape;
-use egui::{Color32, Context, FontId, Id, Pos2, Rect, Stroke, StrokeKind};
+use egui::{Color32, Context, FontId, Id, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 /// Unified proportional typography scale calibrated for crisp CJK + Latin UI legibility.
 pub struct UiType;
@@ -101,6 +101,120 @@ pub fn paint_down_chevron(painter: &egui::Painter, center: Pos2, color: Color32)
     painter.line_segment([Pos2::new(center.x, center.y + 2.2), Pos2::new(center.x + 3.6, center.y - 1.6)], stroke);
 }
 
+/// Paints an optically centered vector minus (`−`) glyph with zero font-baseline drift.
+pub fn paint_minus_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let y = center.y.round() + 0.5;
+    painter.line_segment([Pos2::new((center.x - 4.5).round(), y), Pos2::new((center.x + 4.5).round(), y)], stroke);
+}
+
+/// Paints an optically centered vector plus (`+`) glyph with zero font-baseline drift.
+pub fn paint_plus_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let cx = center.x.round() + 0.5;
+    let cy = center.y.round() + 0.5;
+    painter.line_segment([Pos2::new((center.x - 4.5).round(), cy), Pos2::new((center.x + 4.5).round(), cy)], stroke);
+    painter.line_segment([Pos2::new(cx, (center.y - 4.5).round()), Pos2::new(cx, (center.y + 4.5).round())], stroke);
+}
+
+/// Paints a crisp monochrome counter-clockwise reset arrow centered at `center`.
+pub fn paint_reset_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    let r = 4.6_f32;
+    let steps = 14usize;
+    let start_angle = -std::f32::consts::FRAC_PI_2 - 0.55;
+    let sweep = std::f32::consts::TAU * 0.76;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start_angle + sweep * (i as f32 / steps as f32);
+        pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
+    }
+    painter.add(PathShape::line(pts, stroke));
+    let tip = Pos2::new(center.x + r * start_angle.cos(), center.y + r * start_angle.sin());
+    painter.line_segment([tip, Pos2::new(tip.x + 3.2, tip.y - 0.6)], stroke);
+    painter.line_segment([tip, Pos2::new(tip.x + 0.5, tip.y + 3.1)], stroke);
+}
+
+/// Safe viewport inset applied by all edge-aware floating menus and popups.
+pub const POPUP_VIEWPORT_MARGIN: f32 = 8.0;
+
+/// Computes an edge-aware screen origin for a point-anchored floating menu (right-click context menu).
+///
+/// Prefers opening down-and-right from `anchor`, flipping left when overflowing the right viewport
+/// edge and flipping up when overflowing the bottom edge (if more space is available above), then
+/// clamping cleanly inside `screen` with [`POPUP_VIEWPORT_MARGIN`].
+#[must_use]
+pub fn compute_point_popup_pos(anchor: Pos2, card_size: Vec2, screen: Rect) -> Pos2 {
+    let m = POPUP_VIEWPORT_MARGIN;
+    let min_x = screen.min.x + m;
+    let max_x = (screen.max.x - card_size.x - m).max(min_x);
+    let min_y = screen.min.y + m;
+    let max_y = (screen.max.y - card_size.y - m).max(min_y);
+
+    let room_right = screen.max.x - anchor.x - m;
+    let room_left = anchor.x - screen.min.x - m;
+    let raw_x = if room_right >= card_size.x || room_right >= room_left { anchor.x } else { anchor.x - card_size.x };
+
+    let room_below = screen.max.y - anchor.y - m;
+    let room_above = anchor.y - screen.min.y - m;
+    let raw_y = if room_below >= card_size.y || room_below >= room_above { anchor.y } else { anchor.y - card_size.y };
+
+    Pos2::new(raw_x.clamp(min_x, max_x).round(), raw_y.clamp(min_y, max_y).round())
+}
+
+/// Computes an edge-aware screen origin for a rect-anchored floating menu (MenuBar, Dropdown, Status Picker).
+///
+/// Automatically flips vertically (`Below` <-> `Above`) and horizontally (`Left` <-> `Right` alignment)
+/// when the preferred side overflows `screen`.
+#[must_use]
+pub fn compute_rect_popup_pos(anchor: Rect, card_size: Vec2, screen: Rect, prefer_above: bool, align_right: bool, gap: f32) -> Pos2 {
+    let m = POPUP_VIEWPORT_MARGIN;
+    let min_x = screen.min.x + m;
+    let max_x = (screen.max.x - card_size.x - m).max(min_x);
+    let min_y = screen.min.y + m;
+    let max_y = (screen.max.y - card_size.y - m).max(min_y);
+
+    let raw_x = if align_right {
+        let right_aligned = anchor.max.x - card_size.x;
+        if right_aligned < min_x && anchor.min.x + card_size.x <= screen.max.x - m { anchor.min.x } else { right_aligned }
+    } else {
+        let left_aligned = anchor.min.x;
+        if left_aligned + card_size.x > screen.max.x - m && anchor.max.x - card_size.x >= min_x { anchor.max.x - card_size.x } else { left_aligned }
+    };
+
+    let room_below = screen.max.y - anchor.max.y - gap - m;
+    let room_above = anchor.min.y - screen.min.y - gap - m;
+    let place_above =
+        if prefer_above { room_above >= card_size.y || room_above >= room_below } else { room_below < card_size.y && room_above > room_below };
+    let raw_y = if place_above { anchor.min.y - gap - card_size.y } else { anchor.max.y + gap };
+
+    Pos2::new(raw_x.clamp(min_x, max_x).round(), raw_y.clamp(min_y, max_y).round())
+}
+
+/// Computes an edge-aware screen origin for a nested submenu card next to `parent_card_rect`.
+///
+/// Prefers opening to the right of `parent_card_rect`, flipping cleanly to the left when near the
+/// right viewport edge, and flipping vertically when near the bottom viewport edge.
+#[must_use]
+pub fn compute_submenu_pos(parent_row_rect: Rect, parent_card_rect: Rect, sub_size: Vec2, screen: Rect) -> Pos2 {
+    let m = POPUP_VIEWPORT_MARGIN;
+    let gap = 3.0;
+    let min_x = screen.min.x + m;
+    let max_x = (screen.max.x - sub_size.x - m).max(min_x);
+    let min_y = screen.min.y + m;
+    let max_y = (screen.max.y - sub_size.y - m).max(min_y);
+
+    let right_x = parent_card_rect.max.x + gap;
+    let left_x = parent_card_rect.min.x - sub_size.x - gap;
+    let raw_x = if right_x + sub_size.x <= screen.max.x - m || left_x < min_x { right_x } else { left_x };
+
+    let down_y = parent_row_rect.min.y - 6.0;
+    let up_y = parent_row_rect.max.y + 6.0 - sub_size.y;
+    let raw_y = if down_y + sub_size.y <= screen.max.y - m { down_y } else { up_y };
+
+    Pos2::new(raw_x.clamp(min_x, max_x).round(), raw_y.clamp(min_y, max_y).round())
+}
+
 /// Strips legacy Windows `&` accelerator prefixes (`"&File"` -> `"File"`) while preserving literal `"&&"`.
 #[must_use]
 pub fn clean_menu_label(raw: &str) -> String {
@@ -133,7 +247,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::clean_menu_label;
+    use egui::{Pos2, Rect, Vec2};
+
+    use super::{clean_menu_label, compute_point_popup_pos, compute_rect_popup_pos, compute_submenu_pos};
 
     #[test]
     fn clean_menu_label_strips_accelerators_and_preserves_escaped_ampersand() {
@@ -141,5 +257,44 @@ mod tests {
         assert_eq!(clean_menu_label("Save &As…"), "Save As…");
         assert_eq!(clean_menu_label("Find && Replace"), "Find & Replace");
         assert_eq!(clean_menu_label("文件"), "文件");
+    }
+
+    #[test]
+    fn point_popup_flips_intelligently_near_all_four_edges() {
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 700.0));
+        let card = Vec2::new(220.0, 260.0);
+
+        // Center-left click opens down-and-right.
+        let p_tl = compute_point_popup_pos(Pos2::new(100.0, 100.0), card, screen);
+        assert_eq!(p_tl, Pos2::new(100.0, 100.0));
+
+        // Bottom-right corner click flips cleanly up-and-left inside safe margins.
+        let p_br = compute_point_popup_pos(Pos2::new(960.0, 660.0), card, screen);
+        assert_eq!(p_br, Pos2::new(740.0, 400.0));
+
+        // Top-right corner click flips left while staying downward.
+        let p_tr = compute_point_popup_pos(Pos2::new(920.0, 40.0), card, screen);
+        assert_eq!(p_tr, Pos2::new(700.0, 40.0));
+
+        // Bottom-left corner click flips up while staying rightward.
+        let p_bl = compute_point_popup_pos(Pos2::new(30.0, 640.0), card, screen);
+        assert_eq!(p_bl, Pos2::new(30.0, 380.0));
+    }
+
+    #[test]
+    fn rect_and_submenu_popups_flip_cleanly_at_viewport_bounds() {
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 700.0));
+        let anchor = Rect::from_min_size(Pos2::new(820.0, 660.0), Vec2::new(120.0, 24.0));
+        let card = Vec2::new(240.0, 200.0);
+        let pos = compute_rect_popup_pos(anchor, card, screen, false, false, 4.0);
+        assert!(pos.x + card.x <= screen.max.x - 8.0);
+        assert!(pos.y + card.y <= anchor.min.y);
+
+        let parent_card = Rect::from_min_size(Pos2::new(760.0, 420.0), Vec2::new(220.0, 240.0));
+        let parent_row = Rect::from_min_size(Pos2::new(766.0, 600.0), Vec2::new(208.0, 31.0));
+        let sub = Vec2::new(200.0, 140.0);
+        let sub_pos = compute_submenu_pos(parent_row, parent_card, sub, screen);
+        assert!(sub_pos.x < parent_card.min.x, "submenu should flip to left of parent card near right edge");
+        assert!(sub_pos.y + sub.y <= screen.max.y - 8.0, "submenu should stay above bottom edge");
     }
 }

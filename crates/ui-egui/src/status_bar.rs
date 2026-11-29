@@ -89,64 +89,76 @@ pub enum StatusBarEvent {
     ToggleWordWrap,
 }
 
+const STATUS_BAR_HEIGHT: f32 = 32.0;
+const STATUS_PILL_HEIGHT: f32 = 24.0;
+const STATUS_PILL_PAD_X: f32 = 9.0;
+const STATUS_SEP_PILL_GAP: f32 = 5.0;
+const STATUS_SEP_TEXT_GAP: f32 = 10.0;
+
 /// Render the vertically-symmetric bottom status strip and return any triggered event.
 pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &EditorPalette) -> Option<StatusBarEvent> {
     let slot_rect = ui.available_rect_before_wrap();
     if ui.is_sizing_pass() {
-        let _ = ui.allocate_exact_size(egui::Vec2::new(slot_rect.width().max(120.0), 31.0), egui::Sense::hover());
+        let _ = ui.allocate_exact_size(egui::Vec2::new(slot_rect.width().max(120.0), STATUS_BAR_HEIGHT), egui::Sense::hover());
         return None;
     }
 
-    // Center all status-bar items symmetrically inside the 30px strip below the 1px top hairline
-    // so every button hover pill has identical top and bottom breathing room (4px top / 4px bottom).
+    // Center all status-bar pills symmetrically on the exact visual strip midpoint (matching
+    // TitleBar's 24px pills inside a 32px even strip -> exact 4px top / 4px bottom outer margin).
     let inner_rect = egui::Rect::from_min_max(
-        egui::Pos2::new(slot_rect.min.x + 10.0, slot_rect.min.y + 1.0),
+        egui::Pos2::new(slot_rect.min.x + 10.0, slot_rect.min.y),
         egui::Pos2::new((slot_rect.max.x - 10.0).max(slot_rect.min.x + 10.0), slot_rect.max.y),
     );
-    let center_y = inner_rect.center().y;
-    let mut right_x = inner_rect.max.x;
+    let center_y = inner_rect.center().y.round();
+    let mut right_x = inner_rect.max.x.round();
     let mut event: Option<StatusBarEvent> = None;
 
     // Right-aligned status items (built right-to-left so caret width changes expand leftward with zero jitter).
     let zoom_label = format!("{}%", snap.zoom_pct);
-    paint_right_text(ui, &mut right_x, center_y, &zoom_label, 38.0, palette.text_muted);
-    advance_sep(ui, &mut right_x, center_y, 8.0, 8.0, palette);
+    paint_right_text(ui, &mut right_x, center_y, &zoom_label, 34.0, palette.text_muted);
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_PILL_GAP, palette);
 
     let wrap_label = if snap.word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
     let wrap_min_w = ui.fonts_mut(|f| {
         let font = UiType::proportional(UiType::STATUS);
         let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), font.clone(), palette.text_normal).size().x;
         let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), font, palette.text_normal).size().x;
-        a.max(b) + 16.0
+        (a.max(b) + STATUS_PILL_PAD_X * 2.0).round()
     });
-    let wrap_btn = show_pill_button(ui, &mut right_x, center_y, "status_wrap_btn", wrap_label, wrap_min_w, palette);
+    let wrap_btn = show_pill_button(
+        ui,
+        &mut right_x,
+        center_y,
+        &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: false },
+        palette,
+    );
     show_codex_tooltip_placed(ui, &wrap_btn, tr("Toggle Word Wrap"), Some("Alt+Z"), TooltipPlacement::Above, palette);
     if wrap_btn.clicked() {
         event = Some(StatusBarEvent::ToggleWordWrap);
     }
 
-    advance_sep(ui, &mut right_x, center_y, 8.0, 8.0, palette);
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_PILL_GAP, palette);
     if let Some(cmd) = show_language_picker(ui, &mut right_x, center_y, snap.language, palette) {
         event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    advance_sep(ui, &mut right_x, center_y, 8.0, 8.0, palette);
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_PILL_GAP, palette);
     if let Some(cmd) = show_eol_picker(ui, &mut right_x, center_y, snap.line_ending, palette) {
         event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    advance_sep(ui, &mut right_x, center_y, 8.0, 8.0, palette);
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_PILL_GAP, palette);
     if let Some(cmd) = show_encoding_picker(ui, &mut right_x, center_y, snap.encoding, snap.has_path, palette) {
         event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    advance_sep(ui, &mut right_x, center_y, 8.0, 10.0, palette);
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_TEXT_GAP, palette);
     let lines_s = snap.lines.to_string();
     let chars_s = snap.chars.to_string();
     let stats_label = tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)]);
     paint_right_text(ui, &mut right_x, center_y, &stats_label, 0.0, palette.text_muted);
 
-    advance_sep(ui, &mut right_x, center_y, 10.0, 10.0, palette);
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_TEXT_GAP, palette);
     let caret_label = format_caret_label(snap);
     paint_right_text(ui, &mut right_x, center_y, &caret_label, 0.0, palette.text_normal);
 
@@ -174,25 +186,35 @@ fn format_caret_label(snap: &StatusBarSnapshot<'_>) -> String {
 
 fn advance_sep(ui: &Ui, right_x: &mut f32, center_y: f32, gap_right: f32, gap_left: f32, palette: &EditorPalette) {
     *right_x -= gap_right;
+    let sep_x = right_x.round() - 0.5;
     ui.painter().line_segment(
-        [egui::Pos2::new(*right_x, center_y - 6.0), egui::Pos2::new(*right_x, center_y + 6.0)],
+        [egui::Pos2::new(sep_x, center_y - 6.0), egui::Pos2::new(sep_x, center_y + 6.0)],
         egui::Stroke::new(1.0, palette.gutter_divider),
     );
-    *right_x -= gap_left;
+    *right_x = right_x.round() - 1.0 - gap_left;
 }
 
-/// Crisp vertically-centered rounded-pill button on the status bar (exact 22px height -> 4px top & bottom).
-fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, id_salt: &str, text: &str, min_w: f32, palette: &EditorPalette) -> egui::Response {
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), UiType::proportional(UiType::STATUS), palette.text_normal));
-    let w = (galley.size().x + 16.0).max(min_w);
-    let h = 22.0;
-    let rect = egui::Rect::from_min_size(egui::Pos2::new(*right_x - w, (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
+struct PillBtnSpec<'a> {
+    id_salt: &'a str,
+    text: &'a str,
+    min_w: f32,
+    active: bool,
+}
+
+/// Crisp vertically-symmetric rounded-pill button on the status bar (exact 24px height -> 4px top & bottom).
+fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &PillBtnSpec<'_>, palette: &EditorPalette) -> egui::Response {
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(spec.text.to_owned(), UiType::proportional(UiType::STATUS), palette.text_normal));
+    let w = ((galley.size().x + STATUS_PILL_PAD_X * 2.0).round()).max(spec.min_w.round());
+    let h = STATUS_PILL_HEIGHT;
+    let rect = egui::Rect::from_min_size(egui::Pos2::new((*right_x - w).round(), (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
     *right_x = rect.min.x;
-    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let resp = ui.interact(rect, ui.make_persistent_id(spec.id_salt), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spec.text));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.chrome_hover_bg, egui::Stroke::NONE);
+    }
+    if spec.active || resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, egui::Stroke::NONE);
     }
     let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, palette.text_normal);
@@ -209,8 +231,9 @@ fn paint_right_text(ui: &Ui, right_x: &mut f32, center_y: f32, text: &str, min_w
 }
 
 fn show_language_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, lang: &str, palette: &EditorPalette) -> Option<Command> {
-    let btn = show_pill_button(ui, right_x, center_y, "status_lang_btn", lang, 44.0, palette);
-    if !is_dropdown_open(ui.ctx(), "status_syntax_language") {
+    let is_open = is_dropdown_open(ui.ctx(), "status_syntax_language");
+    let btn = show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_lang_btn", text: lang, min_w: 0.0, active: is_open }, palette);
+    if !is_open {
         show_codex_tooltip_placed(ui, &btn, tr("Syntax Language"), None, TooltipPlacement::Above, palette);
     }
     if btn.clicked() {
@@ -245,7 +268,7 @@ fn show_language_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, lang: &st
         id_salt: "status_syntax_language",
         anchor_rect: btn.rect,
         placement: PopupPlacement::Above,
-        highlight: RowHighlight::Soft,
+        highlight: RowHighlight::Accent,
         min_width: 248.0,
         searchable: true,
         search_placeholder: tr("Search languages…"),
@@ -254,8 +277,10 @@ fn show_language_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, lang: &st
 }
 
 fn show_eol_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, eol: LineEnding, palette: &EditorPalette) -> Option<Command> {
-    let btn = show_pill_button(ui, right_x, center_y, "status_eol_btn", eol.label(), 34.0, palette);
-    if !is_dropdown_open(ui.ctx(), "status_line_ending") {
+    let is_open = is_dropdown_open(ui.ctx(), "status_line_ending");
+    let btn =
+        show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_eol_btn", text: eol.label(), min_w: 0.0, active: is_open }, palette);
+    if !is_open {
         show_codex_tooltip_placed(ui, &btn, tr("Line Ending"), None, TooltipPlacement::Above, palette);
     }
     if btn.clicked() {
@@ -277,7 +302,7 @@ fn show_eol_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, eol: LineEndin
         id_salt: "status_line_ending",
         anchor_rect: btn.rect,
         placement: PopupPlacement::Above,
-        highlight: RowHighlight::Soft,
+        highlight: RowHighlight::Accent,
         min_width: 150.0,
         searchable: false,
         search_placeholder: "",
@@ -293,8 +318,10 @@ fn show_encoding_picker(
     has_path: bool,
     palette: &EditorPalette,
 ) -> Option<Command> {
-    let btn = show_pill_button(ui, right_x, center_y, "status_enc_btn", enc.label(), 44.0, palette);
-    if !is_dropdown_open(ui.ctx(), "status_encoding") {
+    let is_open = is_dropdown_open(ui.ctx(), "status_encoding");
+    let btn =
+        show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_enc_btn", text: enc.label(), min_w: 0.0, active: is_open }, palette);
+    if !is_open {
         show_codex_tooltip_placed(ui, &btn, tr("File Encoding"), None, TooltipPlacement::Above, palette);
     }
     if btn.clicked() {
@@ -328,7 +355,7 @@ fn show_encoding_picker(
         id_salt: "status_encoding",
         anchor_rect: btn.rect,
         placement: PopupPlacement::Above,
-        highlight: RowHighlight::Soft,
+        highlight: RowHighlight::Accent,
         min_width: 210.0,
         searchable: false,
         search_placeholder: "",

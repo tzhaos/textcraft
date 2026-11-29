@@ -9,8 +9,10 @@ use craft_theme::{
 use craft_theme_store::{SelectionChange, Store, StoreOptions, SuiteDir};
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
+use textcraft_buffer::LineEnding;
+use textcraft_encoding::TextEncoding;
 
-use crate::editor_view::EditorConfig;
+use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::i18n::LanguagePref;
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -19,7 +21,130 @@ const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 /// Maximum number of recently opened/saved files retained in `settings.json`.
 pub const MAX_RECENT_FILES: usize = 15;
 
-/// Serializable subset of [`EditorConfig`], typography/theme customization, and recent-files MRU history.
+/// Default line ending style for newly created untitled documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DefaultLineEndingPref {
+    /// Follow the host operating system (`CRLF` on Windows, `LF` on Unix/macOS).
+    #[default]
+    System,
+    /// Unix line feed (`\n`).
+    Lf,
+    /// Windows carriage-return + line feed (`\r\n`).
+    CrLf,
+}
+
+impl DefaultLineEndingPref {
+    /// Resolves this preference into a concrete [`LineEnding`].
+    #[must_use]
+    pub const fn resolve(self) -> LineEnding {
+        match self {
+            Self::System => {
+                #[cfg(windows)]
+                {
+                    LineEnding::CrLf
+                }
+                #[cfg(not(windows))]
+                {
+                    LineEnding::Lf
+                }
+            }
+            Self::Lf => LineEnding::Lf,
+            Self::CrLf => LineEnding::CrLf,
+        }
+    }
+}
+
+/// Default text encoding for newly created untitled documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DefaultEncodingPref {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Gb18030,
+    Utf16Le,
+}
+
+impl DefaultEncodingPref {
+    /// All selectable default encodings in Settings dropdown order.
+    pub const ALL: &'static [Self] = &[Self::Utf8, Self::Utf8Bom, Self::Gb18030, Self::Utf16Le];
+
+    /// Resolves this preference into a concrete [`TextEncoding`].
+    #[must_use]
+    pub const fn resolve(self) -> TextEncoding {
+        match self {
+            Self::Utf8 => TextEncoding::Utf8,
+            Self::Utf8Bom => TextEncoding::Utf8Bom,
+            Self::Gb18030 => TextEncoding::Gb18030,
+            Self::Utf16Le => TextEncoding::Utf16Le,
+        }
+    }
+
+    /// Display label matching [`TextEncoding::label`].
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.resolve().label()
+    }
+}
+
+/// How TextCraft responds when an open file is modified externally on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExternalChangePolicy {
+    /// Show a non-blocking banner offering Reload or Keep Current.
+    #[default]
+    Prompt,
+    /// Automatically reload unmodified buffers from disk; still prompt for dirty buffers.
+    AutoReload,
+    /// Ignore external disk change notifications.
+    Ignore,
+}
+
+/// Non-canvas application behavior preferences persisted in `settings.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppPreferences {
+    /// Show the bottom status bar.
+    pub show_status_bar: bool,
+    /// Default line ending for newly created tabs.
+    pub default_line_ending: DefaultLineEndingPref,
+    /// Default text encoding for newly created tabs.
+    pub default_encoding: DefaultEncodingPref,
+    /// Strip trailing spaces/tabs from every line right before saving.
+    pub trim_trailing_whitespace_on_save: bool,
+    /// Ensure non-empty files end with a trailing newline before saving.
+    pub ensure_final_newline_on_save: bool,
+    /// Restore previously open tabs & unsaved drafts on startup.
+    pub restore_session_on_startup: bool,
+    /// Automatically save modified files that already have an on-disk path when the window loses focus.
+    pub auto_save_on_focus_loss: bool,
+    /// Enable synchronized vertical scrolling across split panes.
+    pub sync_scroll: bool,
+    /// Allow dragging a tab toward a pane edge to split the workspace.
+    pub drag_to_split: bool,
+    /// How to handle external on-disk edits to open files.
+    pub external_change_policy: ExternalChangePolicy,
+    /// Automatically check GitHub Releases for updates in the background on startup.
+    pub auto_check_updates: bool,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            show_status_bar: true,
+            default_line_ending: DefaultLineEndingPref::System,
+            default_encoding: DefaultEncodingPref::Utf8,
+            trim_trailing_whitespace_on_save: false,
+            ensure_final_newline_on_save: false,
+            restore_session_on_startup: true,
+            auto_save_on_focus_loss: false,
+            sync_scroll: false,
+            drag_to_split: true,
+            external_change_policy: ExternalChangePolicy::Prompt,
+            auto_check_updates: true,
+        }
+    }
+}
+
+/// Serializable subset of [`EditorConfig`], [`AppPreferences`], typography/theme customization, and recent-files MRU history.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedSettings {
@@ -39,12 +164,36 @@ pub struct PersistedSettings {
     pub show_whitespace: bool,
     /// Show line-number gutter.
     pub show_gutter: bool,
+    /// Display relative line numbers in the gutter.
+    pub relative_line_numbers: bool,
+    /// Highlight the active cursor line background.
+    pub highlight_current_line: bool,
+    /// Highlight matching brackets adjacent to the caret.
+    pub highlight_matching_brackets: bool,
+    /// Render vertical indentation guide hairlines.
+    pub show_indent_guides: bool,
+    /// Optional vertical column ruler (`0` disables).
+    pub ruler_column: usize,
+    /// Allow scrolling comfortably beyond the last line.
+    pub scroll_past_end: bool,
+    /// Caret rendering geometry.
+    pub cursor_style: CursorStyle,
+    /// Caret width in pixels when `cursor_style == CursorStyle::Line`.
+    pub cursor_width: f32,
+    /// Auto-inherit leading indentation on `Enter`.
+    pub auto_indent: bool,
+    /// Auto-close matching brackets and quotes.
+    pub auto_close_brackets: bool,
     /// Wrap long lines to the editor viewport width.
     pub word_wrap: bool,
     /// Soft-tab width.
     pub tab_width: usize,
     /// Insert spaces on Tab.
     pub expand_tabs: bool,
+    /// Large file protection threshold in MiB (`4..=128`).
+    pub large_file_threshold_mib: usize,
+    /// Non-canvas application behavior preferences.
+    pub prefs: AppPreferences,
     /// Most-recently-used file paths (newest first).
     pub recent_files: Vec<PathBuf>,
 }
@@ -55,24 +204,37 @@ impl Default for PersistedSettings {
             font_size: 14.0,
             font_family: String::from("System Default"),
             line_height_scale: 1.48,
-            accent_preset: String::from("Theme Default"),
+            accent_preset: String::from("Monochrome"),
             ui_density: String::from("Compact"),
             language: String::from("system"),
             show_whitespace: false,
             show_gutter: true,
+            relative_line_numbers: false,
+            highlight_current_line: true,
+            highlight_matching_brackets: true,
+            show_indent_guides: true,
+            ruler_column: 0,
+            scroll_past_end: true,
+            cursor_style: CursorStyle::Line,
+            cursor_width: 2.0,
+            auto_indent: true,
+            auto_close_brackets: true,
             word_wrap: false,
             tab_width: 4,
             expand_tabs: true,
+            large_file_threshold_mib: 16,
+            prefs: AppPreferences::default(),
             recent_files: Vec::new(),
         }
     }
 }
 
 impl PersistedSettings {
-    /// Combines editor config, customization tokens, and recent files into a serializable settings struct.
+    /// Combines editor config, app preferences, customization tokens, and recent files into a serializable settings struct.
     #[must_use]
     pub fn from_state(
         c: EditorConfig,
+        prefs: AppPreferences,
         font_family: String,
         accent_preset: String,
         ui_density: Size,
@@ -91,9 +253,21 @@ impl PersistedSettings {
             language: language.as_code().to_owned(),
             show_whitespace: c.show_whitespace,
             show_gutter: c.show_gutter,
+            relative_line_numbers: c.relative_line_numbers,
+            highlight_current_line: c.highlight_current_line,
+            highlight_matching_brackets: c.highlight_matching_brackets,
+            show_indent_guides: c.show_indent_guides,
+            ruler_column: c.ruler_column,
+            scroll_past_end: c.scroll_past_end,
+            cursor_style: c.cursor_style,
+            cursor_width: c.cursor_width,
+            auto_indent: c.auto_indent,
+            auto_close_brackets: c.auto_close_brackets,
             word_wrap: c.word_wrap,
             tab_width: c.tab_width,
             expand_tabs: c.expand_tabs,
+            large_file_threshold_mib: c.large_file_threshold_mib.clamp(4, 128),
+            prefs,
             recent_files,
         }
     }
@@ -107,9 +281,20 @@ impl PersistedSettings {
             font_revision: 0,
             show_whitespace: self.show_whitespace,
             show_gutter: self.show_gutter,
+            relative_line_numbers: self.relative_line_numbers,
+            highlight_current_line: self.highlight_current_line,
+            highlight_matching_brackets: self.highlight_matching_brackets,
+            show_indent_guides: self.show_indent_guides,
+            ruler_column: if self.ruler_column == 0 { 0 } else { self.ruler_column.clamp(40, 200) },
+            scroll_past_end: self.scroll_past_end,
+            cursor_style: self.cursor_style,
+            cursor_width: self.cursor_width.clamp(1.0, 4.0),
+            auto_indent: self.auto_indent,
+            auto_close_brackets: self.auto_close_brackets,
             word_wrap: self.word_wrap,
             tab_width: self.tab_width.clamp(1, 16),
             expand_tabs: self.expand_tabs,
+            large_file_threshold_mib: self.large_file_threshold_mib.clamp(4, 128),
         }
     }
 
@@ -191,7 +376,7 @@ const TEXTCRAFT_SIZES_JSON: &[u8] = br#"{
         "radius.surface": 10.0,
         "size.bar.title": 34.0,
         "size.bar.tab": 32.0,
-        "size.bar.status": 31.0,
+        "size.bar.status": 32.0,
         "size.button": 26.0,
         "size.row.text": 20.0,
         "space.pad.chip": 3.0,

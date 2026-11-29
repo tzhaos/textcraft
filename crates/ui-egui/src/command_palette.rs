@@ -354,20 +354,19 @@ fn render_palette_list(
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
 
             let painter = ui.painter_at(rect);
-            if is_sel {
-                paint_smooth_rounded_rect(&painter, rect, UiRadius::CONTROL, palette.caret, Stroke::NONE);
-            } else if resp.hovered() {
-                paint_smooth_rounded_rect(&painter, rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
+            let highlighted = is_sel || resp.hovered();
+            if highlighted {
+                paint_smooth_rounded_rect(&painter, rect, UiRadius::CONTROL, palette.menu_hover_bg, Stroke::NONE);
             }
 
             let mid_y = rect.center().y;
-            let cat_color = if is_sel { Color32::from_rgba_unmultiplied(255, 255, 255, 210) } else { palette.text_muted };
+            let cat_color = palette.text_muted;
             let cat_text = format!("{}: ", tr(entry.category));
             let cat_galley = ui.fonts_mut(|f| f.layout_no_wrap(cat_text, row_font.clone(), cat_color));
             let cat_w = cat_galley.size().x;
             painter.galley(Pos2::new(rect.min.x + 12.0, mid_y - cat_galley.size().y * 0.5), cat_galley, cat_color);
 
-            let title_color = if is_sel { Color32::WHITE } else { palette.text_normal };
+            let title_color = palette.text_normal;
             let title_galley = ui.fonts_mut(|f| f.layout_no_wrap(tr(entry.title).to_owned(), row_font.clone(), title_color));
             painter.galley(Pos2::new(rect.min.x + 12.0 + cat_w, mid_y - title_galley.size().y * 0.5), title_galley, title_color);
 

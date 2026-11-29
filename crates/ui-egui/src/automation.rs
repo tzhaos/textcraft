@@ -134,6 +134,16 @@ impl UiDriver {
         self.settle(1);
     }
 
+    /// Right-clicks at logical screen coordinates `(x, y)` to open unified edge-aware context menus.
+    pub fn right_click_at(&mut self, x: f32, y: f32) {
+        self.app.record_diagnostic(LogCategory::UiAction, "automation.right_click", format!("({x:.1}, {y:.1})"));
+        let pos = Pos2::new(x, y);
+        self.step(vec![Event::PointerMoved(pos)]);
+        self.step(vec![Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        self.step(vec![Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        self.settle(2);
+    }
+
     /// Sends committed text input to the currently focused widget.
     pub fn send_text(&mut self, text: impl Into<String>) {
         let text = text.into();

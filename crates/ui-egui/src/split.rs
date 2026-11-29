@@ -213,6 +213,8 @@ pub struct SplitWorkspace {
     drag: Option<ActiveTabDrag>,
     /// When `true`, scrolling one pane propagates its vertical delta to all other panes.
     pub sync_scroll: bool,
+    /// When `true`, dragging a tab toward a pane edge triggers interactive drag-to-split overlays.
+    pub drag_to_split: bool,
 }
 
 impl SplitWorkspace {
@@ -222,7 +224,7 @@ impl SplitWorkspace {
         let first = PaneId(1);
         let mut panes = HashMap::new();
         panes.insert(first, PaneState::new(initial_tabs, active_doc));
-        Self { root: SplitNode::Leaf(first), active_pane: first, panes, next_id: 2, drag: None, sync_scroll: false }
+        Self { root: SplitNode::Leaf(first), active_pane: first, panes, next_id: 2, drag: None, sync_scroll: false, drag_to_split: true }
     }
 
     /// Number of currently open split groups (`>= 1`).
@@ -543,13 +545,16 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
     let mut events = pass.events;
     let scroll_deltas = pass.scroll_deltas;
     let geometries = pass.geometries;
-    if workspace.drag.is_none()
-        && let Some(started) = pass.drag_start
-    {
-        workspace.drag = Some(started);
+    if workspace.drag_to_split {
+        if workspace.drag.is_none()
+            && let Some(started) = pass.drag_start
+        {
+            workspace.drag = Some(started);
+        }
+        handle_tab_drag_hover_and_drop(ui, workspace, &geometries, ctx.palette, &mut events);
+    } else {
+        workspace.drag = None;
     }
-
-    handle_tab_drag_hover_and_drop(ui, workspace, &geometries, ctx.palette, &mut events);
 
     // Propagate vertical scroll deltas across split panes when Sync Scroll is enabled.
     if workspace.sync_scroll
@@ -902,10 +907,10 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
             tab
         });
 
-        // Paint a crisp 2px ArtCraft accent top bar on the active tab (bright blue on active pane,
-        // muted divider on inactive split panes).
+        // Paint a crisp 2px ArtCraft accent top bar on the active tab (unified accent_solid on
+        // active pane, muted divider on inactive split panes).
         if let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active_doc) {
-            let accent = if is_active_pane || !pass.is_split { palette.caret } else { palette.border };
+            let accent = if is_active_pane || !pass.is_split { palette.accent_solid } else { palette.border };
             let bar = Rect::from_min_size(tab_rect.min, Vec2::new(tab_rect.width(), 2.0));
             ui.painter().rect_filled(bar, 0.0, accent);
         }
@@ -970,12 +975,17 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         pass.drag_start = Some(ActiveTabDrag { source_pane: pane_id, doc_id: *doc_id, origin: pos, torn_out: false });
     }
 
-    // Track per-group tab right-click context menu target.
+    // Track per-group tab right-click context menu target and unified edge-aware trigger position.
     let mut ctx_target = saved_ctx_target;
+    let mut tab_ctx_trigger: Option<Pos2> = None;
+    let mut bar_ctx_trigger: Option<Pos2> = None;
+    let click_pos = ui.ctx().pointer_latest_pos().or_else(|| out.response.response.interact_pointer_pos()).unwrap_or(tab_bar_rect.center());
     if let Some(req) = &out.menu {
         ctx_target = Some(req.key);
+        tab_ctx_trigger = Some(click_pos);
     } else if out.response.response.secondary_clicked() {
         ctx_target = None;
+        bar_ctx_trigger = Some(click_pos);
     }
     if let Some(pane) = pass.panes.get_mut(&pane_id) {
         pane.tab_context_target = ctx_target;
@@ -993,10 +1003,10 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
             has_others: pass.ctx.documents.len() > 1,
             has_tabs_to_right: pos_in_group + 1 < tab_ids.len(),
         };
-        if let Some(action) = show_tab_context_menu(ui, &out.response.response, &info) {
+        if let Some(action) = show_tab_context_menu(ui, tab_ctx_trigger, &info, palette) {
             pass.events.push(SplitUiEvent::TabContext { pane: pane_id, action });
         }
-    } else if let Some(action) = show_tab_bar_context_menu(ui, &out.response.response) {
+    } else if let Some(action) = show_tab_bar_context_menu(ui, bar_ctx_trigger, palette) {
         pass.events.push(SplitUiEvent::TabBarContext { pane: pane_id, action });
     }
 

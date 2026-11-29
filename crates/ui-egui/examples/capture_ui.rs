@@ -178,8 +178,9 @@ fn main() -> ExitCode {
         }
     };
 
-    // 11. Popup regression check: open TitleBar `文件` dropdown menu in Light Chinese UI.
+    // 11. Popup regression check: open TitleBar `文件` dropdown menu and hover a row to verify unified accent hover.
     driver.click_at(34.0, 17.0);
+    let _ = driver.hover_at(90.0, 62.0);
     let menu_popup_report = match driver.capture_png(&out_dir.join("11_menu_popup_zh_light.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -188,8 +189,32 @@ fn main() -> ExitCode {
         }
     };
 
+    // 12. Status bar hover & bottom-right edge-aware context menu verification on editor canvas.
+    driver.press_key(egui::Key::Escape, egui::Modifiers::NONE);
+    driver.execute_command(Command::SwitchTab { index: 0 });
+    driver.execute_command(Command::SetReadOnly { read_only: false });
+    let _ = driver.hover_at(1035.0, 784.0);
+    let status_hover_report = match driver.capture_png(&out_dir.join("12_status_bar_hover_zh_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture status bar hover failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Right-click near bottom-right corner of the 1280x800 canvas so context menu flips up-and-left.
+    driver.right_click_at(1210.0, 720.0);
+    let _ = driver.hover_at(1080.0, 320.0);
+    let ctx_menu_report = match driver.capture_png(&out_dir.join("13_context_menu_edge_zh_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture context menu edge failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 11 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}",
+        "Captured 13 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
@@ -201,7 +226,9 @@ fn main() -> ExitCode {
         settings_report.violations.len(),
         settings_editor_report.violations.len(),
         settings_zh_report.violations.len(),
-        menu_popup_report.violations.len()
+        menu_popup_report.violations.len(),
+        status_hover_report.violations.len(),
+        ctx_menu_report.violations.len()
     );
 
     let combined = serde_json::json!({
@@ -216,7 +243,9 @@ fn main() -> ExitCode {
             settings_report,
             settings_editor_report,
             settings_zh_report,
-            menu_popup_report
+            menu_popup_report,
+            status_hover_report,
+            ctx_menu_report
         ],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use egui::text::LayoutJob;
 use egui::{Align2, Color32, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
+use serde::{Deserialize, Serialize};
 use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
 use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
@@ -51,7 +52,19 @@ pub enum EditorAction {
     Context(EditorContextAction),
 }
 
-/// Visual options for [`EditorView`].
+/// Caret geometry rendered in [`EditorView`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorStyle {
+    /// Crisp vertical I-beam bar (width controlled by `EditorConfig::cursor_width`).
+    #[default]
+    Line,
+    /// Translucent monospace character block.
+    Block,
+    /// Horizontal bar underneath the active character cell.
+    Underline,
+}
+
+/// Visual and behavioral options for [`EditorView`].
 #[derive(Clone, Copy, Debug)]
 pub struct EditorConfig {
     /// Monospace font size in logical points.
@@ -64,12 +77,34 @@ pub struct EditorConfig {
     pub show_whitespace: bool,
     /// Show the line-number gutter.
     pub show_gutter: bool,
+    /// Display relative line distances in the gutter (active line keeps its absolute number).
+    pub relative_line_numbers: bool,
+    /// Highlight the background of lines containing an active caret.
+    pub highlight_current_line: bool,
+    /// Highlight matching brackets (`()`, `[]`, `{}`) adjacent to the caret.
+    pub highlight_matching_brackets: bool,
+    /// Render subtle vertical indentation guides at each `tab_width` column inside leading whitespace.
+    pub show_indent_guides: bool,
+    /// Optional vertical column ruler guide (`0` disables; typical values `80`, `100`, `120`).
+    pub ruler_column: usize,
+    /// Allow scrolling comfortably beyond the last line of non-empty documents.
+    pub scroll_past_end: bool,
+    /// Caret rendering style (`Line`, `Block`, `Underline`).
+    pub cursor_style: CursorStyle,
+    /// Caret width in logical pixels when `cursor_style == CursorStyle::Line` (`1.0..=4.0`).
+    pub cursor_width: f32,
+    /// Automatically preserve leading indentation when pressing `Enter`.
+    pub auto_indent: bool,
+    /// Automatically insert matching closing brackets/quotes (`()`, `[]`, `{}`, `""`, `''`).
+    pub auto_close_brackets: bool,
     /// Soft-tab width in spaces when pressing `Tab`.
     pub tab_width: usize,
     /// Insert spaces instead of `\t` on `Tab`.
     pub expand_tabs: bool,
     /// Wrap long lines to the visible editor width.
     pub word_wrap: bool,
+    /// Threshold in MiB above which Large File Protection Mode activates (`4..=128`, default `16`).
+    pub large_file_threshold_mib: usize,
 }
 
 impl Default for EditorConfig {
@@ -80,10 +115,30 @@ impl Default for EditorConfig {
             font_revision: 0,
             show_whitespace: false,
             show_gutter: true,
+            relative_line_numbers: false,
+            highlight_current_line: true,
+            highlight_matching_brackets: true,
+            show_indent_guides: true,
+            ruler_column: 0,
+            scroll_past_end: true,
+            cursor_style: CursorStyle::Line,
+            cursor_width: 2.0,
+            auto_indent: true,
+            auto_close_brackets: true,
             tab_width: 4,
             expand_tabs: true,
             word_wrap: false,
+            large_file_threshold_mib: 16,
         }
+    }
+}
+
+impl EditorConfig {
+    /// Returns `true` when `byte_len` meets or exceeds the configured Large File Protection threshold.
+    #[must_use]
+    pub const fn is_large_file_bytes(&self, byte_len: usize) -> bool {
+        let threshold_mib = if self.large_file_threshold_mib < 4 { 4 } else { self.large_file_threshold_mib };
+        byte_len >= threshold_mib.saturating_mul(1024 * 1024)
     }
 }
 
@@ -332,7 +387,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let font_id = FontId::monospace(frame.config.font_size);
     let row_height = (frame.config.font_size * frame.config.line_height_scale.clamp(1.15, 2.2)).round().max(16.0);
     let total_buffer_lines = frame.buffer.len_lines().max(1);
-    let large_file = frame.buffer.is_large_file();
+    let large_file = frame.config.is_large_file_bytes(frame.buffer.len_bytes());
 
     let projected = if large_file || frame.folded_lines.is_empty() { None } else { Some(build_projected_lines(frame.buffer, frame.folded_lines)) };
     let display_row_count = projected.as_ref().map_or(total_buffer_lines, Vec::len).max(1);
@@ -360,7 +415,8 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
     scroll.show_viewport(ui, |ui, viewport| {
         scroll_y = viewport.min.y;
-        let content_height = compute_editor_content_height(frame.buffer.is_empty(), display_row_count, row_height, available.y);
+        let content_height =
+            compute_editor_content_height(frame.buffer.is_empty(), display_row_count, row_height, available.y, frame.config.scroll_past_end);
         let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
         let wrap_width = if frame.config.word_wrap { Some((viewport.width() - gutter_width - text_pad_x * 2.0).max(120.0)) } else { None };
         let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(content_width, content_height), Sense::click_and_drag());
@@ -415,8 +471,11 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let all_selections = frame.buffer.selections().as_slice();
         let primary_sel = frame.buffer.selections().primary();
         let primary_pos = frame.buffer.char_to_position(primary_sel.head).unwrap_or_default();
-        let bracket_pair = find_matching_bracket(frame.buffer, primary_sel.head);
+        let bracket_pair = if frame.config.highlight_matching_brackets { find_matching_bracket(frame.buffer, primary_sel.head) } else { None };
         let text_origin_x = canvas_rect.min.x + gutter_width + text_pad_x;
+
+        // Optional vertical column ruler guide (e.g. 80 / 100 / 120 columns).
+        paint_column_ruler(&text_painter, frame.config.ruler_column, text_origin_x, digit_width, gutter_rect.max.x, canvas_rect, frame.palette);
 
         let mut rows: Vec<VisibleRow> = Vec::with_capacity(visible_last - visible_first + 1);
         let mut cursor_y = canvas_rect.min.y + (visible_first as f32 * row_height);
@@ -459,11 +518,16 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let line_rect = Rect::from_min_max(Pos2::new(gutter_rect.max.x, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
 
             let has_caret_on_line = all_selections.iter().any(|s| frame.buffer.char_to_line(s.head).is_ok_and(|l| l == line_idx));
-            if has_caret_on_line {
+            if frame.config.highlight_current_line && has_caret_on_line {
                 text_painter.rect_filled(line_rect, 0.0, frame.palette.current_line_bg);
             }
 
             let metrics = LineMetrics { line_start_char, line_char_len, text_origin_x, line_y, row_height: line_height };
+
+            // Optional vertical indent guide hairlines at each `tab_width` stop inside leading whitespace.
+            if frame.config.show_indent_guides && !frame.config.word_wrap {
+                paint_line_indent_guides(&text_painter, frame, line_idx, digit_width, &metrics);
+            }
 
             paint_line_matches(&text_painter, frame, &metrics, &galley);
             for &sel in all_selections {
@@ -498,15 +562,16 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             }
 
             if frame.is_active_pane && response.has_focus() {
-                for &sel in all_selections {
-                    if let Ok(pos) = frame.buffer.char_to_position(sel.head)
-                        && pos.line == line_idx
-                    {
-                        let preedit = if sel == primary_sel { state.ime_preedit.as_str() } else { "" };
-                        let draw = CaretDraw { palette: frame.palette, font_id: &font_id, galley: &galley, col: pos.col, ime_preedit: preedit };
-                        paint_caret_and_ime(ui, &text_painter, &draw, &metrics);
-                    }
-                }
+                let carets_ctx = LineCaretContext {
+                    frame,
+                    line_idx,
+                    font_id: &font_id,
+                    galley: &galley,
+                    digit_width,
+                    metrics: &metrics,
+                    ime_preedit: &state.ime_preedit,
+                };
+                paint_line_carets(ui, &text_painter, &carets_ctx);
             }
 
             rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len, line_y, line_height, foldable });
@@ -563,10 +628,15 @@ fn paint_opaque_gutter(
         }
 
         let num_color = if row.line_idx == active_line { frame.palette.gutter_active_text } else { frame.palette.gutter_text };
+        let line_num_text = if frame.config.relative_line_numbers && row.line_idx != active_line {
+            row.line_idx.abs_diff(active_line).to_string()
+        } else {
+            (row.line_idx + 1).to_string()
+        };
         gutter_painter.text(
             Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH - 4.0, row_mid_y),
             Align2::RIGHT_CENTER,
-            (row.line_idx + 1).to_string(),
+            line_num_text,
             font_id.clone(),
             num_color,
         );
@@ -585,7 +655,7 @@ fn paint_opaque_gutter(
 
 fn handle_editor_context_menu(ui: &mut Ui, response: &egui::Response, frame: &EditorFrame<'_>, actions: &mut Vec<EditorAction>) -> bool {
     let has_selection = frame.buffer.selections().as_slice().iter().any(|s| !s.is_empty());
-    let Some(ctx_action) = show_editor_context_menu(ui, response, has_selection, frame.read_only, frame.config.word_wrap) else {
+    let Some(ctx_action) = show_editor_context_menu(ui, response, has_selection, frame.read_only, frame.config.word_wrap, frame.palette) else {
         return false;
     };
     match ctx_action {
@@ -679,22 +749,131 @@ struct CaretDraw<'a> {
     font_id: &'a FontId,
     galley: &'a Galley,
     col: usize,
+    char_width: f32,
+    style: CursorStyle,
+    width: f32,
     ime_preedit: &'a str,
 }
 
 fn paint_caret_and_ime(ui: &Ui, painter: &egui::Painter, draw: &CaretDraw<'_>, metrics: &LineMetrics) {
     let caret_x = metrics.text_origin_x + x_for_char_col(draw.galley, draw.col);
-    painter.rect_filled(
-        Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + 2.0), Vec2::new(2.0, (metrics.row_height - 4.0).max(10.0))),
-        0.0,
-        draw.palette.caret,
-    );
+    let caret_h = (metrics.row_height - 4.0).max(10.0);
+    match draw.style {
+        CursorStyle::Line => {
+            let w = draw.width.clamp(1.0, 4.0);
+            painter.rect_filled(Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + 2.0), Vec2::new(w, caret_h)), 0.0, draw.palette.caret);
+        }
+        CursorStyle::Block => {
+            let block_fill = Color32::from_rgba_unmultiplied(draw.palette.caret.r(), draw.palette.caret.g(), draw.palette.caret.b(), 105);
+            let rect = Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + 2.0), Vec2::new(draw.char_width.max(7.0), caret_h));
+            painter.rect_filled(rect, 1.0, block_fill);
+            painter.rect_stroke(rect, 1.0, Stroke::new(1.0, draw.palette.caret), egui::StrokeKind::Inside);
+        }
+        CursorStyle::Underline => {
+            let rect = Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + metrics.row_height - 3.0), Vec2::new(draw.char_width.max(7.0), 2.0));
+            painter.rect_filled(rect, 0.0, draw.palette.caret);
+        }
+    }
     if !draw.ime_preedit.is_empty() {
         let preedit_galley = ui.fonts_mut(|f| f.layout_no_wrap(draw.ime_preedit.to_owned(), draw.font_id.clone(), draw.palette.accent_text));
         let box_rect = Rect::from_min_size(Pos2::new(caret_x, metrics.line_y), preedit_galley.size() + Vec2::new(4.0, 2.0));
         let text_y = metrics.line_y + ((metrics.row_height - draw.galley.size().y) * 0.5).max(0.0);
         painter.rect_filled(box_rect, 2.0, draw.palette.accent_soft);
         painter.galley(Pos2::new(caret_x + 2.0, text_y), preedit_galley, draw.palette.accent_text);
+    }
+}
+
+fn paint_column_ruler(
+    painter: &egui::Painter,
+    ruler_column: usize,
+    text_origin_x: f32,
+    digit_width: f32,
+    gutter_max_x: f32,
+    canvas_rect: Rect,
+    palette: &EditorPalette,
+) {
+    if ruler_column == 0 {
+        return;
+    }
+    let ruler_x = (text_origin_x + (ruler_column as f32 * digit_width)).round() + 0.5;
+    if ruler_x > gutter_max_x && ruler_x < canvas_rect.max.x {
+        painter
+            .line_segment([Pos2::new(ruler_x, canvas_rect.min.y), Pos2::new(ruler_x, canvas_rect.max.y)], Stroke::new(1.0, palette.gutter_divider));
+    }
+}
+
+fn paint_line_indent_guides(painter: &egui::Painter, frame: &EditorFrame<'_>, line_idx: usize, digit_width: f32, metrics: &LineMetrics) {
+    let step = frame.config.tab_width;
+    if step == 0 {
+        return;
+    }
+    let leading_cols = leading_indent_columns(frame.buffer, line_idx, step);
+    let mut col = step;
+    while col < leading_cols {
+        let gx = (metrics.text_origin_x + col as f32 * digit_width).round() + 0.5;
+        painter.line_segment(
+            [Pos2::new(gx, metrics.line_y), Pos2::new(gx, metrics.line_y + metrics.row_height)],
+            Stroke::new(1.0, frame.palette.gutter_divider),
+        );
+        col += step;
+    }
+}
+
+struct LineCaretContext<'a> {
+    frame: &'a EditorFrame<'a>,
+    line_idx: usize,
+    font_id: &'a FontId,
+    galley: &'a Galley,
+    digit_width: f32,
+    metrics: &'a LineMetrics,
+    ime_preedit: &'a str,
+}
+
+fn paint_line_carets(ui: &Ui, painter: &egui::Painter, ctx: &LineCaretContext<'_>) {
+    let primary_sel = ctx.frame.buffer.selections().primary();
+    for &sel in ctx.frame.buffer.selections().as_slice() {
+        if let Ok(pos) = ctx.frame.buffer.char_to_position(sel.head)
+            && pos.line == ctx.line_idx
+        {
+            let preedit = if sel == primary_sel { ctx.ime_preedit } else { "" };
+            let draw = CaretDraw {
+                palette: ctx.frame.palette,
+                font_id: ctx.font_id,
+                galley: ctx.galley,
+                col: pos.col,
+                char_width: ctx.digit_width,
+                style: ctx.frame.config.cursor_style,
+                width: ctx.frame.config.cursor_width,
+                ime_preedit: preedit,
+            };
+            paint_caret_and_ime(ui, painter, &draw, ctx.metrics);
+        }
+    }
+}
+
+fn leading_indent_columns(buffer: &TextBuffer, line_idx: usize, tab_width: usize) -> usize {
+    let Some((prefix, _)) = buffer.line_prefix_without_eol(line_idx, 256) else {
+        return 0;
+    };
+    let mut cols = 0usize;
+    for ch in prefix.chars() {
+        match ch {
+            ' ' => cols += 1,
+            '\t' => cols += tab_width.max(1),
+            _ => break,
+        }
+    }
+    cols
+}
+
+fn auto_close_pair(ch: char) -> Option<char> {
+    match ch {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        _ => None,
     }
 }
 
@@ -945,6 +1124,30 @@ fn dispatch_single_event(
         Event::Text(text) if !frame.read_only && !text.is_empty() => {
             if multi {
                 actions.push(EditorAction::EditSelections(text));
+            } else if frame.config.auto_close_brackets && text.chars().count() == 1 {
+                if let Some(open) = text.chars().next()
+                    && let Some(close) = auto_close_pair(open)
+                {
+                    if !sel.is_empty() {
+                        let inner = frame.buffer.slice(sel.start(), sel.end()).unwrap_or_default();
+                        let wrapped = format!("{open}{inner}{close}");
+                        let inner_start = sel.start() + 1;
+                        let inner_end = inner_start + inner.chars().count();
+                        actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: wrapped });
+                        actions.push(EditorAction::SetSelection(Selection::new(inner_start, inner_end)));
+                        return true;
+                    }
+                    let next_char = frame.buffer.slice(sel.end(), (sel.end() + 1).min(frame.buffer.len_chars())).ok().and_then(|s| s.chars().next());
+                    let next_is_word = next_char.is_some_and(is_word_char);
+                    if !next_is_word {
+                        let pair = format!("{open}{close}");
+                        let mid = sel.start() + 1;
+                        actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text: pair });
+                        actions.push(EditorAction::SetSelection(Selection::caret(mid)));
+                        return true;
+                    }
+                }
+                actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text });
             } else {
                 actions.push(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text });
             }
@@ -1123,10 +1326,14 @@ fn editing_key_action(key: Key, cmd: bool, shift: bool, frame: &EditorFrame<'_>,
             if multi {
                 return Some(EditorAction::EditSelections(frame.buffer.line_ending().as_str().to_owned()));
             }
-            let pos = frame.buffer.char_to_position(sel.start()).unwrap_or_default();
-            let current_line = frame.buffer.line_without_eol(pos.line).unwrap_or_default();
-            let indent: String = current_line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-            let text = format!("{}{indent}", frame.buffer.line_ending().as_str());
+            let text = if frame.config.auto_indent {
+                let pos = frame.buffer.char_to_position(sel.start()).unwrap_or_default();
+                let current_line = frame.buffer.line_without_eol(pos.line).unwrap_or_default();
+                let indent: String = current_line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                format!("{}{indent}", frame.buffer.line_ending().as_str())
+            } else {
+                frame.buffer.line_ending().as_str().to_owned()
+            };
             Some(EditorAction::ReplaceRange { start: sel.start(), end: sel.end(), text })
         }
         Key::Tab if !frame.read_only => {
@@ -1265,13 +1472,17 @@ fn next_word_boundary(buffer: &TextBuffer, offset: usize) -> usize {
 
 /// Computes scrollable vertical canvas height for the editor:
 /// - Empty files (`is_empty == true`) stay flush with `viewport_height` (no vertical scroll).
-/// - Any non-empty file (even a single line) gets natural downward overscroll past the last line.
+/// - When `scroll_past_end` is enabled, non-empty files get natural downward overscroll past the last line.
+/// - When `scroll_past_end` is disabled, canvas height stops cleanly at the last line (or viewport height).
 #[must_use]
-fn compute_editor_content_height(is_empty: bool, display_row_count: usize, row_height: f32, viewport_height: f32) -> f32 {
+fn compute_editor_content_height(is_empty: bool, display_row_count: usize, row_height: f32, viewport_height: f32, scroll_past_end: bool) -> f32 {
     if is_empty {
         return viewport_height;
     }
     let raw_height = display_row_count as f32 * row_height;
+    if !scroll_past_end {
+        return (raw_height + row_height * 0.5).max(viewport_height);
+    }
     let beyond_last = (viewport_height * 0.65).max(row_height * 6.0);
     let short_doc_slack = (viewport_height * 0.22).clamp(row_height * 4.0, row_height * 7.0);
     (raw_height + beyond_last).max(viewport_height + short_doc_slack)
@@ -1326,15 +1537,20 @@ mod tests {
         let row = 21.0;
 
         // Completely empty file -> exact viewport height (no scrollbar / no scrolling).
-        assert_eq!(compute_editor_content_height(true, 1, row, vp), vp);
+        assert_eq!(compute_editor_content_height(true, 1, row, vp, true), vp);
 
-        // Even a 1-line non-empty file scrolls comfortably below the viewport.
-        let one_line = compute_editor_content_height(false, 1, row, vp);
+        // Even a 1-line non-empty file scrolls comfortably below the viewport when scroll_past_end is on.
+        let one_line = compute_editor_content_height(false, 1, row, vp, true);
         assert!(one_line > vp + row * 3.0);
 
-        // Large file -> scrolls comfortably past the final line.
-        let big = compute_editor_content_height(false, 500, row, vp);
+        // With scroll_past_end disabled, a short file stays flush with viewport height.
+        assert_eq!(compute_editor_content_height(false, 1, row, vp, false), vp);
+
+        // Large file -> scrolls comfortably past the final line when enabled.
+        let big = compute_editor_content_height(false, 500, row, vp, true);
         assert!(big > 500.0 * row + vp * 0.5);
+        let big_tight = compute_editor_content_height(false, 500, row, vp, false);
+        assert!(big_tight < big);
     }
 
     #[test]

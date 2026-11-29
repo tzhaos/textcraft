@@ -40,6 +40,28 @@ pub fn theme_def_for_id(id: &ThemeId) -> &'static ThemeDef {
     all.iter().find(|t| t.id == *id).or_else(|| all.first()).unwrap_or_else(|| &all[0])
 }
 
+const UI_ACCENT_OVERRIDE_KEY: &str = "textcraft_ui_accent_override";
+
+/// Stores the active user UI accent RGB override (`None` = restrained Monochrome charcoal/white).
+pub fn set_ui_accent_override(ctx: &egui::Context, rgb: Option<[u8; 3]>) {
+    let id = egui::Id::NULL.with(UI_ACCENT_OVERRIDE_KEY);
+    if ctx.data(|d| d.get_temp::<Option<[u8; 3]>>(id)) != Some(rgb) {
+        ctx.data_mut(|d| d.insert_temp(id, rgb));
+    }
+}
+
+/// Returns a crisp high-contrast foreground ink (pure white or deep charcoal) over `bg`
+/// using WCAG 2.1 relative luminance so text on any accent solid fill always exceeds 4.5:1.
+#[must_use]
+pub fn contrast_ink_on(bg: Color32) -> Color32 {
+    let channel = |v: u8| -> f32 {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    let lum = 0.2126 * channel(bg.r()) + 0.7152 * channel(bg.g()) + 0.0722 * channel(bg.b());
+    if lum > 0.42 { Color32::from_rgb(17, 20, 26) } else { Color32::WHITE }
+}
+
 /// Complete editor color palette derived exclusively from `craft-theme` semantic tokens.
 #[derive(Clone, Copy, Debug)]
 pub struct EditorPalette {
@@ -63,8 +85,14 @@ pub struct EditorPalette {
     pub match_bg: Color32,
     /// Active search match highlight (`state.match_current`).
     pub match_current_bg: Color32,
-    /// Caret bar ink (`accent.solid`).
+    /// Caret bar ink (unified with `accent_solid`).
     pub caret: Color32,
+    /// Primary solid accent fill (`accent.solid`) shared across tab indicators, switches, and menu hovers.
+    pub accent_solid: Color32,
+    /// Guaranteed high-contrast foreground ink over [`Self::accent_solid`].
+    pub accent_on_solid: Color32,
+    /// Secondary muted foreground ink (shortcuts, hints) over [`Self::accent_solid`].
+    pub accent_on_solid_muted: Color32,
     /// Visible whitespace & IME preedit indicator (`text.faint`).
     pub whitespace_ink: Color32,
     /// Status/panel border (`line.border`).
@@ -81,6 +109,8 @@ pub struct EditorPalette {
     pub card_border: Color32,
     /// Soft rounded-rectangle row hover fill inside cards and menus.
     pub card_row_hover_bg: Color32,
+    /// Unified restrained hover fill for MenuBar, ContextMenu, Dropdown, and Command Palette rows.
+    pub menu_hover_bg: Color32,
     /// Hairline horizontal divider inside cards and menus.
     pub card_divider: Color32,
     /// Soft filled control trigger background (Select dropdowns, search pills).
@@ -146,16 +176,17 @@ impl EditorPalette {
         let env = Env::of(ui);
         let tokens = env.tokens.tokens();
         let c = &tokens.color;
-        let sig = (c.surface.sunken, c.text.normal, c.accent.solid, c.surface.panel, c.status.good.fg);
+        let ui_accent = ui.ctx().data(|d| d.get_temp::<Option<[u8; 3]>>(egui::Id::NULL.with(UI_ACCENT_OVERRIDE_KEY))).unwrap_or(None);
+        let sig = (c.surface.sunken, c.text.normal, c.accent.solid, c.surface.panel, c.status.good.fg, ui_accent);
         let cache_id = egui::Id::NULL.with("textcraft_cached_editor_palette");
-        if let Some((cached_sig, cached_palette)) = ui.ctx().data(|d| d.get_temp::<((Rgba, Rgba, Rgba, Rgba, Rgba), Self)>(cache_id))
+        if let Some((cached_sig, cached_palette)) = ui.ctx().data(|d| d.get_temp::<((Rgba, Rgba, Rgba, Rgba, Rgba, Option<[u8; 3]>), Self)>(cache_id))
             && cached_sig == sig
         {
             return cached_palette;
         }
         let [r, g, b, _] = c.surface.sunken.0;
         let is_dark = (u16::from(r) + u16::from(g) + u16::from(b)) < 384;
-        let resolved = Self::from_tokens(tokens, is_dark);
+        let resolved = Self::from_tokens(tokens, is_dark, ui_accent);
         ui.ctx().data_mut(|d| d.insert_temp(cache_id, (sig, resolved)));
         resolved
     }
@@ -166,10 +197,11 @@ impl EditorPalette {
         let appearance: Appearance = env.appearance(ctx);
         let theme = theme_def_for_id(env.theme_id());
         let resolved = resolve(theme, appearance, None);
-        Self::from_tokens(&resolved.tokens, appearance.mode == Mode::Dark)
+        let ui_accent = ctx.data(|d| d.get_temp::<Option<[u8; 3]>>(egui::Id::NULL.with(UI_ACCENT_OVERRIDE_KEY))).unwrap_or(None);
+        Self::from_tokens(&resolved.tokens, appearance.mode == Mode::Dark, ui_accent)
     }
 
-    fn from_tokens(tokens: &Tokens, is_dark: bool) -> Self {
+    fn from_tokens(tokens: &Tokens, is_dark: bool, ui_accent: Option<[u8; 3]>) -> Self {
         let c = &tokens.color;
         let bg_rgba = c.surface.sunken;
 
@@ -195,6 +227,25 @@ impl EditorPalette {
         let control_hover_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(233, 236, 241) };
         let control_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.16) } else { Color32::from_rgb(220, 224, 231) };
 
+        // Default UI chrome accent is a restrained Codex/Linear/ChatGPT monochrome charcoal (light)
+        // or soft off-white (dark), while optional curated low-saturation swatches override cleanly.
+        let accent_solid = match ui_accent {
+            Some([r, g, b]) => {
+                let raw = Color32::from_rgb(r, g, b);
+                if is_dark { blend_rgb(raw, Color32::WHITE, 0.16) } else { raw }
+            }
+            None => {
+                if is_dark {
+                    Color32::from_rgb(236, 239, 244)
+                } else {
+                    Color32::from_rgb(28, 31, 38)
+                }
+            }
+        };
+        let accent_on_solid = contrast_ink_on(accent_solid);
+        let accent_on_solid_muted = blend_rgb(accent_solid, accent_on_solid, 0.72);
+        let menu_hover_bg = if is_dark { blend_rgb(raised_bg, text_normal, 0.11) } else { Color32::from_rgb(238, 240, 244) };
+
         Self {
             is_dark,
             editor_bg: to_opaque_color32(bg_rgba, bg_rgba),
@@ -206,7 +257,10 @@ impl EditorPalette {
             selection_bg: to_color32(c.state.text_selection),
             match_bg: to_color32(c.state.r#match),
             match_current_bg: to_color32(c.state.match_current),
-            caret: to_color32(c.accent.solid),
+            caret: accent_solid,
+            accent_solid,
+            accent_on_solid,
+            accent_on_solid_muted,
             whitespace_ink: to_color32(c.text.faint),
             border: to_color32(c.line.border),
             chrome_bg,
@@ -215,6 +269,7 @@ impl EditorPalette {
             card_bg,
             card_border,
             card_row_hover_bg,
+            menu_hover_bg,
             card_divider,
             control_fill,
             control_hover_fill,

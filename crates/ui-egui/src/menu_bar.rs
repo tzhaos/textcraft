@@ -7,12 +7,16 @@ use craft_theme::{ModeChoice, ThemeId, builtins};
 use egui::{Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Order, Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
 use textcraft_engine::{Command, DocumentId};
 
+use crate::context_menus::close_context_menu;
 use crate::dropdown::close_active_dropdown;
 use crate::editor_view::EditorConfig;
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
-use crate::ui_kit::{UiRadius, UiType, clean_menu_label, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect, update_temp_state};
+use crate::ui_kit::{
+    UiRadius, UiType, clean_menu_label, compute_rect_popup_pos, compute_submenu_pos, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect,
+    update_temp_state,
+};
 
 const ROW_HEIGHT: f32 = 31.0;
 const HEADING_HEIGHT: f32 = 24.0;
@@ -459,6 +463,7 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
 
     if let Some(clicked_idx) = bar_clicked_idx {
         close_active_dropdown(&ctx);
+        close_context_menu(&ctx);
         let next = if state.open_idx == Some(clicked_idx) { None } else { Some(clicked_idx) };
         state.open_idx = next;
         state.opened_pass = current_pass;
@@ -482,10 +487,10 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
 
     let screen = ctx.content_rect();
     let card_w = estimate_menu_width(&ctx, &menu.items).clamp(210.0, 320.0);
-    let x = anchor.min.x.clamp(screen.min.x + 6.0, (screen.max.x - card_w - 6.0).max(screen.min.x + 6.0));
-    let y = anchor.max.y + POPUP_GAP;
+    let card_h = estimate_menu_height(&menu.items, screen.height());
+    let main_pos = compute_rect_popup_pos(anchor, Vec2::new(card_w, card_h), screen, false, false, POPUP_GAP);
 
-    let main_params = MenuCardParams { pos: Pos2::new(x.round(), y.round()), card_w, items: &menu.items, palette, active_submenu: open_submenu };
+    let main_params = MenuCardParams { pos: main_pos, card_w, items: &menu.items, palette, active_submenu: open_submenu };
     let main_out = show_menu_card_inner(&ctx, ("textcraft_menubar_popup", active_idx), &main_params);
     let main_area = main_out.rect;
     if let Some(val) = main_out.chosen {
@@ -511,12 +516,9 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
     {
         next_anchor_rect = Some(parent_row_rect);
         let sub_w = estimate_menu_width(&ctx, children).clamp(196.0, 320.0);
-        let right_x = main_area.max.x + 3.0;
-        let sub_x = if right_x + sub_w + 6.0 <= screen.max.x { right_x } else { (main_area.min.x - sub_w - 3.0).max(screen.min.x + 6.0) };
-        let est_sub_h = estimate_menu_height(children);
-        let sub_y = (parent_row_rect.min.y - 6.0).clamp(screen.min.y + 8.0, (screen.max.y - est_sub_h - 8.0).max(screen.min.y + 8.0));
-        let sub_params =
-            MenuCardParams { pos: Pos2::new(sub_x.round(), sub_y.round()), card_w: sub_w, items: children, palette, active_submenu: None };
+        let est_sub_h = estimate_menu_height(children, screen.height());
+        let sub_pos = compute_submenu_pos(parent_row_rect, main_area, Vec2::new(sub_w, est_sub_h), screen);
+        let sub_params = MenuCardParams { pos: sub_pos, card_w: sub_w, items: children, palette, active_submenu: None };
         let sub_out = show_menu_card_inner(&ctx, ("textcraft_menubar_subpopup", active_idx, sub_idx), &sub_params);
         if let Some(val) = sub_out.chosen {
             chosen = Some(val);
@@ -549,14 +551,19 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
     None
 }
 
-fn close_menu_bar(ctx: &egui::Context) {
+/// Closes any currently open top MenuBar dropdown card.
+pub(crate) fn close_menu_bar(ctx: &egui::Context) {
     update_temp_state::<MenuBarOverlayState, ()>(ctx, state_id(), |s| {
         s.open_idx = None;
         s.open_submenu = None;
     });
 }
 
-fn estimate_menu_height<T>(items: &[MenuRow<T>]) -> f32 {
+pub(crate) fn menu_scroll_cap(viewport_height: f32) -> f32 {
+    (viewport_height - 32.0).clamp(240.0, 640.0)
+}
+
+pub(crate) fn estimate_menu_height<T>(items: &[MenuRow<T>], viewport_height: f32) -> f32 {
     let raw: f32 = items
         .iter()
         .map(|row| match row {
@@ -565,10 +572,10 @@ fn estimate_menu_height<T>(items: &[MenuRow<T>]) -> f32 {
             MenuRow::Divider => DIVIDER_HEIGHT + 1.0,
         })
         .sum();
-    raw.min(460.0) + 14.0
+    raw.min(menu_scroll_cap(viewport_height)) + 14.0
 }
 
-fn estimate_menu_width<T>(ctx: &egui::Context, items: &[MenuRow<T>]) -> f32 {
+pub(crate) fn estimate_menu_width<T>(ctx: &egui::Context, items: &[MenuRow<T>]) -> f32 {
     let font = UiType::proportional(UiType::BODY);
     let key_font = UiType::proportional(UiType::CAPTION);
     let mut max_w = 196.0f32;
@@ -599,29 +606,38 @@ fn estimate_menu_width<T>(ctx: &egui::Context, items: &[MenuRow<T>]) -> f32 {
     max_w
 }
 
-struct MenuCardParams<'a, T> {
-    pos: Pos2,
-    card_w: f32,
-    items: &'a [MenuRow<T>],
-    palette: &'a EditorPalette,
-    active_submenu: Option<usize>,
+pub(crate) struct MenuCardParams<'a, T> {
+    pub(crate) pos: Pos2,
+    pub(crate) card_w: f32,
+    pub(crate) items: &'a [MenuRow<T>],
+    pub(crate) palette: &'a EditorPalette,
+    pub(crate) active_submenu: Option<usize>,
 }
 
-struct MenuCardOutcome<T> {
-    rect: Rect,
-    chosen: Option<T>,
-    hovered_submenu: Option<Option<(usize, Rect)>>,
+pub(crate) struct MenuCardOutcome<T> {
+    pub(crate) rect: Rect,
+    pub(crate) chosen: Option<T>,
+    pub(crate) hovered_submenu: Option<Option<(usize, Rect)>>,
 }
 
-fn show_menu_card_inner<T: Clone>(
+pub(crate) fn show_menu_card_inner<T: Clone>(
     ctx: &egui::Context,
     area_salt: impl std::hash::Hash + std::fmt::Debug,
     p: &MenuCardParams<'_, T>,
 ) -> MenuCardOutcome<T> {
     let palette = p.palette;
     let shadow_alpha = if palette.is_dark { 130 } else { 36 };
-    let est_h = estimate_menu_height(p.items);
-    let needs_scroll = est_h >= 470.0;
+    let scroll_cap = menu_scroll_cap(ctx.content_rect().height());
+    let raw_h: f32 = p
+        .items
+        .iter()
+        .map(|row| match row {
+            MenuRow::Action { .. } | MenuRow::Submenu { .. } => ROW_HEIGHT + 1.0,
+            MenuRow::Heading(_) => HEADING_HEIGHT + 1.0,
+            MenuRow::Divider => DIVIDER_HEIGHT + 1.0,
+        })
+        .sum();
+    let needs_scroll = raw_h > scroll_cap;
     let gutter = if needs_scroll { 12.0 } else { 0.0 };
     let mut chosen: Option<T> = None;
     let mut hovered_submenu: Option<Option<(usize, Rect)>> = None;
@@ -635,100 +651,107 @@ fn show_menu_card_inner<T: Clone>(
             .inner_margin(Margin::same(6));
         frame.show(ui, |ui| {
             ui.set_width(p.card_w - 12.0);
-            ScrollArea::vertical()
-                .id_salt(("textcraft_menu_card_scroll", p.pos.x.to_bits(), p.pos.y.to_bits()))
-                .max_height(460.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
-                    let row_w = (ui.available_width() - gutter).max(140.0);
-                    for (row_idx, item) in p.items.iter().enumerate() {
-                        match item {
-                            MenuRow::Heading(title) => {
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, HEADING_HEIGHT), Sense::hover());
-                                ui.painter().text(
-                                    Pos2::new(rect.min.x + 10.0, rect.center().y + 1.0),
-                                    Align2::LEFT_CENTER,
-                                    title,
-                                    UiType::proportional(UiType::CAPTION),
-                                    palette.text_muted,
-                                );
-                            }
-                            MenuRow::Divider => {
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, DIVIDER_HEIGHT), Sense::hover());
-                                ui.painter().line_segment(
-                                    [Pos2::new(rect.min.x + 8.0, rect.center().y), Pos2::new(rect.max.x - 8.0, rect.center().y)],
-                                    Stroke::new(1.0, palette.card_divider),
-                                );
-                            }
-                            MenuRow::Action { label, shortcut, checked, enabled, value } => {
-                                let sense = if *enabled { Sense::click() } else { Sense::hover() };
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), sense);
-                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, *enabled, *checked, label.as_str()));
-                                if resp.hovered() {
-                                    hovered_submenu = Some(None);
-                                    if *enabled {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
-                                    }
-                                }
-                                let ink = if *enabled {
-                                    palette.text_normal
-                                } else {
-                                    Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
-                                };
-                                ui.painter().text(
-                                    Pos2::new(rect.min.x + 10.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    label,
-                                    UiType::proportional(UiType::BODY),
-                                    ink,
-                                );
-                                if *checked {
-                                    paint_checkmark(ui.painter(), Pos2::new(rect.max.x - 16.0, rect.center().y), ink);
-                                } else if !shortcut.is_empty() {
-                                    ui.painter().text(
-                                        Pos2::new(rect.max.x - 10.0, rect.center().y),
-                                        Align2::RIGHT_CENTER,
-                                        *shortcut,
-                                        UiType::proportional(UiType::CAPTION),
-                                        palette.text_muted,
-                                    );
-                                }
-                                if *enabled && resp.clicked() {
-                                    chosen = Some(value.clone());
-                                }
-                            }
-                            MenuRow::Submenu { label, enabled, .. } => {
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), Sense::hover());
-                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, *enabled, label.as_str()));
-                                let active = p.active_submenu == Some(row_idx);
-                                if *enabled && resp.hovered() {
-                                    hovered_submenu = Some(Some((row_idx, rect)));
-                                }
-                                if *enabled && (resp.hovered() || active) {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
-                                }
-                                let ink = if *enabled {
-                                    palette.text_normal
-                                } else {
-                                    Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
-                                };
-                                ui.painter().text(
-                                    Pos2::new(rect.min.x + 10.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    label,
-                                    UiType::proportional(UiType::BODY),
-                                    ink,
-                                );
-                                paint_right_chevron(ui.painter(), Pos2::new(rect.max.x - 14.0, rect.center().y), palette.text_muted);
-                            }
-                        }
-                    }
-                });
+            if needs_scroll {
+                ScrollArea::vertical()
+                    .id_salt(("textcraft_menu_card_scroll", p.pos.x.to_bits(), p.pos.y.to_bits()))
+                    .min_scrolled_height(scroll_cap)
+                    .max_height(scroll_cap)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        render_menu_card_rows(ui, p, gutter, &mut chosen, &mut hovered_submenu);
+                    });
+            } else {
+                render_menu_card_rows(ui, p, 0.0, &mut chosen, &mut hovered_submenu);
+            }
         });
     });
     ctx.move_to_top(area.response.layer_id);
     MenuCardOutcome { rect: area.response.rect, chosen, hovered_submenu }
+}
+
+fn render_menu_card_rows<T: Clone>(
+    ui: &mut Ui,
+    p: &MenuCardParams<'_, T>,
+    gutter: f32,
+    chosen: &mut Option<T>,
+    hovered_submenu: &mut Option<Option<(usize, Rect)>>,
+) {
+    let palette = p.palette;
+    ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+    let row_w = (ui.available_width() - gutter).max(140.0);
+    for (row_idx, item) in p.items.iter().enumerate() {
+        match item {
+            MenuRow::Heading(title) => {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, HEADING_HEIGHT), Sense::hover());
+                ui.painter().text(
+                    Pos2::new(rect.min.x + 10.0, rect.center().y + 1.0),
+                    Align2::LEFT_CENTER,
+                    title,
+                    UiType::proportional(UiType::CAPTION),
+                    palette.text_muted,
+                );
+            }
+            MenuRow::Divider => {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, DIVIDER_HEIGHT), Sense::hover());
+                ui.painter().line_segment(
+                    [Pos2::new(rect.min.x + 8.0, rect.center().y), Pos2::new(rect.max.x - 8.0, rect.center().y)],
+                    Stroke::new(1.0, palette.card_divider),
+                );
+            }
+            MenuRow::Action { label, shortcut, checked, enabled, value } => {
+                let sense = if *enabled { Sense::click() } else { Sense::hover() };
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), sense);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, *enabled, *checked, label.as_str()));
+                if resp.hovered() {
+                    *hovered_submenu = Some(None);
+                    if *enabled {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.menu_hover_bg, Stroke::NONE);
+                    }
+                }
+                let ink = if *enabled {
+                    palette.text_normal
+                } else {
+                    Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
+                };
+                let shortcut_ink = palette.text_muted;
+                ui.painter().text(Pos2::new(rect.min.x + 10.0, rect.center().y), Align2::LEFT_CENTER, label, UiType::proportional(UiType::BODY), ink);
+                if *checked {
+                    paint_checkmark(ui.painter(), Pos2::new(rect.max.x - 16.0, rect.center().y), palette.accent_solid);
+                } else if !shortcut.is_empty() {
+                    ui.painter().text(
+                        Pos2::new(rect.max.x - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        *shortcut,
+                        UiType::proportional(UiType::CAPTION),
+                        shortcut_ink,
+                    );
+                }
+                if *enabled && resp.clicked() {
+                    *chosen = Some(value.clone());
+                }
+            }
+            MenuRow::Submenu { label, enabled, .. } => {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), Sense::hover());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, *enabled, label.as_str()));
+                let active = p.active_submenu == Some(row_idx);
+                if *enabled && resp.hovered() {
+                    *hovered_submenu = Some(Some((row_idx, rect)));
+                }
+                let highlighted = *enabled && (resp.hovered() || active);
+                if highlighted {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.menu_hover_bg, Stroke::NONE);
+                }
+                let ink = if *enabled {
+                    palette.text_normal
+                } else {
+                    Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
+                };
+                ui.painter().text(Pos2::new(rect.min.x + 10.0, rect.center().y), Align2::LEFT_CENTER, label, UiType::proportional(UiType::BODY), ink);
+                let chev_ink = if highlighted { palette.text_normal } else { palette.text_muted };
+                paint_right_chevron(ui.painter(), Pos2::new(rect.max.x - 14.0, rect.center().y), chev_ink);
+            }
+        }
+    }
 }

@@ -35,11 +35,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use craft_behavior::IconId;
 use craft_behavior::placement::Defaults;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::buttons::{Button, IconButton, PushButtonLook};
+use craft_ui::buttons::{Button, PushButtonLook};
 use craft_ui::contract::{BodyCx, MoveBandCursor, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
@@ -77,16 +76,15 @@ use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, show_find_in_files_panel, show_find_replace_overlay,
     show_goto_line_overlay,
 };
-use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgba_for_preset};
+use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgb_for_preset, accent_rgba_for_preset};
 use crate::shortcuts::{ShortcutContext, resolve_global_shortcut};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
 use crate::storage::{
-    PersistedSettings, SuiteThemeBridge, default_macro_path, default_session_path, default_settings_path, load_persisted_settings,
-    record_recent_file, save_persisted_settings,
+    AppPreferences, ExternalChangePolicy, PersistedSettings, SuiteThemeBridge, default_macro_path, default_session_path, default_settings_path,
+    load_persisted_settings, record_recent_file, save_persisted_settings,
 };
-use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::updater::AppUpdater;
 use crate::watcher::FileWatcher;
 
@@ -227,6 +225,8 @@ pub struct TextCraftApp {
     settings_section: SettingsSection,
     font_family: String,
     accent_preset: String,
+    prefs: AppPreferences,
+    was_focused: bool,
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
     updater: AppUpdater,
@@ -255,13 +255,22 @@ impl TextCraftApp {
         let persisted = settings_path.as_deref().map_or_else(PersistedSettings::default, load_persisted_settings);
         crate::i18n::set_language_pref(persisted.language_pref());
         let editor_config = persisted.to_editor_config();
+        let prefs = persisted.prefs;
         let font_family = persisted.font_family.clone();
         let accent_preset = persisted.accent_preset.clone();
         env.density = persisted.density();
         env = env.accent(accent_rgba_for_preset(&accent_preset));
         let mut recent_files = persisted.recent_files;
 
-        let mut engine = session_path.as_deref().and_then(|p| Engine::load_session(p).ok()).unwrap_or_else(Engine::new);
+        let mut engine = if prefs.restore_session_on_startup {
+            session_path.as_deref().and_then(|p| Engine::load_session(p).ok()).unwrap_or_else(Engine::new)
+        } else {
+            Engine::new()
+        };
+        if engine.documents().len() == 1 && engine.documents().first().is_some_and(|d| d.path.is_none() && d.buffer.is_empty()) {
+            let _ = engine.execute(Command::ConvertLineEnding { line_ending: prefs.default_line_ending.resolve() });
+            let _ = engine.execute(Command::SetEncoding { encoding: prefs.default_encoding.resolve() });
+        }
         let restored_tabs = engine.documents().len();
 
         let mut status_note = String::new();
@@ -299,14 +308,17 @@ impl TextCraftApp {
         let ipc_server = if options.no_session || options.new_window { None } else { SingleInstanceServer::start_default() };
         let initial_tabs: Vec<DocumentId> = engine.documents().iter().map(|d| d.id).collect();
         let initial_doc = engine.active_document().map_or(DocumentId(1), |d| d.id);
+        let mut split = SplitWorkspace::new(initial_tabs, initial_doc);
+        split.sync_scroll = prefs.sync_scroll;
+        split.drag_to_split = prefs.drag_to_split;
         let now = Instant::now();
-        let disable_auto_update = options.no_session || options.managed_by.is_some();
+        let disable_auto_update = options.no_session || options.managed_by.is_some() || !prefs.auto_check_updates;
         Self {
             env,
             suite_theme,
             engine,
             editor_config,
-            split: SplitWorkspace::new(initial_tabs, initial_doc),
+            split,
             diff_session: None,
             command_palette: CommandPaletteState::default(),
             find_replace: FindReplaceState::default(),
@@ -333,6 +345,8 @@ impl TextCraftApp {
             settings_section: SettingsSection::default(),
             font_family,
             accent_preset,
+            prefs,
+            was_focused: true,
             shell_status: None,
             shell_feedback: None,
             updater: AppUpdater::new(disable_auto_update),
@@ -489,6 +503,7 @@ impl TextCraftApp {
         }
 
         let is_save = matches!(command, Command::Save { .. } | Command::SaveAll);
+        let is_new_tab = matches!(command, Command::NewTab);
         let is_open_or_save = is_save || matches!(command, Command::OpenFile { .. });
         let is_jump_bookmark = matches!(command, Command::JumpBookmark { .. });
         let mutates_tab_list = matches!(
@@ -525,6 +540,9 @@ impl TextCraftApp {
                 | Command::ConvertLineEnding { .. }
                 | Command::ReopenWithEncoding { .. }
         );
+        if is_save {
+            self.apply_save_hygiene(matches!(command, Command::SaveAll));
+        }
         if let Command::Save { path_override: Some(ref p) } = command {
             self.watcher.note_self_save(p);
         } else if is_save && let Some(path) = self.engine.active_document().and_then(|d| d.path.as_ref()) {
@@ -560,6 +578,10 @@ impl TextCraftApp {
                 if mutates_text || mutates_tab_list || is_open_or_save {
                     self.session_dirty = true;
                 }
+                if is_new_tab {
+                    let _ = self.engine.execute(Command::ConvertLineEnding { line_ending: self.prefs.default_line_ending.resolve() });
+                    let _ = self.engine.execute(Command::SetEncoding { encoding: self.prefs.default_encoding.resolve() });
+                }
                 if mutates_tab_list && let Some(active_id) = self.engine.active_document().map(|d| d.id) {
                     let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
                     self.split.reconcile_documents(&valid_ids, active_id);
@@ -594,6 +616,42 @@ impl TextCraftApp {
         }
     }
 
+    fn apply_save_hygiene(&mut self, all_tabs: bool) {
+        if !self.prefs.trim_trailing_whitespace_on_save && !self.prefs.ensure_final_newline_on_save {
+            return;
+        }
+        let prev_idx = self.engine.active_index();
+        let indices: Vec<usize> = if all_tabs { (0..self.engine.documents().len()).collect() } else { prev_idx.into_iter().collect() };
+        for idx in indices {
+            if all_tabs {
+                let _ = self.engine.execute(Command::SwitchTab { index: idx });
+            }
+            let Some(doc) = self.engine.active_document() else {
+                continue;
+            };
+            if doc.read_only || (all_tabs && doc.path.is_none()) {
+                continue;
+            }
+            if self.prefs.trim_trailing_whitespace_on_save {
+                let _ = self.engine.execute(Command::TrimTrailingWhitespace);
+            }
+            if self.prefs.ensure_final_newline_on_save
+                && let Some(doc) = self.engine.active_document()
+                && !doc.buffer.is_empty()
+            {
+                let len = doc.buffer.len_chars();
+                let ends_with_nl = doc.buffer.slice(len.saturating_sub(1), len).is_ok_and(|s| s.ends_with('\n') || s.ends_with('\r'));
+                if !ends_with_nl {
+                    let eol = doc.buffer.line_ending().as_str().to_owned();
+                    let _ = self.engine.execute(Command::ReplaceRange { start: len, end: len, text: eol });
+                }
+            }
+        }
+        if all_tabs && let Some(idx) = prev_idx {
+            let _ = self.engine.execute(Command::SwitchTab { index: idx });
+        }
+    }
+
     fn persist_state_now(&mut self) {
         if self.session_dirty
             && let Some(path) = &self.session_path
@@ -607,6 +665,7 @@ impl TextCraftApp {
         {
             let snapshot = PersistedSettings::from_state(
                 self.editor_config,
+                self.prefs,
                 self.font_family.clone(),
                 self.accent_preset.clone(),
                 self.env.density,
@@ -623,13 +682,30 @@ impl TextCraftApp {
     }
 
     fn poll_external_changes(&mut self) {
-        for changed in self.watcher.drain_modified() {
-            let matches_open = self
+        let modified = self.watcher.drain_modified();
+        if modified.is_empty() || self.prefs.external_change_policy == ExternalChangePolicy::Ignore {
+            return;
+        }
+        let prev_active = self.engine.active_index();
+        for changed in modified {
+            let matching_idx = self
                 .engine
                 .documents()
                 .iter()
-                .any(|doc| doc.path.as_ref().is_some_and(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == changed));
-            if matches_open {
+                .position(|doc| doc.path.as_ref().is_some_and(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == changed));
+            let Some(idx) = matching_idx else {
+                continue;
+            };
+            let (is_dirty, enc) = self.engine.documents().get(idx).map_or((true, TextEncoding::Utf8), |d| (d.is_dirty(), d.encoding));
+            if self.prefs.external_change_policy == ExternalChangePolicy::AutoReload && !is_dirty {
+                let _ = self.engine.execute(Command::SwitchTab { index: idx });
+                if self.engine.execute(Command::ReopenWithEncoding { encoding: enc }).is_ok() {
+                    self.status_note = tr("Reloaded modified file from disk").to_owned();
+                }
+                if let Some(prev) = prev_active {
+                    let _ = self.engine.execute(Command::SwitchTab { index: prev });
+                }
+            } else {
                 let _ = self.externally_changed.insert(changed);
             }
         }
@@ -1028,6 +1104,8 @@ impl TextCraftApp {
             MenuAction::SplitPane(dir) => self.split_pane_in_direction(self.split.active_pane(), dir),
             MenuAction::ToggleSyncScroll => {
                 self.split.sync_scroll = !self.split.sync_scroll;
+                self.prefs.sync_scroll = self.split.sync_scroll;
+                self.settings_dirty = true;
                 self.status_note =
                     if self.split.sync_scroll { String::from("Split sync scroll enabled") } else { String::from("Split sync scroll disabled") };
                 self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={}", self.split.sync_scroll));
@@ -1354,6 +1432,10 @@ impl TextCraftApp {
                 self.settings_dirty = true;
                 ctx.request_repaint();
             }
+            SettingsAction::SetShowStatusBar(on) => {
+                self.prefs.show_status_bar = on;
+                self.settings_dirty = true;
+            }
             SettingsAction::SetFontFamily(family) => {
                 self.font_family = family;
                 self.editor_config.font_revision = self.editor_config.font_revision.wrapping_add(1);
@@ -1377,8 +1459,48 @@ impl TextCraftApp {
                 self.editor_config.show_gutter = on;
                 self.settings_dirty = true;
             }
+            SettingsAction::SetRelativeLineNumbers(on) => {
+                self.editor_config.relative_line_numbers = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetHighlightCurrentLine(on) => {
+                self.editor_config.highlight_current_line = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetHighlightMatchingBrackets(on) => {
+                self.editor_config.highlight_matching_brackets = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetShowIndentGuides(on) => {
+                self.editor_config.show_indent_guides = on;
+                self.settings_dirty = true;
+            }
             SettingsAction::SetShowWhitespace(on) => {
                 self.editor_config.show_whitespace = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetRulerColumn(col) => {
+                self.editor_config.ruler_column = if col == 0 { 0 } else { col.clamp(40, 200) };
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetScrollPastEnd(on) => {
+                self.editor_config.scroll_past_end = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetCursorStyle(style) => {
+                self.editor_config.cursor_style = style;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetCursorWidth(w) => {
+                self.editor_config.cursor_width = w.clamp(1.0, 4.0);
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetAutoIndent(on) => {
+                self.editor_config.auto_indent = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetAutoCloseBrackets(on) => {
+                self.editor_config.auto_close_brackets = on;
                 self.settings_dirty = true;
             }
             SettingsAction::SetExpandTabs(on) => {
@@ -1386,14 +1508,83 @@ impl TextCraftApp {
                 self.settings_dirty = true;
             }
             SettingsAction::SetTabWidth(width) => {
-                self.editor_config.tab_width = width;
+                self.editor_config.tab_width = width.clamp(1, 16);
                 self.settings_dirty = true;
             }
+            SettingsAction::SetDefaultLineEnding(pref) => {
+                self.prefs.default_line_ending = pref;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetDefaultEncoding(pref) => {
+                self.prefs.default_encoding = pref;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetTrimTrailingWhitespaceOnSave(on) => {
+                self.prefs.trim_trailing_whitespace_on_save = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetEnsureFinalNewlineOnSave(on) => {
+                self.prefs.ensure_final_newline_on_save = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetRestoreSessionOnStartup(on) => {
+                self.prefs.restore_session_on_startup = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetAutoSaveOnFocusLoss(on) => {
+                self.prefs.auto_save_on_focus_loss = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::ClearRecentFiles => {
+                self.recent_files.clear();
+                self.settings_dirty = true;
+                self.status_note = tr("Cleared recent files").to_owned();
+            }
             SettingsAction::SetSyncScroll(on) => {
+                self.prefs.sync_scroll = on;
                 self.split.sync_scroll = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetDragToSplit(on) => {
+                self.prefs.drag_to_split = on;
+                self.split.drag_to_split = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetLargeFileThresholdMib(mib) => {
+                self.editor_config.large_file_threshold_mib = mib.clamp(4, 128);
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetExternalChangePolicy(policy) => {
+                self.prefs.external_change_policy = policy;
+                if policy == ExternalChangePolicy::Ignore {
+                    self.externally_changed.clear();
+                }
+                self.settings_dirty = true;
             }
             SettingsAction::RegisterShellContextMenu => self.register_windows_context_menu(),
             SettingsAction::UnregisterShellContextMenu => self.unregister_windows_context_menu(),
+            SettingsAction::SetAutoCheckUpdates(on) => {
+                self.prefs.auto_check_updates = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::CheckForUpdatesNow => self.updater.check_now_interactive(ctx),
+            SettingsAction::ResetAllSettings => {
+                let defaults = PersistedSettings::default();
+                let default_density = defaults.density();
+                self.editor_config = defaults.to_editor_config();
+                self.editor_config.font_revision = self.editor_config.font_revision.wrapping_add(1);
+                self.prefs = defaults.prefs;
+                self.split.sync_scroll = self.prefs.sync_scroll;
+                self.split.drag_to_split = self.prefs.drag_to_split;
+                self.font_family = defaults.font_family;
+                self.accent_preset = defaults.accent_preset;
+                self.env = self.env.clone().accent(None);
+                self.env.density = default_density;
+                fonts::ensure_os_fonts_installed(ctx, &self.font_family);
+                self.settings_dirty = true;
+                self.status_note = tr("Restored default settings").to_owned();
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -1445,11 +1636,9 @@ impl TextCraftApp {
 fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let ctx = ui.ctx().clone();
     let mut chosen_action: Option<MenuAction> = None;
-    let mut toggle_mode = false;
 
     let managed_by = app.managed_by.clone();
     let palette = EditorPalette::resolve_from_ui(ui);
-    let is_dark = palette.is_dark;
     let active_doc = app.engine.active_document();
     let active_doc_id = active_doc.map(|d| d.id);
     let other_tabs: Vec<(DocumentId, String)> =
@@ -1485,22 +1674,11 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             if let Some(manager) = &managed_by {
                 let _ = Text::new(tr_fmt("Managed by {manager}", &[("manager", manager)])).shade(Shade::Faint).show(ui);
             }
-            let icon = if is_dark { IconId::new("sun") } else { IconId::new("moon") };
-            let tip = if is_dark { tr("Switch to Light Mode") } else { tr("Switch to Dark Mode") };
-            let theme_btn = IconButton::new(icon).label(tip).show(ui);
-            show_codex_tooltip_placed(ui, &theme_btn.response, tip, None, TooltipPlacement::Below, &palette);
-            if theme_btn.clicked() {
-                toggle_mode = true;
-            }
         },
     );
 
     if let Some(action) = chosen_action {
         app.apply_menu_action(&ctx, action);
-    }
-    if toggle_mode {
-        let next = if is_dark { ModeChoice::Light } else { ModeChoice::Dark };
-        app.set_suite_mode(&ctx, next);
     }
     if out.close_requested {
         app.persist_state_now();
@@ -1532,7 +1710,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         language: &doc.syntax_name,
         has_path: doc.path.is_some(),
         read_only: doc.read_only,
-        large_file: doc.buffer.is_large_file(),
+        large_file: app.editor_config.is_large_file_bytes(doc.buffer.len_bytes()),
         word_wrap: app.editor_config.word_wrap,
         zoom_pct: ((app.editor_config.font_size / 14.0) * 100.0).round() as u32,
         bookmark_count: doc.bookmarks.len(),
@@ -1618,7 +1796,8 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             density: app.env.density,
             font_family: app.font_family.clone(),
             editor: app.editor_config,
-            sync_scroll: app.split.sync_scroll,
+            prefs: app.prefs,
+            recent_files_count: app.recent_files.len(),
             shell_status,
             shell_feedback: app.shell_feedback.clone(),
         },
@@ -1875,6 +2054,7 @@ impl ShellApp for TextCraftApp {
 
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        crate::palette::set_ui_accent_override(&ctx, accent_rgb_for_preset(&self.accent_preset));
         app_icon::ensure_window_icon_installed(&ctx);
         fonts::ensure_os_fonts_installed(&ctx, &self.font_family);
         let warmup_ctx = ctx.clone();
@@ -1886,20 +2066,31 @@ impl ShellApp for TextCraftApp {
         self.handle_dropped_files(&ctx);
         self.handle_global_shortcuts(&ctx);
 
+        let is_focused = ctx.input(|i| i.focused);
+        if self.prefs.auto_save_on_focus_loss
+            && self.was_focused
+            && !is_focused
+            && self.engine.documents().iter().any(|d| d.is_dirty() && d.path.is_some() && !d.read_only)
+        {
+            self.run_command(Command::SaveAll);
+        }
+        self.was_focused = is_focused;
+
         let window_title = self.window_title();
         let fif_visible = self.find_in_files.open;
+        let status_visible = self.prefs.show_status_bar;
 
         let _ = AppShell::new(WindowKey::main())
             .window_title(window_title)
             .title_bar(|_| None, show_title_bar_slot)
             .bottom(Slot::new("find_in_files").size(SlotSize::Content).visible(fif_visible).label("Find in Files"), |_| None, show_find_in_files_slot)
-            .status(true, |_| None, show_status_slot)
+            .status(status_visible, |_| None, show_status_slot)
             .body_label("TextCraft Editor")
             .body(workbench_body)
             .show(ui, self);
 
         if self.find_replace.open || self.goto_line.open || self.command_palette.open {
-            let palette = EditorPalette::resolve_from_env(&self.env, &ctx);
+            let palette = EditorPalette::resolve_from_ui(ui);
             if self.find_replace.open {
                 let read_only = self.engine.active_document().is_some_and(|d| d.read_only);
                 if let Some(ev) = show_find_replace_overlay(&ctx, &mut self.find_replace, read_only, &palette) {
@@ -2014,8 +2205,26 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let settings_file = dir.path().join("settings.json");
+        let custom_prefs = crate::storage::AppPreferences {
+            show_status_bar: false,
+            trim_trailing_whitespace_on_save: true,
+            ensure_final_newline_on_save: true,
+            auto_save_on_focus_loss: true,
+            drag_to_split: false,
+            external_change_policy: crate::storage::ExternalChangePolicy::AutoReload,
+            ..Default::default()
+        };
         let persisted = crate::storage::PersistedSettings::from_state(
-            crate::editor_view::EditorConfig { font_size: 16.0, line_height_scale: 1.65, ..Default::default() },
+            crate::editor_view::EditorConfig {
+                font_size: 16.0,
+                line_height_scale: 1.65,
+                relative_line_numbers: true,
+                ruler_column: 100,
+                cursor_style: crate::editor_view::CursorStyle::Block,
+                large_file_threshold_mib: 32,
+                ..Default::default()
+            },
+            custom_prefs,
             String::from("Consolas"),
             String::from("Stationery Teal"),
             craft_theme::Size::Comfortable,
@@ -2028,6 +2237,12 @@ mod tests {
         assert_eq!(loaded.accent_preset, "Stationery Teal");
         assert_eq!(loaded.density(), craft_theme::Size::Comfortable);
         assert_eq!(loaded.language_pref(), crate::i18n::LanguagePref::Zh);
-        assert!((loaded.to_editor_config().line_height_scale - 1.65).abs() < 1e-4);
+        let cfg = loaded.to_editor_config();
+        assert!((cfg.line_height_scale - 1.65).abs() < 1e-4);
+        assert!(cfg.relative_line_numbers);
+        assert_eq!(cfg.ruler_column, 100);
+        assert_eq!(cfg.cursor_style, crate::editor_view::CursorStyle::Block);
+        assert_eq!(cfg.large_file_threshold_mib, 32);
+        assert_eq!(loaded.prefs, custom_prefs);
     }
 }
