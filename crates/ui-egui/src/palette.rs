@@ -125,6 +125,10 @@ pub struct EditorPalette {
     syntax_function: Color32,
     syntax_operator: Color32,
     syntax_heading: Color32,
+    syntax_log_error: Color32,
+    syntax_log_warn: Color32,
+    syntax_log_info: Color32,
+    syntax_log_debug: Color32,
 }
 
 impl EditorPalette {
@@ -237,6 +241,10 @@ impl EditorPalette {
             syntax_function: ensure(c.data.series[1]),
             syntax_operator: to_color32(c.text.muted),
             syntax_heading: ensure(c.accent.text),
+            syntax_log_error: ensure(c.status.bad.fg),
+            syntax_log_warn: ensure(c.status.warn.fg),
+            syntax_log_info: ensure(c.status.info.fg),
+            syntax_log_debug: to_color32(c.text.muted),
         }
     }
 
@@ -292,6 +300,10 @@ impl EditorPalette {
             HighlightRole::Function => self.syntax_function,
             HighlightRole::Operator => self.syntax_operator,
             HighlightRole::Heading => self.syntax_heading,
+            HighlightRole::LogError => self.syntax_log_error,
+            HighlightRole::LogWarn => self.syntax_log_warn,
+            HighlightRole::LogInfo => self.syntax_log_info,
+            HighlightRole::LogDebug => self.syntax_log_debug,
         }
     }
 }

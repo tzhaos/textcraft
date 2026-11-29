@@ -14,7 +14,7 @@ use egui::{Align2, Color32, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos
 use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
 use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
-use textcraft_syntax::{HighlightRole, HighlightSpan, LineHighlighter, is_syntax_set_ready};
+use textcraft_syntax::{HighlightRole, HighlightSpan, LOG_LANGUAGE_NAME, LineHighlighter, highlight_log_line, is_language_ready};
 
 use crate::context_menus::{EditorContextAction, show_editor_context_menu};
 use crate::palette::EditorPalette;
@@ -107,7 +107,7 @@ impl SyntaxCache {
     /// Ensures cached highlight spans are computed through `target_line` (inclusive) for `doc_id`.
     pub fn ensure_through(&mut self, doc_id: DocumentId, buffer: &TextBuffer, language: &str, target_line: usize) {
         self.active_doc = Some(doc_id);
-        if language == "Plain Text" || !is_syntax_set_ready() {
+        if language == "Plain Text" || !is_language_ready(language) {
             return;
         }
         let rev = buffer.revision();
@@ -172,6 +172,7 @@ struct LineCacheContextKey {
     show_whitespace: bool,
     wrap_width_bits: u32,
     palette_key: (Color32, Color32, Color32, bool),
+    syntax_tag: u64,
     syntax_ready: bool,
 }
 
@@ -372,7 +373,8 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let visible_rows = (viewport.height() / row_height).floor().max(1.0) as usize;
 
         let max_buf_line = projected.as_ref().and_then(|p| p.get(visible_last)).map_or(visible_last, |p| p.line_idx);
-        if !large_file {
+        let is_log_syntax = frame.syntax_name == LOG_LANGUAGE_NAME;
+        if !large_file && !is_log_syntax {
             state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
         }
         let font_tex_size = ui.ctx().tex_manager().read().meta(egui::TextureId::Managed(0)).map_or([0, 0], |m| m.size);
@@ -387,7 +389,9 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             show_whitespace: frame.config.show_whitespace,
             wrap_width_bits: wrap_width.map_or(0, |w| w.round().to_bits()),
             palette_key: frame.palette.cache_key(),
-            syntax_ready: !large_file && frame.syntax_name != "Plain Text" && state.syntax_cache.cached_line_count(frame.doc_id) > 0,
+            syntax_tag: hash_str_fnv1a(frame.syntax_name),
+            syntax_ready: is_log_syntax
+                || (!large_file && frame.syntax_name != "Plain Text" && state.syntax_cache.cached_line_count(frame.doc_id) > 0),
         });
 
         let base_clip = canvas_rect.intersect(ui.clip_rect());
@@ -417,14 +421,21 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (display_idx as f32 * row_height) };
 
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
-            let spans = if large_file { None } else { state.syntax_cache.line_spans(line_idx) };
-            let has_spans = spans.is_some();
+            let spans = if large_file || is_log_syntax { None } else { state.syntax_cache.line_spans(line_idx) };
+            let has_spans = is_log_syntax || spans.is_some();
             let cached = match state.line_cache.lines.get(&line_idx) {
                 Some(entry) if entry.had_syntax == has_spans => entry.clone(),
                 _ => {
                     let (line_text, truncated) = frame.buffer.line_prefix_without_eol(line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
                     let line_char_len = line_text.chars().count();
-                    let eff_spans = if truncated { None } else { spans };
+                    let owned_log_spans = if is_log_syntax && !truncated { Some(highlight_log_line(&line_text)) } else { None };
+                    let eff_spans = if truncated {
+                        None
+                    } else if let Some(log_spans) = owned_log_spans.as_deref() {
+                        Some(log_spans)
+                    } else {
+                        spans
+                    };
                     let job = build_line_layout_job(&line_text, eff_spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
                     let foldable = !large_file && fold_range_at(frame.buffer, line_idx).is_some();
@@ -1171,6 +1182,15 @@ fn compute_editor_content_height(is_empty: bool, display_row_count: usize, row_h
     (raw_height + beyond_last).max(viewport_height + short_doc_slack)
 }
 
+fn hash_str_fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{Color32, Context, FontId};
@@ -1190,6 +1210,7 @@ mod tests {
             show_whitespace: false,
             wrap_width_bits: f32::INFINITY.to_bits(),
             palette_key: (Color32::WHITE, Color32::BLACK, Color32::BLUE, false),
+            syntax_tag: 0,
             syntax_ready: true,
         }
     }

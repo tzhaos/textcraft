@@ -4,11 +4,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod log_lexer;
+
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
+
+pub use crate::log_lexer::{LOG_LANGUAGE_NAME, highlight_log_line};
 
 /// Theme-independent semantic highlight role mapped by `ui-egui` onto `craft-theme` tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -32,6 +36,14 @@ pub enum HighlightRole {
     Operator,
     /// Markup headings and section titles.
     Heading,
+    /// Log error / fatal severity tokens.
+    LogError,
+    /// Log warning severity tokens.
+    LogWarn,
+    /// Log informational severity tokens.
+    LogInfo,
+    /// Log debug / trace severity tokens.
+    LogDebug,
 }
 
 /// A highlighted byte span inside one single line of text.
@@ -66,6 +78,12 @@ pub fn warm_up_background(on_ready: impl FnOnce() + Send + 'static) {
     });
 }
 
+/// Returns `true` if `language_name` can highlight immediately without waiting for `syntect` warmup.
+#[must_use]
+pub fn is_language_ready(language_name: &str) -> bool {
+    language_name == "Plain Text" || language_name == LOG_LANGUAGE_NAME || is_syntax_set_ready()
+}
+
 /// Instant, zero-blocking extension-to-language resolver for common file types.
 ///
 /// Falls back to `syntect` only when the syntax set is already warm, guaranteeing `0 ms` UI latency
@@ -74,7 +92,8 @@ pub fn warm_up_background(on_ready: impl FnOnce() + Send + 'static) {
 pub fn fast_syntax_name_for_extension(ext: &str) -> String {
     let lower = ext.to_ascii_lowercase();
     let known = match lower.as_str() {
-        "txt" | "text" | "log" | "csv" | "tsv" | "env" | "gitignore" => Some("Plain Text"),
+        "txt" | "text" | "csv" | "tsv" | "env" | "gitignore" => Some("Plain Text"),
+        "log" => Some(LOG_LANGUAGE_NAME),
         "md" | "markdown" | "mdown" | "mkd" => Some("Markdown"),
         "rs" => Some("Rust"),
         "json" | "jsonc" => Some("JSON"),
@@ -128,36 +147,52 @@ pub fn syntax_by_name(name: &str) -> &'static SyntaxReference {
     set.find_syntax_by_name(name).unwrap_or_else(|| set.find_syntax_plain_text())
 }
 
-/// Returns sorted display names of all built-in syntax definitions.
+/// Returns sorted display names of all built-in syntax definitions (including built-in `Log`).
 #[must_use]
 pub fn available_languages() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = syntax_set().syntaxes().iter().map(|s| s.name.as_str()).collect();
+    names.push(LOG_LANGUAGE_NAME);
     names.sort_unstable();
     names.dedup();
     names
 }
 
+enum HighlighterBackend {
+    Plain,
+    Log,
+    Syntect { syntax: &'static SyntaxReference, parse_state: ParseState, scope_stack: ScopeStack },
+}
+
 /// Stateful per-line syntax highlighter suitable for incremental viewport rendering.
 pub struct LineHighlighter {
-    syntax: &'static SyntaxReference,
-    parse_state: ParseState,
-    scope_stack: ScopeStack,
-    is_plain: bool,
+    backend: HighlighterBackend,
 }
 
 impl LineHighlighter {
     /// Creates a new highlighter positioned at the beginning of a document in `language_name`.
     #[must_use]
     pub fn new(language_name: &str) -> Self {
+        if language_name == LOG_LANGUAGE_NAME {
+            return Self { backend: HighlighterBackend::Log };
+        }
+        if language_name == "Plain Text" {
+            return Self { backend: HighlighterBackend::Plain };
+        }
         let syntax = syntax_by_name(language_name);
-        let is_plain = syntax.name == "Plain Text";
-        Self { syntax, parse_state: ParseState::new(syntax), scope_stack: ScopeStack::new(), is_plain }
+        if syntax.name == "Plain Text" {
+            return Self { backend: HighlighterBackend::Plain };
+        }
+        Self { backend: HighlighterBackend::Syntect { syntax, parse_state: ParseState::new(syntax), scope_stack: ScopeStack::new() } }
     }
 
     /// Returns the resolved syntax display name.
     #[must_use]
     pub fn language_name(&self) -> &'static str {
-        self.syntax.name.as_str()
+        match &self.backend {
+            HighlighterBackend::Plain => "Plain Text",
+            HighlighterBackend::Log => LOG_LANGUAGE_NAME,
+            HighlighterBackend::Syntect { syntax, .. } => syntax.name.as_str(),
+        }
     }
 
     /// Highlights one line (with or without trailing `\n`) and advances internal parser state.
@@ -165,45 +200,47 @@ impl LineHighlighter {
         if line.is_empty() {
             return Vec::new();
         }
-        if self.is_plain {
-            return vec![HighlightSpan { start: 0, end: line.len(), role: HighlightRole::Plain }];
-        }
+        match &mut self.backend {
+            HighlighterBackend::Plain => vec![HighlightSpan { start: 0, end: line.len(), role: HighlightRole::Plain }],
+            HighlighterBackend::Log => highlight_log_line(line),
+            HighlighterBackend::Syntect { parse_state, scope_stack, .. } => {
+                // `syntect` newline grammars expect a trailing `\n` to reset single-line comments properly.
+                let mut owned = String::new();
+                let input = if line.ends_with('\n') {
+                    line
+                } else {
+                    owned.reserve(line.len() + 1);
+                    owned.push_str(line);
+                    owned.push('\n');
+                    owned.as_str()
+                };
 
-        // `syntect` newline grammars expect a trailing `\n` to reset single-line comments properly.
-        let mut owned = String::new();
-        let input = if line.ends_with('\n') {
-            line
-        } else {
-            owned.reserve(line.len() + 1);
-            owned.push_str(line);
-            owned.push('\n');
-            owned.as_str()
-        };
+                let Ok(ops) = parse_state.parse_line(input, syntax_set()) else {
+                    return vec![HighlightSpan { start: 0, end: line.len(), role: HighlightRole::Plain }];
+                };
 
-        let Ok(ops) = self.parse_state.parse_line(input, syntax_set()) else {
-            return vec![HighlightSpan { start: 0, end: line.len(), role: HighlightRole::Plain }];
-        };
+                let mut spans: Vec<HighlightSpan> = Vec::new();
+                let mut cursor = 0usize;
+                let max_len = line.len();
 
-        let mut spans: Vec<HighlightSpan> = Vec::new();
-        let mut cursor = 0usize;
-        let max_len = line.len();
+                for (offset, op) in ops {
+                    let clamped = offset.min(max_len);
+                    if clamped > cursor {
+                        let role = role_for_stack(scope_stack);
+                        push_span(&mut spans, cursor, clamped, role);
+                        cursor = clamped;
+                    }
+                    apply_op(scope_stack, &op);
+                }
 
-        for (offset, op) in ops {
-            let clamped = offset.min(max_len);
-            if clamped > cursor {
-                let role = role_for_stack(&self.scope_stack);
-                push_span(&mut spans, cursor, clamped, role);
-                cursor = clamped;
+                if cursor < max_len {
+                    let role = role_for_stack(scope_stack);
+                    push_span(&mut spans, cursor, max_len, role);
+                }
+
+                spans
             }
-            apply_op(&mut self.scope_stack, &op);
         }
-
-        if cursor < max_len {
-            let role = role_for_stack(&self.scope_stack);
-            push_span(&mut spans, cursor, max_len, role);
-        }
-
-        spans
     }
 }
 

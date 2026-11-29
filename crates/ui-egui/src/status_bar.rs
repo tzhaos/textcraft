@@ -18,6 +18,7 @@ use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
 const POPULAR_LANGUAGES: &[&str] = &[
     "Plain Text",
+    "Log",
     "Rust",
     "Markdown",
     "JSON",
