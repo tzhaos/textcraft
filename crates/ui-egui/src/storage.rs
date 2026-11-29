@@ -1,8 +1,9 @@
 //! Suite theme synchronization (`craft-theme-store`), settings and session paths.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use craft_theme::{AppDefaults, ComponentSet, ContrastChoice, ModeChoice, Size, ThemeDef, ThemeId, ThemePair};
+use craft_theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, ModeChoice, ShapeSeed, Size, ThemeDef, ThemeId, ThemePair, builtins};
 use craft_theme_store::{SelectionChange, Store, StoreOptions, SuiteDir};
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,46 @@ pub fn record_recent_file(recent: &mut Vec<PathBuf>, path: PathBuf) {
     recent.truncate(MAX_RECENT_FILES);
 }
 
+const TEXTCRAFT_SIZES_JSON: &[u8] = br#"{
+    "all": {
+        "radius.button": 5.0,
+        "radius.control": 5.0,
+        "radius.pill": 5.0,
+        "radius.surface": 6.0,
+        "size.bar.status": 30.0,
+        "space.pad.chip": 2.0,
+        "space.gap.section": 12.0
+    }
+}"#;
+
+/// TextCraft size overrides: unified 5px rounded-rectangle geometry across buttons, chips, and controls,
+/// plus a roomier 30px status bar so rounded-rectangle hover chips have clean top/bottom breathing room.
+#[must_use]
+pub fn textcraft_app_sizes() -> Arc<AppSizes> {
+    Arc::new(AppSizes::parse_or_default(TEXTCRAFT_SIZES_JSON))
+}
+
+/// Applies `theme_id` (or `theme_def`) onto `env` while normalizing button corners to TextCraft's
+/// uniform 5px rounded-rectangle shape so every button, menu title, and status chip shares one geometry.
+fn apply_rounded_theme(env: &mut RootEnv, theme_id: &ThemeId) {
+    let all = builtins();
+    let base = all.iter().find(|t| t.id == *theme_id).or_else(|| all.iter().find(|t| t.id.as_str() == "craft.pro")).unwrap_or(&all[0]);
+    let mut customized = base.clone();
+    let mut shape = customized.shape.unwrap_or(ShapeSeed {
+        radius: None,
+        radius_offset: None,
+        button_radius: None,
+        edge: None,
+        knob: None,
+        wells: None,
+        grip: None,
+        locator: None,
+    });
+    shape.button_radius = Some(5.0);
+    customized.shape = Some(shape);
+    *env = env.clone().library_theme(Arc::new(customized));
+}
+
 /// Bridges TextCraft's [`RootEnv`] with ArtCraft's shared `ArtCraft/themes/selection.json`.
 pub struct SuiteThemeBridge {
     store: Store,
@@ -159,7 +200,7 @@ impl SuiteThemeBridge {
             ModeChoice::Light => shown.theme.light,
             ModeChoice::Dark | ModeChoice::System => shown.theme.dark,
         };
-        env.set_theme(theme_id);
+        apply_rounded_theme(env, &theme_id);
     }
 
     /// Checks `selection.json` for changes made by other Craft apps; applies them if revision advanced.
@@ -177,7 +218,7 @@ impl SuiteThemeBridge {
 
     /// Publishes a user theme choice to the shared suite store.
     pub fn pick_theme(&mut self, theme: &ThemeDef, env: &mut RootEnv) {
-        env.set_theme(theme.id.clone());
+        apply_rounded_theme(env, &theme.id);
         let base = self.store.accepted().clone();
         if let Ok(accepted) = self.store.update(&base, SelectionChange::pick_theme(theme)) {
             self.last_revision = accepted.revision;
@@ -200,5 +241,18 @@ impl SuiteThemeBridge {
         if let Ok(accepted) = self.store.update(&base, SelectionChange::contrast(contrast)) {
             self.last_revision = accepted.revision;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft_theme::AppSizes;
+
+    use super::TEXTCRAFT_SIZES_JSON;
+
+    #[test]
+    fn textcraft_app_sizes_json_is_valid() {
+        let parsed = AppSizes::parse(TEXTCRAFT_SIZES_JSON);
+        assert!(parsed.is_ok(), "invalid TextCraft AppSizes JSON: {parsed:?}");
     }
 }

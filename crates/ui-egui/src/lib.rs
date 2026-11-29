@@ -32,12 +32,14 @@ use std::time::Duration;
 
 use craft_behavior::IconId;
 use craft_behavior::placement::Defaults;
+use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
+use craft_ui::list::CommandHighlight;
 use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitleLook};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
@@ -229,9 +231,11 @@ impl TextCraftApp {
     #[must_use]
     pub fn open_with_options(options: LaunchOptions) -> Self {
         let mut env = RootEnv::default();
+        env.sizes = crate::storage::textcraft_app_sizes();
         env.values.set(MoveBandCursor::Arrow);
         env.values.set(DocumentTabLook::Semibold);
         env.values.set(MenuTitleLook::Button);
+        env.values.set(CommandHighlight::Hover);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
 
@@ -1826,11 +1830,17 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         })
         .show(ui, |ui, _| {
             if read_only {
-                let _ = Badge::new("RO").show(ui);
+                let _ = Badge::new("Read-Only")
+                    .variant(Variant::look(Emphasis::Soft, Tone::Warn))
+                    .tooltip("Document is Read-Only (toggle via File -> Read-Only)")
+                    .show(ui);
                 let _ = Divider::vertical().show(ui);
             }
             if large_file {
-                let _ = Badge::new("Large File").show(ui);
+                let _ = Badge::new("Large File")
+                    .variant(Variant::look(Emphasis::Soft, Tone::Info))
+                    .tooltip("Large File Protection Mode active (>16 MiB)")
+                    .show(ui);
                 let _ = Divider::vertical().show(ui);
             }
             if bookmark_count > 0 {
