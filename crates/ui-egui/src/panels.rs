@@ -465,29 +465,38 @@ fn paint_find_glyph(painter: &egui::Painter, c: Pos2, glyph: FindGlyph, color: C
             painter.line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)], stroke);
         }
         FindGlyph::ReplaceOne => {
-            let thin = Stroke::new(1.25, color);
-            // Curved arrow from top-right to bottom-left + replaced box badge (VS Code style).
-            painter.line_segment([Pos2::new(c.x - 4.5, c.y - 3.5), Pos2::new(c.x - 4.5, c.y + 0.5)], thin);
-            painter.line_segment([Pos2::new(c.x - 4.5, c.y - 3.5), Pos2::new(c.x - 1.0, c.y - 3.5)], thin);
-            painter.line_segment([Pos2::new(c.x - 6.5, c.y - 1.5), Pos2::new(c.x - 4.5, c.y + 0.5)], thin);
-            painter.line_segment([Pos2::new(c.x - 2.5, c.y - 1.5), Pos2::new(c.x - 4.5, c.y + 0.5)], thin);
-            let top_box = Rect::from_min_size(Pos2::new(c.x + 0.5, c.y - 6.0), Vec2::new(5.5, 5.0));
-            painter.rect_stroke(top_box, CornerRadius::same(1), thin, StrokeKind::Inside);
-            let bot_box = Rect::from_min_size(Pos2::new(c.x - 6.5, c.y + 1.5), Vec2::new(6.5, 5.5));
-            painter.rect_filled(bot_box, CornerRadius::same(1), color);
+            // Crisp geometric "□ -> ■" single-replacement icon matching ↑ ↓ ≡ × stroke weight.
+            let line = Stroke::new(1.35, color);
+            let src = Rect::from_min_size(Pos2::new(c.x - 6.5, c.y - 6.0), Vec2::new(5.5, 5.5));
+            painter.rect_stroke(src, CornerRadius::same(1), line, StrokeKind::Inside);
+            // Smooth right-then-down arrow into the single replaced square.
+            let ax = c.x + 3.7;
+            painter.line_segment([Pos2::new(c.x + 0.5, c.y - 3.3), Pos2::new(ax, c.y - 3.3)], line);
+            painter.line_segment([Pos2::new(ax, c.y - 3.3), Pos2::new(ax, c.y - 0.5)], line);
+            painter.line_segment([Pos2::new(ax - 2.0, c.y - 2.3), Pos2::new(ax, c.y - 0.3)], line);
+            painter.line_segment([Pos2::new(ax + 2.0, c.y - 2.3), Pos2::new(ax, c.y - 0.3)], line);
+            let dst = Rect::from_min_size(Pos2::new(c.x + 1.0, c.y + 1.2), Vec2::new(5.5, 5.5));
+            painter.rect_filled(dst, CornerRadius::same(1), color);
         }
         FindGlyph::ReplaceAll => {
-            let thin = Stroke::new(1.25, color);
-            painter.line_segment([Pos2::new(c.x - 5.0, c.y - 4.0), Pos2::new(c.x - 5.0, c.y)], thin);
-            painter.line_segment([Pos2::new(c.x - 5.0, c.y - 4.0), Pos2::new(c.x - 1.5, c.y - 4.0)], thin);
-            painter.line_segment([Pos2::new(c.x - 6.8, c.y - 1.8), Pos2::new(c.x - 5.0, c.y)], thin);
-            painter.line_segment([Pos2::new(c.x - 3.2, c.y - 1.8), Pos2::new(c.x - 5.0, c.y)], thin);
-            let top_box = Rect::from_min_size(Pos2::new(c.x - 0.5, c.y - 6.5), Vec2::new(6.5, 4.5));
-            painter.rect_stroke(top_box, CornerRadius::same(1), thin, StrokeKind::Inside);
-            let bot_front = Rect::from_min_size(Pos2::new(c.x - 6.0, c.y + 1.0), Vec2::new(8.5, 5.5));
-            painter.rect_filled(bot_front, CornerRadius::same(1), color);
-            let bot_back = Rect::from_min_size(Pos2::new(c.x + 3.5, c.y + 1.0), Vec2::new(3.0, 5.5));
-            painter.rect_stroke(bot_back, CornerRadius::same(1), thin, StrokeKind::Inside);
+            // Crisp geometric "□ -> ■■" multi-replacement icon (1 source -> multiple replaced).
+            let line = Stroke::new(1.3, color);
+            let src = Rect::from_min_size(Pos2::new(c.x - 6.8, c.y - 6.0), Vec2::new(5.0, 5.0));
+            painter.rect_stroke(src, CornerRadius::same(1), line, StrokeKind::Inside);
+            // Branching arrow pointing down into two replaced squares.
+            let a1 = c.x - 0.4;
+            let a2 = c.x + 4.8;
+            painter.line_segment([Pos2::new(c.x - 0.6, c.y - 3.5), Pos2::new(a2, c.y - 3.5)], line);
+            painter.line_segment([Pos2::new(a1, c.y - 3.5), Pos2::new(a1, c.y - 0.4)], line);
+            painter.line_segment([Pos2::new(a1 - 1.7, c.y - 2.0), Pos2::new(a1, c.y - 0.3)], line);
+            painter.line_segment([Pos2::new(a1 + 1.7, c.y - 2.0), Pos2::new(a1, c.y - 0.3)], line);
+            painter.line_segment([Pos2::new(a2, c.y - 3.5), Pos2::new(a2, c.y - 0.4)], line);
+            painter.line_segment([Pos2::new(a2 - 1.7, c.y - 2.0), Pos2::new(a2, c.y - 0.3)], line);
+            painter.line_segment([Pos2::new(a2 + 1.7, c.y - 2.0), Pos2::new(a2, c.y - 0.3)], line);
+            let dst1 = Rect::from_min_size(Pos2::new(c.x - 2.6, c.y + 1.4), Vec2::new(4.4, 4.8));
+            let dst2 = Rect::from_min_size(Pos2::new(c.x + 2.6, c.y + 1.4), Vec2::new(4.4, 4.8));
+            painter.rect_filled(dst1, CornerRadius::same(1), color);
+            painter.rect_filled(dst2, CornerRadius::same(1), color);
         }
     }
 }

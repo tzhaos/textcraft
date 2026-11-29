@@ -8,10 +8,8 @@
 
 use std::collections::HashMap;
 
-use craft_behavior::{Cursor, CursorIcon, CursorPriority, EditEvent, IconId, SelectionChange, keyed};
-use craft_ui::buttons::IconButton;
-use craft_ui::contract::{CollectionEvent, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
-use craft_ui::layout_components::Row;
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, EditEvent, SelectionChange, keyed};
+use craft_ui::contract::{CollectionEvent, Props as _, ReorderRule, RowPreview, ShowCollection as _};
 use craft_ui::tabs::{Tab, TabStrip};
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use textcraft_engine::{Document, DocumentId};
@@ -22,6 +20,7 @@ use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewStat
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
 const TAB_BAR_HEIGHT: f32 = 32.0;
@@ -882,42 +881,65 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
 
     let mut new_tab_clicked = false;
     let mut strip_out = None;
-    let _ = ui.scope_builder(UiBuilder::new().max_rect(tab_bar_rect).id_salt(("textcraft_pane_tabs", pane_id.0)), |ui| {
-        ui.set_clip_rect(tab_bar_rect);
-        let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
-            let mut strip =
-                TabStrip::new(format!("Documents {}", pane_id.0)).can_close(|_| true).reorder(ReorderRule::new()).drag_preview(RowPreview::None);
-            if entries.iter().any(|e| e.id == active_doc) {
-                strip = strip.shown(active_doc);
+    let strip_rect = Rect::from_min_max(tab_bar_rect.min, Pos2::new((tab_bar_rect.max.x - 32.0).max(tab_bar_rect.min.x + 48.0), tab_bar_rect.max.y));
+    let _ = ui.scope_builder(UiBuilder::new().max_rect(strip_rect).id_salt(("textcraft_pane_tabs", pane_id.0)), |ui| {
+        ui.set_clip_rect(strip_rect);
+        let mut strip =
+            TabStrip::new(format!("Documents {}", pane_id.0)).can_close(|_| true).reorder(ReorderRule::new()).drag_preview(RowPreview::None);
+        if entries.iter().any(|e| e.id == active_doc) {
+            strip = strip.shown(active_doc);
+        }
+        let out = strip.show_items(ui, &source, &mut |key, _| {
+            let Some(entry) = entries.iter().find(|e| e.id == *key) else {
+                return Tab::new("").closable(false);
+            };
+            let mut tab = Tab::new(entry.title.clone()).closable(true);
+            if entry.modified {
+                tab = tab.modified();
             }
-            let out = strip.show_items(ui, &source, &mut |key, _| {
-                let Some(entry) = entries.iter().find(|e| e.id == *key) else {
-                    return Tab::new("").closable(false);
-                };
-                let mut tab = Tab::new(entry.title.clone()).closable(true);
-                if entry.modified {
-                    tab = tab.modified();
-                }
-                if let Some(tip) = &entry.tooltip {
-                    tab = tab.tooltip(tip.clone());
-                }
-                tab
-            });
-
-            // Paint a crisp 2px ArtCraft accent top bar on the active tab (bright blue on active pane,
-            // muted divider on inactive split panes).
-            if let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active_doc) {
-                let accent = if is_active_pane || !pass.is_split { palette.caret } else { palette.border };
-                let bar = Rect::from_min_size(tab_rect.min, Vec2::new(tab_rect.width(), 2.0));
-                ui.painter().rect_filled(bar, 0.0, accent);
+            if let Some(tip) = &entry.tooltip {
+                tab = tab.tooltip(tip.clone());
             }
-
-            if IconButton::new(IconId::new("plus")).label(tr("New Tab")).tooltip(tr("New Tab (Ctrl+N)")).show(ui).clicked() {
-                new_tab_clicked = true;
-            }
-            strip_out = Some(out);
+            tab
         });
+
+        // Paint a crisp 2px ArtCraft accent top bar on the active tab (bright blue on active pane,
+        // muted divider on inactive split panes).
+        if let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active_doc) {
+            let accent = if is_active_pane || !pass.is_split { palette.caret } else { palette.border };
+            let bar = Rect::from_min_size(tab_rect.min, Vec2::new(tab_rect.width(), 2.0));
+            ui.painter().rect_filled(bar, 0.0, accent);
+        }
+
+        strip_out = Some(out);
     });
+
+    // Place the `+` New Tab button immediately after the last tab (like browsers / VS Code),
+    // clamped cleanly inside the right edge when tabs overflow.
+    if let Some(out) = strip_out.as_ref() {
+        let plus_left = out
+            .tab_rects
+            .last()
+            .map_or(tab_bar_rect.min.x + 6.0, |(_, r)| r.max.x + 5.0)
+            .min((tab_bar_rect.max.x - 28.0).max(tab_bar_rect.min.x + 4.0));
+        let plus_rect = Rect::from_center_size(Pos2::new(plus_left + 12.0, tab_bar_rect.center().y), Vec2::splat(24.0));
+        let plus_id = ui.make_persistent_id(("textcraft_new_tab_btn", pane_id.0));
+        let plus_resp = ui.interact(plus_rect, plus_id, Sense::click());
+        plus_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("New Tab")));
+        if plus_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(plus_rect, CornerRadius::same(6), palette.hover_bg);
+        }
+        let ink = if plus_resp.hovered() { palette.text_normal } else { palette.text_muted };
+        let c = plus_rect.center();
+        let stroke = Stroke::new(1.45, ink);
+        ui.painter().line_segment([Pos2::new(c.x - 4.8, c.y), Pos2::new(c.x + 4.8, c.y)], stroke);
+        ui.painter().line_segment([Pos2::new(c.x, c.y - 4.8), Pos2::new(c.x, c.y + 4.8)], stroke);
+        show_codex_tooltip_placed(ui, &plus_resp, tr("New Tab"), Some("Ctrl+N"), TooltipPlacement::Below, palette);
+        if plus_resp.clicked() {
+            new_tab_clicked = true;
+        }
+    }
 
     if new_tab_clicked {
         pass.events.push(SplitUiEvent::NewTabInPane(pane_id));

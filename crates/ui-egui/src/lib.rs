@@ -48,6 +48,7 @@ use craft_ui::shell::app::{AppSpec, ShellApp};
 use craft_ui::shell::embed::CloseDecision;
 use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
 use craft_ui::tabs::DocumentTabLook;
+use craft_ui::tabs::TabCloseLook;
 use egui::{Key, Ui};
 use textcraft_buffer::{LineEnding, Position, Selection};
 use textcraft_encoding::{TextEncoding, read_file_auto};
@@ -305,6 +306,7 @@ impl TextCraftApp {
         env.sizes = crate::storage::textcraft_app_sizes();
         env.values.set(MoveBandCursor::Arrow);
         env.values.set(DocumentTabLook::Semibold);
+        env.values.set(TabCloseLook::Glyph);
         env.values.set(PushButtonLook::Filled);
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
