@@ -74,6 +74,8 @@ pub struct StatusBarSnapshot<'a> {
     pub zoom_pct: u32,
     /// Number of bookmarks in the active document.
     pub bookmark_count: usize,
+    /// Whether macro recording is currently active.
+    pub macro_recording: bool,
     /// Transient status notification text (may be empty).
     pub status_note: &'a str,
 }
@@ -360,6 +362,16 @@ fn show_leading_items(ui: &mut Ui, inner_rect: egui::Rect, left_limit: f32, cent
         Some(resp)
     };
 
+    if snap.macro_recording {
+        let (fill, stroke, fg) = if palette.is_dark {
+            (egui::Color32::from_rgb(86, 28, 34), egui::Color32::from_rgb(198, 72, 82), egui::Color32::from_rgb(255, 178, 184))
+        } else {
+            (egui::Color32::from_rgb(254, 226, 226), egui::Color32::from_rgb(220, 92, 98), egui::Color32::from_rgb(168, 28, 36))
+        };
+        if let Some(resp) = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg) {
+            show_codex_tooltip_placed(ui, &resp, tr("Recording Macro"), Some("Ctrl+Shift+R"), TooltipPlacement::Above, palette);
+        }
+    }
     if snap.read_only {
         let (fill, stroke, fg) = if palette.is_dark {
             (egui::Color32::from_rgb(66, 52, 24), egui::Color32::from_rgb(138, 106, 42), egui::Color32::from_rgb(245, 206, 120))

@@ -371,3 +371,13 @@
 	Align by ':'	按 ':' 对齐
 	Align Columns (Comma)	按逗号对齐列
 	Align Columns (Tab)	按制表符对齐列
+	Macro	宏
+	Start Recording Macro	开始录制宏
+	Stop Recording Macro	停止录制宏
+	Start / Stop Recording Macro	开始 / 停止录制宏
+	Play Macro	回放宏
+	Play Macro 5 Times	回放宏 5 次
+	Play Macro Until End of File	回放宏至文件末尾
+	REC	录制中
+	Recording Macro	正在录制宏
+	Macro recording started (Ctrl+Shift+R to stop)	宏录制已开始（按 Ctrl+Shift+R 停止）

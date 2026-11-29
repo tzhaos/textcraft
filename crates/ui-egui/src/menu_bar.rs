@@ -105,6 +105,12 @@ pub enum MenuAction {
     ToggleHighContrast,
     /// Switch active ArtCraft Suite theme by builtin index.
     PickTheme(usize),
+    /// Start or stop recording a relative editing macro (`Ctrl+Shift+R`).
+    ToggleMacroRecording,
+    /// Replay the last recorded macro `times` times (`Ctrl+Shift+M` for 1x).
+    PlayMacro { times: usize },
+    /// Replay the last recorded macro until end of file.
+    PlayMacroUntilEof,
 }
 
 /// Read-only application snapshot used to build the top-bar menu tree cleanly without borrowing `TextCraftApp`.
@@ -131,6 +137,10 @@ pub struct MenuBarSnapshot<'a> {
     pub high_contrast: bool,
     /// Currently active ArtCraft Suite theme identifier.
     pub active_theme_id: &'a ThemeId,
+    /// Whether macro recording is currently active.
+    pub macro_recording: bool,
+    /// Whether a recorded macro is available to play back.
+    pub has_macro: bool,
 }
 
 /// One row inside a unified top-bar dropdown menu or nested submenu.
@@ -263,6 +273,39 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                             MenuAction::Command(Command::AlignByDelimiter { delimiter: ",".to_owned() }),
                         ),
                         MenuRow::action(tr("Align Columns (Tab)"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() })),
+                    ],
+                ),
+                MenuRow::submenu(
+                    tr("Macro"),
+                    true,
+                    vec![
+                        MenuRow::action(
+                            if snap.macro_recording { tr("Stop Recording Macro") } else { tr("Start Recording Macro") },
+                            "Ctrl+Shift+R",
+                            MenuAction::ToggleMacroRecording,
+                        ),
+                        MenuRow::Divider,
+                        MenuRow::Action {
+                            label: clean_menu_label(tr("Play Macro")),
+                            shortcut: "Ctrl+Shift+M",
+                            checked: false,
+                            enabled: snap.has_macro && !snap.macro_recording,
+                            value: MenuAction::PlayMacro { times: 1 },
+                        },
+                        MenuRow::Action {
+                            label: clean_menu_label(tr("Play Macro 5 Times")),
+                            shortcut: "",
+                            checked: false,
+                            enabled: snap.has_macro && !snap.macro_recording,
+                            value: MenuAction::PlayMacro { times: 5 },
+                        },
+                        MenuRow::Action {
+                            label: clean_menu_label(tr("Play Macro Until End of File")),
+                            shortcut: "",
+                            checked: false,
+                            enabled: snap.has_macro && !snap.macro_recording,
+                            value: MenuAction::PlayMacroUntilEof,
+                        },
                     ],
                 ),
                 MenuRow::submenu(

@@ -144,6 +144,12 @@ pub fn default_settings_path() -> Option<PathBuf> {
     app_config_dir().map(|dir| dir.join(SETTINGS_FILE))
 }
 
+/// Returns the default path for TextCraft's persisted last recorded macro.
+#[must_use]
+pub fn default_macro_path() -> Option<PathBuf> {
+    app_config_dir().map(|dir| dir.join("last_macro.json"))
+}
+
 /// Loads persisted settings if present and valid, falling back to defaults.
 #[must_use]
 pub fn load_persisted_settings(path: &Path) -> PersistedSettings {

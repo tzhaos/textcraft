@@ -50,6 +50,7 @@ use craft_ui::tabs::TabCloseLook;
 use egui::{Key, Ui};
 use textcraft_buffer::{Position, Selection};
 use textcraft_encoding::{TextEncoding, read_file_auto};
+use textcraft_engine::macros::MacroRecorder;
 use textcraft_engine::shell_integration::{
     DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus, install_windows_context_menu, query_shell_integration_status, resolve_gui_executable,
     uninstall_windows_context_menu,
@@ -79,8 +80,8 @@ use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
 use crate::storage::{
-    PersistedSettings, SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file,
-    save_persisted_settings,
+    PersistedSettings, SuiteThemeBridge, default_macro_path, default_session_path, default_settings_path, load_persisted_settings,
+    record_recent_file, save_persisted_settings,
 };
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::watcher::FileWatcher;
@@ -205,6 +206,8 @@ pub struct TextCraftApp {
     externally_changed: HashSet<PathBuf>,
     session_path: Option<PathBuf>,
     settings_path: Option<PathBuf>,
+    macro_path: Option<PathBuf>,
+    macro_recorder: MacroRecorder,
     managed_by: Option<String>,
     status_note: String,
     dialog_rx: Option<Receiver<DialogReply>>,
@@ -239,6 +242,11 @@ impl TextCraftApp {
 
         let settings_path = if options.no_session { None } else { default_settings_path() };
         let session_path = if options.no_session { None } else { default_session_path() };
+        let macro_path = if options.no_session { None } else { default_macro_path() };
+        let mut macro_recorder = MacroRecorder::default();
+        if let Some(ref p) = macro_path {
+            macro_recorder.load_last_macro(p);
+        }
         let persisted = settings_path.as_deref().map_or_else(PersistedSettings::default, load_persisted_settings);
         crate::i18n::set_language_pref(persisted.language_pref());
         let editor_config = persisted.to_editor_config();
@@ -302,6 +310,8 @@ impl TextCraftApp {
             externally_changed: HashSet::new(),
             session_path,
             settings_path,
+            macro_path,
+            macro_recorder,
             managed_by: options.managed_by,
             status_note,
             dialog_rx: None,
@@ -529,6 +539,9 @@ impl TextCraftApp {
             );
 
         let cmd_desc = format!("{command:?}");
+        if self.macro_recorder.is_recording() {
+            self.macro_recorder.record_command(&command, self.engine.active_document());
+        }
         match self.engine.execute(command) {
             Ok(outcome) => {
                 self.diagnostics.record(LogCategory::Command, "engine.ok", format!("{cmd_desc} -> {}", outcome.summary));
@@ -977,6 +990,8 @@ impl TextCraftApp {
                     self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
                 }
                 Key::P if shift => self.command_palette.open_fresh(),
+                Key::R if shift => self.toggle_macro_recording(),
+                Key::M if shift => self.play_macro(1),
                 Key::N => self.run_command(Command::NewTab),
                 Key::O => self.spawn_open_dialog(ctx),
                 Key::S if shift => self.spawn_save_as_dialog(ctx),
@@ -1168,6 +1183,64 @@ impl TextCraftApp {
                     self.pick_suite_theme(ctx, theme);
                 }
             }
+            MenuAction::ToggleMacroRecording => self.toggle_macro_recording(),
+            MenuAction::PlayMacro { times } => self.play_macro(times),
+            MenuAction::PlayMacroUntilEof => self.play_macro_until_eof(),
+        }
+    }
+
+    fn toggle_macro_recording(&mut self) {
+        let started = self.macro_recorder.toggle_recording();
+        if started {
+            self.status_note = tr("Macro recording started (Ctrl+Shift+R to stop)").to_owned();
+            self.diagnostics.record(LogCategory::UiAction, "macro.record", "started");
+        } else {
+            let steps = self.macro_recorder.step_count();
+            if let Some(ref path) = self.macro_path {
+                self.macro_recorder.save_last_macro(path);
+            }
+            self.status_note = format!("Recorded macro ({steps} step(s))");
+            self.diagnostics.record(LogCategory::UiAction, "macro.record", format!("stopped steps={steps}"));
+        }
+    }
+
+    fn play_macro(&mut self, times: usize) {
+        if self.macro_recorder.is_recording() {
+            return;
+        }
+        match self.macro_recorder.play(&mut self.engine, times) {
+            Ok(ran) => {
+                self.session_dirty = true;
+                if self.find_replace.open {
+                    self.recompute_search_matches();
+                }
+                self.status_note = if ran == 0 { String::from("No macro recorded yet") } else { format!("Played macro {ran}x") };
+                self.diagnostics.record(LogCategory::UiAction, "macro.play", format!("times={ran}"));
+            }
+            Err(err) => {
+                self.status_note = err.to_string();
+                self.diagnostics.record(LogCategory::Error, "macro.play", err.to_string());
+            }
+        }
+    }
+
+    fn play_macro_until_eof(&mut self) {
+        if self.macro_recorder.is_recording() {
+            return;
+        }
+        match self.macro_recorder.play_until_eof(&mut self.engine) {
+            Ok(ran) => {
+                self.session_dirty = true;
+                if self.find_replace.open {
+                    self.recompute_search_matches();
+                }
+                self.status_note = if ran == 0 { String::from("No macro recorded yet") } else { format!("Played macro {ran}x to EOF") };
+                self.diagnostics.record(LogCategory::UiAction, "macro.play_eof", format!("times={ran}"));
+            }
+            Err(err) => {
+                self.status_note = err.to_string();
+                self.diagnostics.record(LogCategory::Error, "macro.play_eof", err.to_string());
+            }
         }
     }
 
@@ -1319,6 +1392,10 @@ impl TextCraftApp {
             PaletteCommand::AlignColumnsTab => {
                 self.apply_menu_action(ctx, MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() }))
             }
+            PaletteCommand::ToggleMacroRecording => self.toggle_macro_recording(),
+            PaletteCommand::PlayMacro => self.play_macro(1),
+            PaletteCommand::PlayMacro5x => self.play_macro(5),
+            PaletteCommand::PlayMacroUntilEof => self.play_macro_until_eof(),
             PaletteCommand::ToggleLineComment => self.apply_menu_action(ctx, MenuAction::Command(Command::ToggleLineComment)),
             PaletteCommand::Uppercase => self.apply_menu_action(ctx, MenuAction::Command(Command::TransformCase { uppercase: true })),
             PaletteCommand::Lowercase => self.apply_menu_action(ctx, MenuAction::Command(Command::TransformCase { uppercase: false })),
@@ -1493,6 +1570,8 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
         active_mode: app.env.mode,
         high_contrast: app.env.contrast == ContrastChoice::High,
         active_theme_id: app.env.theme_id(),
+        macro_recording: app.macro_recorder.is_recording(),
+        has_macro: app.macro_recorder.has_macro(),
     });
     // TitleBar spans `title_slot_rect` (34px) with a 1px bottom divider; centering on its
     // exact midpoint guarantees equal top & bottom outer spacing (4px top / 4px bottom).
@@ -1561,6 +1640,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         word_wrap: app.editor_config.word_wrap,
         zoom_pct: ((app.editor_config.font_size / 14.0) * 100.0).round() as u32,
         bookmark_count: doc.bookmarks.len(),
+        macro_recording: app.macro_recorder.is_recording(),
         status_note: &app.status_note,
     };
 
@@ -1699,7 +1779,11 @@ fn apply_editor_action(app: &mut TextCraftApp, ctx: &egui::Context, action: Edit
         EditorAction::EditSelectionsPerCursor(texts) => app.run_command(Command::EditSelectionsPerCursor { texts }),
         EditorAction::DeleteSelections { backward } => app.run_command(Command::DeleteSelections { backward }),
         EditorAction::SetSelection(selection) => {
-            let _ = app.engine.execute(Command::SetSelection { selection });
+            let cmd = Command::SetSelection { selection };
+            if app.macro_recorder.is_recording() {
+                app.macro_recorder.record_command(&cmd, app.engine.active_document());
+            }
+            let _ = app.engine.execute(cmd);
         }
         EditorAction::SetSelections(selections) => app.run_command(Command::SetSelections { selections }),
         EditorAction::ToggleBookmark(line) => app.run_command(Command::ToggleBookmark { line }),
