@@ -210,9 +210,15 @@ mod tests {
         // Initial auto-focus allows direct text input without manually clicking canvas.
         driver.send_text("Hello TextCraft 中文");
 
-        // Verify authentic OS cursors: arrow over top title/menu bar, I-beam over text body.
-        assert_eq!(driver.hover_at(20.0, 14.0), egui::CursorIcon::Default);
+        // Verify authentic OS cursors: pointing hand over top menu item, arrow over empty title bar, I-beam over text body.
+        assert_eq!(driver.hover_at(28.0, 16.0), egui::CursorIcon::PointingHand);
+        assert_eq!(driver.hover_at(520.0, 16.0), egui::CursorIcon::Default);
         assert_eq!(driver.hover_at(320.0, 200.0), egui::CursorIcon::Text);
+
+        // Regression check: clicking top-bar File menu and hovering across to Edit must open cleanly without deadlocking.
+        driver.click_at(28.0, 16.0);
+        let _ = driver.hover_at(82.0, 16.0);
+        driver.press_key(egui::Key::Escape, egui::Modifiers::NONE);
 
         driver.execute_command(Command::NewTab);
         assert_eq!(driver.app().tab_count(), 2);

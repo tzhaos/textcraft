@@ -533,9 +533,11 @@ pub struct TopMenu<T> {
 /// crisp right-aligned checkmarks, and uniform 13px typography.
 pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palette: &EditorPalette) -> Option<T> {
     let ctx = ui.ctx().clone();
-    let mut open_idx = ctx.data(|d| d.get_temp::<Option<usize>>(temp_id(OPEN_MENUBAR_KEY))).flatten();
-    let opened_pass = ctx.data(|d| d.get_temp::<u64>(temp_id(OPEN_MENUBAR_FRAME_KEY))).unwrap_or(0);
-    let just_opened = ctx.cumulative_pass_nr() <= opened_pass.saturating_add(1);
+    let is_sizing = ui.is_sizing_pass();
+    let current_pass = ctx.cumulative_pass_nr();
+    let mut open_idx = if is_sizing { None } else { ctx.data(|d| d.get_temp::<Option<usize>>(temp_id(OPEN_MENUBAR_KEY))).flatten() };
+    let opened_pass = if is_sizing { 0 } else { ctx.data(|d| d.get_temp::<u64>(temp_id(OPEN_MENUBAR_FRAME_KEY))).unwrap_or(0) };
+    let just_opened = current_pass <= opened_pass.saturating_add(1);
 
     let mut trigger_rects = Vec::with_capacity(menus.len());
     let mut bar_clicked_idx: Option<usize> = None;
@@ -548,7 +550,11 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
             let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal));
             let w = (galley.size().x + 20.0).max(46.0);
             let h = 26.0;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+            let sense = if is_sizing { Sense::hover() } else { Sense::click() };
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+            if is_sizing {
+                continue;
+            }
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_str()));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -568,7 +574,7 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
                 open_idx = Some(idx);
                 ctx.data_mut(|d| {
                     d.insert_temp(temp_id(OPEN_MENUBAR_KEY), Some(idx));
-                    d.insert_temp(temp_id(OPEN_MENUBAR_FRAME_KEY), ctx.cumulative_pass_nr());
+                    d.insert_temp(temp_id(OPEN_MENUBAR_FRAME_KEY), current_pass);
                     d.remove_temp::<usize>(temp_id(OPEN_SUBMENU_KEY));
                 });
             }
@@ -576,13 +582,17 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
         }
     });
 
+    if is_sizing {
+        return None;
+    }
+
     if let Some(clicked_idx) = bar_clicked_idx {
         close_active_dropdown(&ctx);
         let next = if open_idx == Some(clicked_idx) { None } else { Some(clicked_idx) };
         open_idx = next;
         ctx.data_mut(|d| {
             d.insert_temp(temp_id(OPEN_MENUBAR_KEY), next);
-            d.insert_temp(temp_id(OPEN_MENUBAR_FRAME_KEY), ctx.cumulative_pass_nr());
+            d.insert_temp(temp_id(OPEN_MENUBAR_FRAME_KEY), current_pass);
             d.remove_temp::<usize>(temp_id(OPEN_SUBMENU_KEY));
         });
     }
