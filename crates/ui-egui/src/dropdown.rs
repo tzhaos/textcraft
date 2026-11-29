@@ -544,17 +544,19 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
+        let slot_h = ui.available_height().clamp(30.0, 44.0);
+        let btn_h = 24.0;
         let font = FontId::proportional(13.5);
         for (idx, menu) in menus.iter().enumerate() {
             let label = clean_menu_label(&menu.title);
             let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal));
             let w = (galley.size().x + 20.0).max(46.0);
-            let h = 26.0;
-            let sense = if is_sizing { Sense::hover() } else { Sense::click() };
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+            let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(w, slot_h), Sense::hover());
             if is_sizing {
                 continue;
             }
+            let rect = Rect::from_center_size(slot_rect.center(), Vec2::new(w, btn_h));
+            let resp = ui.interact(rect, ui.make_persistent_id(("textcraft_menubar_title", idx)), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_str()));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -562,7 +564,7 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], palett
 
             let is_open = open_idx == Some(idx);
             if is_open || resp.hovered() {
-                let bg = menu_soft_hover_bg(palette);
+                let bg = chrome_bar_hover_bg(palette);
                 ui.painter().rect_filled(rect, CornerRadius::same(ROW_RADIUS), bg);
             }
             let text_pos = Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
@@ -692,6 +694,13 @@ fn close_menu_bar(ctx: &egui::Context) {
         d.insert_temp::<Option<usize>>(temp_id(OPEN_MENUBAR_KEY), None);
         d.remove_temp::<usize>(temp_id(OPEN_SUBMENU_KEY));
     });
+}
+
+/// Soft pill hover fill for controls sitting on chrome surfaces (TitleBar & Status Bar),
+/// providing clear contrast against `#F2F3F5` light chrome and dark chrome alike.
+#[must_use]
+pub fn chrome_bar_hover_bg(palette: &EditorPalette) -> Color32 {
+    if palette.is_dark { blend_rgb(palette.chrome_bg, palette.text_normal, 0.11) } else { blend_rgb(palette.chrome_bg, palette.text_normal, 0.08) }
 }
 
 fn menu_soft_hover_bg(palette: &EditorPalette) -> Color32 {
