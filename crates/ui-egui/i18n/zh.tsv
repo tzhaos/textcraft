@@ -235,7 +235,7 @@
 	Hunk {cur} / {total}	差异 {cur} / {total}
 
 # Command Palette
-	Type a command (e.g. split, diff, wrap, tree)…	输入命令名称（支持中英文搜索，如 分屏 / split / 换行）…
+	Type a command (e.g. split, diff, wrap, fold)…	输入命令名称（支持中英文搜索，如 分屏 / split / 换行）…
 	No matching commands	未找到匹配的命令
 	File	文件
 	Preferences	偏好设置

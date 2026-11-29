@@ -997,7 +997,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         if let Some(action) = show_tab_context_menu(ui, &out.response.response, &info) {
             pass.events.push(SplitUiEvent::TabContext { pane: pane_id, action });
         }
-    } else if let Some(action) = show_tab_bar_context_menu(ui, &out.response.response, pass.ctx.settings.file_tree_open) {
+    } else if let Some(action) = show_tab_bar_context_menu(ui, &out.response.response) {
         pass.events.push(SplitUiEvent::TabBarContext { pane: pane_id, action });
     }
 

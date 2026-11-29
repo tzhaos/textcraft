@@ -198,12 +198,11 @@ pub enum TabBarContextAction {
     NewTab,
     OpenFile,
     OpenSettings,
-    ToggleFileTree,
     CloseAllTabs,
 }
 
 /// Renders the native right-click context menu for the tab bar's empty space.
-pub fn show_tab_bar_context_menu(ui: &mut Ui, opener: &Response, tree_open: bool) -> Option<TabBarContextAction> {
+pub fn show_tab_bar_context_menu(ui: &mut Ui, opener: &Response) -> Option<TabBarContextAction> {
     let mut chosen = None;
     let _ = Menu::context("Tab Bar Menu", opener).show(ui, |ui, _| {
         if MenuItem::new(tr("New Tab")).shortcut("Ctrl+N").show(ui).ran {
@@ -214,10 +213,6 @@ pub fn show_tab_bar_context_menu(ui: &mut Ui, opener: &Response, tree_open: bool
         }
         if MenuItem::new(tr("Settings…")).shortcut("Ctrl+,").show(ui).ran {
             chosen = Some(TabBarContextAction::OpenSettings);
-        }
-        let _ = Divider::horizontal().show(ui);
-        if MenuItem::new(tr("Workspace File Tree")).shortcut("Ctrl+B").check(tree_open).show(ui).ran {
-            chosen = Some(TabBarContextAction::ToggleFileTree);
         }
         let _ = Divider::horizontal().show(ui);
         if MenuItem::new(tr("Close All Tabs")).show(ui).ran {

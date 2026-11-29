@@ -37,7 +37,6 @@ pub enum PaletteCommand {
     CompareWithDisk,
     CompareSplitPanes,
     CloseDiff,
-    ToggleFileTree,
     ToggleWordWrap,
     ToggleLineNumbers,
     ToggleWhitespace,
@@ -116,7 +115,6 @@ const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::NextBookmark, category: "Search", title: "Next Bookmark", shortcut: "F2" },
     PaletteEntry { command: PaletteCommand::PrevBookmark, category: "Search", title: "Previous Bookmark", shortcut: "Shift+F2" },
     PaletteEntry { command: PaletteCommand::ClearBookmarks, category: "Search", title: "Clear All Bookmarks", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::ToggleFileTree, category: "View", title: "Toggle Workspace File Tree", shortcut: "Ctrl+B" },
     PaletteEntry { command: PaletteCommand::ToggleWordWrap, category: "View", title: "Toggle Word Wrap", shortcut: "" },
     PaletteEntry { command: PaletteCommand::ToggleLineNumbers, category: "View", title: "Toggle Line Numbers", shortcut: "" },
     PaletteEntry { command: PaletteCommand::ToggleWhitespace, category: "View", title: "Toggle Visible Whitespace", shortcut: "" },
@@ -275,7 +273,7 @@ pub fn show_command_palette(ctx: &egui::Context, state: &mut CommandPaletteState
             frame.show(ui, |ui| {
                 ui.set_width(modal_w - 20.0);
                 let input = TextField::search("Command Palette", Bind::bound(&mut state.query))
-                    .placeholder(tr("Type a command (e.g. split, diff, wrap, tree)…"))
+                    .placeholder(tr("Type a command (e.g. split, diff, wrap, fold)…"))
                     .width_chars(56)
                     .keeps_on_escape()
                     .show(ui);

@@ -133,20 +133,18 @@ fn main() -> ExitCode {
         }
     };
 
-    // 7. Stage B: Collapsible Workspace File Tree + Fuzzy Command Palette overlay.
+    // 7. Stage B: Fuzzy Command Palette overlay over pure editor workspace.
     driver.app_mut().close_diff_for_automation();
-    driver.app_mut().set_file_tree_for_automation(true, Some(PathBuf::from(".")));
     driver.app_mut().open_command_palette_for_automation("split");
     let palette_report = match driver.capture_png(&out_dir.join("07_tree_and_palette.png")) {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("capture tree+palette failed: {err}");
+            eprintln!("capture palette failed: {err}");
             return ExitCode::FAILURE;
         }
     };
 
     // 8. Settings tab (Dark, Appearance section with Select dropdowns & Switch).
-    driver.app_mut().set_file_tree_for_automation(false, None);
     driver.app_mut().open_settings_for_automation();
     let settings_report = match driver.capture_png(&out_dir.join("08_settings_tab.png")) {
         Ok(r) => r,

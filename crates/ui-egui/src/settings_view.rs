@@ -99,8 +99,6 @@ pub struct SettingsSnapshot {
     pub editor: EditorConfig,
     /// Whether synchronized scrolling across split panes is enabled.
     pub sync_scroll: bool,
-    /// Whether the left Workspace File Tree sidebar is visible.
-    pub file_tree_open: bool,
     /// Current Windows Explorer right-click menu registration state.
     pub shell_status: ShellIntegrationStatus,
     /// Optional status feedback from the last register/unregister action.
@@ -126,7 +124,6 @@ pub enum SettingsAction {
     SetExpandTabs(bool),
     SetTabWidth(usize),
     SetSyncScroll(bool),
-    SetFileTreeOpen(bool),
     RegisterShellContextMenu,
     UnregisterShellContextMenu,
 }
@@ -788,7 +785,7 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
 }
 
 fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    if matches_filter(filter, &["sync scroll", "split", "file tree", "workspace", "sidebar", "分屏", "同步", "文件树", "工作区"]) {
+    if matches_filter(filter, &["sync scroll", "split", "workspace", "分屏", "同步", "工作区"]) {
         grouped_card(ui, tr("Split View & Navigation"), palette, |ui| {
             let mut first = true;
             if matches_filter(filter, &["sync scroll", "split", "workspace", "分屏", "同步"])
@@ -803,20 +800,6 @@ fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pa
                 )
             {
                 actions.push(SettingsAction::SetSyncScroll(sync));
-            }
-
-            if matches_filter(filter, &["file tree", "explorer", "sidebar", "workspace", "文件树", "资源管理器"])
-                && let Some(tree) = card_switch_row(
-                    ui,
-                    &mut first,
-                    palette,
-                    "settings_file_tree",
-                    tr("Workspace File Tree"),
-                    tr("Show the collapsible workspace folder explorer sidebar (Ctrl+B)."),
-                    snap.file_tree_open,
-                )
-            {
-                actions.push(SettingsAction::SetFileTreeOpen(tree));
             }
         });
     }
