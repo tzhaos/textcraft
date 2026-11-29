@@ -20,15 +20,14 @@ pub mod panels;
 pub mod settings_view;
 pub mod single_instance;
 pub mod split;
+pub mod status_bar;
 pub mod storage;
 pub mod tooltip;
 pub mod ui_kit;
 pub mod watcher;
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -49,7 +48,7 @@ use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
 use craft_ui::tabs::DocumentTabLook;
 use craft_ui::tabs::TabCloseLook;
 use egui::{Key, Ui};
-use textcraft_buffer::{LineEnding, Position, Selection};
+use textcraft_buffer::{Position, Selection};
 use textcraft_encoding::{TextEncoding, read_file_auto};
 use textcraft_engine::shell_integration::{
     DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus, install_windows_context_menu, query_shell_integration_status, resolve_gui_executable,
@@ -60,14 +59,13 @@ use textcraft_search::{
     DirectorySearchOptions, DirectorySearchUpdate, find_all, find_streaming_lines, is_single_line_query, parse_glob_patterns,
     search_directory_parallel,
 };
-use textcraft_syntax::{available_languages, warm_up_background};
+use textcraft_syntax::warm_up_background;
 use web_time::Instant;
 
 use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_palette};
 use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextAction, reveal_in_file_explorer};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
-use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
@@ -79,12 +77,12 @@ use crate::panels::{
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgba_for_preset};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
+use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
 use crate::storage::{
     PersistedSettings, SuiteThemeBridge, default_session_path, default_settings_path, load_persisted_settings, record_recent_file,
     save_persisted_settings,
 };
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
-use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 use crate::watcher::FileWatcher;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
@@ -101,33 +99,6 @@ pub const MIN_WINDOW: [f32; 2] = [560.0, 400.0];
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
 const THEME_SYNC_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_UI_SEARCH_MATCHES: usize = 10_000;
-
-const POPULAR_LANGUAGES: &[&str] = &[
-    "Plain Text",
-    "Rust",
-    "Markdown",
-    "JSON",
-    "TOML",
-    "YAML",
-    "Python",
-    "JavaScript",
-    "HTML",
-    "CSS",
-    "XML",
-    "C++",
-    "SQL",
-    "Bourne Again Shell (bash)",
-];
-
-const REOPEN_ENCODINGS: &[TextEncoding] = &[
-    TextEncoding::Utf8,
-    TextEncoding::Utf8Bom,
-    TextEncoding::Utf16Le,
-    TextEncoding::Gb18030,
-    TextEncoding::Big5,
-    TextEncoding::ShiftJis,
-    TextEncoding::Windows1252,
-];
 
 /// Startup configuration passed by `apps/textcraft`.
 #[derive(Clone, Debug, Default)]
@@ -1550,348 +1521,34 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         return;
     };
     let sel = doc.buffer.selections().primary();
-    let cursor_count = doc.buffer.selections().len();
-    let bookmark_count = doc.bookmarks.len();
-    let pos = doc.buffer.char_to_position(sel.head).unwrap_or_default();
-    let lines = doc.buffer.len_lines();
-    let chars = doc.buffer.len_chars();
-    let enc = doc.encoding;
-    let eol = doc.buffer.line_ending();
-    let lang = doc.syntax_name.clone();
-    let has_path = doc.path.is_some();
-    let read_only = doc.read_only;
-    let large_file = doc.buffer.is_large_file();
-    let word_wrap = app.editor_config.word_wrap;
-    let zoom = ((app.editor_config.font_size / 14.0) * 100.0).round() as u32;
-    let status_note = app.status_note.clone();
-
-    let pending_cmd: Rc<RefCell<Option<Command>>> = Rc::new(RefCell::new(None));
-    let toggle_wrap: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
-    let cmd_trailing = Rc::clone(&pending_cmd);
-    let wrap_trailing = Rc::clone(&toggle_wrap);
-
-    let line_s = (pos.line + 1).to_string();
-    let col_s = (pos.col + 1).to_string();
-    let caret_label = if cursor_count > 1 {
-        let cursors_s = cursor_count.to_string();
-        tr_fmt("{cursors} cursors · Ln {line}, Col {col}", &[("cursors", &cursors_s), ("line", &line_s), ("col", &col_s)])
-    } else if sel.is_empty() {
-        tr_fmt("Ln {line}, Col {col}", &[("line", &line_s), ("col", &col_s)])
-    } else {
-        let sel_s = sel.len().to_string();
-        tr_fmt("Ln {line}, Col {col} ({sel} sel)", &[("line", &line_s), ("col", &col_s), ("sel", &sel_s)])
-    };
-    let lines_s = lines.to_string();
-    let chars_s = chars.to_string();
-    let stats_label = tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)]);
-    let zoom_label = format!("{zoom}%");
     let palette = EditorPalette::resolve_from_ui(ui);
-    let slot_rect = ui.available_rect_before_wrap();
-    if ui.is_sizing_pass() {
-        let _ = ui.allocate_exact_size(egui::Vec2::new(slot_rect.width().max(120.0), 31.0), egui::Sense::hover());
-        return;
-    }
-
-    // Center all status-bar items symmetrically inside the 30px strip below the 1px top hairline
-    // so every button hover pill has identical top and bottom breathing room (4px top / 4px bottom).
-    let inner_rect = egui::Rect::from_min_max(
-        egui::Pos2::new(slot_rect.min.x + 10.0, slot_rect.min.y + 1.0),
-        egui::Pos2::new((slot_rect.max.x - 10.0).max(slot_rect.min.x + 10.0), slot_rect.max.y),
-    );
-    let center_y = inner_rect.center().y;
-    let status_font = egui::FontId::proportional(12.5);
-
-    let mut right_x = inner_rect.max.x;
-    let paint_sep = |ui: &Ui, x: f32| {
-        ui.painter()
-            .line_segment([egui::Pos2::new(x, center_y - 6.0), egui::Pos2::new(x, center_y + 6.0)], egui::Stroke::new(1.0, palette.gutter_divider));
+    let snap = StatusBarSnapshot {
+        caret: doc.buffer.char_to_position(sel.head).unwrap_or_default(),
+        cursor_count: doc.buffer.selections().len(),
+        selection_len: sel.len(),
+        lines: doc.buffer.len_lines(),
+        chars: doc.buffer.len_chars(),
+        encoding: doc.encoding,
+        line_ending: doc.buffer.line_ending(),
+        language: &doc.syntax_name,
+        has_path: doc.path.is_some(),
+        read_only: doc.read_only,
+        large_file: doc.buffer.is_large_file(),
+        word_wrap: app.editor_config.word_wrap,
+        zoom_pct: ((app.editor_config.font_size / 14.0) * 100.0).round() as u32,
+        bookmark_count: doc.bookmarks.len(),
+        status_note: &app.status_note,
     };
 
-    // Crisp vertically-centered rounded-pill button on the status bar (exact 22px height -> 4px top & bottom).
-    let show_pill_btn = |ui: &mut Ui, right: &mut f32, id_salt: &str, text: &str, min_w: f32| -> egui::Response {
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), status_font.clone(), palette.text_normal));
-        let w = (galley.size().x + 16.0).max(min_w);
-        let h = 22.0;
-        let rect = egui::Rect::from_min_size(egui::Pos2::new(*right - w, (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
-        *right = rect.min.x;
-        let resp = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.chrome_hover_bg, egui::Stroke::NONE);
-        }
-        let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
-        ui.painter().galley(text_pos, galley, palette.text_normal);
-        resp
-    };
-
-    let show_right_text = |ui: &Ui, right: &mut f32, text: &str, min_w: f32, color: egui::Color32| {
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), status_font.clone(), color));
-        let w = galley.size().x.max(min_w);
-        let x = *right - w;
-        *right = x;
-        let text_pos = egui::Pos2::new(x + (w - galley.size().x) * 0.5, center_y - galley.size().y * 0.5);
-        ui.painter().galley(text_pos, galley, color);
-    };
-
-    // Right-aligned status items (built right-to-left so caret width changes expand leftward with zero jitter).
-    show_right_text(ui, &mut right_x, &zoom_label, 38.0, palette.text_muted);
-    right_x -= 8.0;
-    paint_sep(ui, right_x);
-    right_x -= 8.0;
-
-    let wrap_label = if word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
-    let wrap_min_w = ui.fonts_mut(|f| {
-        let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), status_font.clone(), palette.text_normal).size().x;
-        let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), status_font.clone(), palette.text_normal).size().x;
-        a.max(b) + 16.0
-    });
-    let wrap_btn = show_pill_btn(ui, &mut right_x, "status_wrap_btn", wrap_label, wrap_min_w);
-    show_codex_tooltip_placed(ui, &wrap_btn, tr("Toggle Word Wrap"), Some("Alt+Z"), TooltipPlacement::Above, &palette);
-    if wrap_btn.clicked() {
-        *wrap_trailing.borrow_mut() = true;
-    }
-
-    right_x -= 8.0;
-    paint_sep(ui, right_x);
-    right_x -= 8.0;
-
-    let lang_btn = show_pill_btn(ui, &mut right_x, "status_lang_btn", &lang, 44.0);
-    if !is_dropdown_open(ui.ctx(), "status_syntax_language") {
-        show_codex_tooltip_placed(ui, &lang_btn, tr("Syntax Language"), None, TooltipPlacement::Above, &palette);
-    }
-    if lang_btn.clicked() {
-        toggle_dropdown(ui.ctx(), "status_syntax_language");
-    }
-    if is_dropdown_open(ui.ctx(), "status_syntax_language") {
-        let mut entries = Vec::new();
-        entries.push(DropdownEntry::Heading(tr("Popular Languages").to_owned()));
-        for &popular in POPULAR_LANGUAGES {
-            entries.push(DropdownEntry::Item {
-                label: popular.to_owned(),
-                value: Command::SetLanguage { language: popular.to_owned() },
-                checked: lang == popular,
-            });
-        }
-        entries.push(DropdownEntry::Divider);
-        entries.push(DropdownEntry::Heading(tr("All Languages").to_owned()));
-        for name in available_languages() {
-            if POPULAR_LANGUAGES.contains(&name) {
-                continue;
-            }
-            entries.push(DropdownEntry::Item {
-                label: name.to_owned(),
-                value: Command::SetLanguage { language: name.to_owned() },
-                checked: lang == name,
-            });
-        }
-        let cfg = DropdownConfig {
-            id_salt: "status_syntax_language",
-            anchor_rect: lang_btn.rect,
-            placement: PopupPlacement::Above,
-            highlight: RowHighlight::Soft,
-            min_width: 248.0,
-            searchable: true,
-            search_placeholder: tr("Search languages…"),
-        };
-        if let Some(cmd) = show_dropdown_popup(ui.ctx(), &cfg, &entries, &palette) {
-            *cmd_trailing.borrow_mut() = Some(cmd);
-        }
-    }
-
-    right_x -= 8.0;
-    paint_sep(ui, right_x);
-    right_x -= 8.0;
-
-    let eol_btn = show_pill_btn(ui, &mut right_x, "status_eol_btn", eol.label(), 34.0);
-    if !is_dropdown_open(ui.ctx(), "status_line_ending") {
-        show_codex_tooltip_placed(ui, &eol_btn, tr("Line Ending"), None, TooltipPlacement::Above, &palette);
-    }
-    if eol_btn.clicked() {
-        toggle_dropdown(ui.ctx(), "status_line_ending");
-    }
-    if is_dropdown_open(ui.ctx(), "status_line_ending") {
-        let entries: Vec<DropdownEntry<Command>> = [LineEnding::Lf, LineEnding::CrLf, LineEnding::Cr]
-            .into_iter()
-            .map(|target| DropdownEntry::Item {
-                label: target.label().to_owned(),
-                value: Command::ConvertLineEnding { line_ending: target },
-                checked: target == eol,
-            })
-            .collect();
-        let cfg = DropdownConfig {
-            id_salt: "status_line_ending",
-            anchor_rect: eol_btn.rect,
-            placement: PopupPlacement::Above,
-            highlight: RowHighlight::Soft,
-            min_width: 150.0,
-            searchable: false,
-            search_placeholder: "",
-        };
-        if let Some(cmd) = show_dropdown_popup(ui.ctx(), &cfg, &entries, &palette) {
-            *cmd_trailing.borrow_mut() = Some(cmd);
-        }
-    }
-
-    right_x -= 8.0;
-    paint_sep(ui, right_x);
-    right_x -= 8.0;
-
-    let enc_btn = show_pill_btn(ui, &mut right_x, "status_enc_btn", enc.label(), 44.0);
-    if !is_dropdown_open(ui.ctx(), "status_encoding") {
-        show_codex_tooltip_placed(ui, &enc_btn, tr("File Encoding"), None, TooltipPlacement::Above, &palette);
-    }
-    if enc_btn.clicked() {
-        toggle_dropdown(ui.ctx(), "status_encoding");
-    }
-    if is_dropdown_open(ui.ctx(), "status_encoding") {
-        let mut entries = Vec::new();
-        entries.push(DropdownEntry::Heading(tr("Save with Encoding").to_owned()));
-        for &candidate in TextEncoding::ALL {
-            entries.push(DropdownEntry::Item {
-                label: candidate.label().to_owned(),
-                value: Command::SetEncoding { encoding: candidate },
-                checked: candidate == enc,
-            });
-        }
-        if has_path {
-            entries.push(DropdownEntry::Divider);
-            entries.push(DropdownEntry::Heading(tr("Reopen with Encoding").to_owned()));
-            for &candidate in REOPEN_ENCODINGS {
-                entries.push(DropdownEntry::Item {
-                    label: tr_fmt("Reopen as {encoding}", &[("encoding", candidate.label())]),
-                    value: Command::ReopenWithEncoding { encoding: candidate },
-                    checked: false,
-                });
+    if let Some(event) = show_status_bar(ui, &snap, &palette) {
+        match event {
+            StatusBarEvent::RunCommand(cmd) => app.run_command(cmd),
+            StatusBarEvent::ToggleWordWrap => {
+                app.editor_config.word_wrap = !app.editor_config.word_wrap;
+                app.settings_dirty = true;
+                app.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", app.editor_config.word_wrap));
             }
         }
-        let cfg = DropdownConfig {
-            id_salt: "status_encoding",
-            anchor_rect: enc_btn.rect,
-            placement: PopupPlacement::Above,
-            highlight: RowHighlight::Soft,
-            min_width: 210.0,
-            searchable: false,
-            search_placeholder: "",
-        };
-        if let Some(cmd) = show_dropdown_popup(ui.ctx(), &cfg, &entries, &palette) {
-            *cmd_trailing.borrow_mut() = Some(cmd);
-        }
-    }
-
-    right_x -= 8.0;
-    paint_sep(ui, right_x);
-    right_x -= 10.0;
-
-    show_right_text(ui, &mut right_x, &stats_label, 0.0, palette.text_muted);
-    right_x -= 10.0;
-    paint_sep(ui, right_x);
-    right_x -= 10.0;
-    show_right_text(ui, &mut right_x, &caret_label, 0.0, palette.text_normal);
-
-    // Left-aligned status badges & transient notifications, cleanly clipped before trailing items.
-    let left_limit = (right_x - 16.0).max(inner_rect.min.x);
-    show_status_leading_items(
-        ui,
-        &StatusLeading {
-            inner_rect,
-            left_limit,
-            center_y,
-            status_font: &status_font,
-            read_only,
-            large_file,
-            bookmark_count,
-            status_note: &status_note,
-            palette: &palette,
-        },
-    );
-    let _ = ui.allocate_exact_size(egui::Vec2::new(slot_rect.width(), slot_rect.height()), egui::Sense::hover());
-
-    if let Some(cmd) = pending_cmd.borrow_mut().take() {
-        app.run_command(cmd);
-    }
-    if *toggle_wrap.borrow() {
-        app.editor_config.word_wrap = !app.editor_config.word_wrap;
-        app.settings_dirty = true;
-        app.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={}", app.editor_config.word_wrap));
-    }
-}
-
-struct StatusLeading<'a> {
-    inner_rect: egui::Rect,
-    left_limit: f32,
-    center_y: f32,
-    status_font: &'a egui::FontId,
-    read_only: bool,
-    large_file: bool,
-    bookmark_count: usize,
-    status_note: &'a str,
-    palette: &'a EditorPalette,
-}
-
-fn show_status_leading_items(ui: &mut Ui, s: &StatusLeading<'_>) {
-    let mut left_x = s.inner_rect.min.x;
-
-    let paint_chip = |ui: &mut Ui,
-                      x: &mut f32,
-                      id_salt: &str,
-                      label: &str,
-                      fill: egui::Color32,
-                      stroke: egui::Color32,
-                      fg: egui::Color32|
-     -> Option<egui::Response> {
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), egui::FontId::proportional(11.5), fg));
-        let w = galley.size().x + 14.0;
-        if *x + w > s.left_limit {
-            return None;
-        }
-        let h = 20.0;
-        let rect = egui::Rect::from_min_size(egui::Pos2::new(*x, (s.center_y - h * 0.5).round()), egui::Vec2::new(w, h));
-        *x = rect.max.x + 8.0;
-        let resp = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::hover());
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(7), fill);
-        ui.painter().rect_stroke(rect, egui::CornerRadius::same(7), egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-        let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
-        ui.painter().galley(text_pos, galley, fg);
-        Some(resp)
-    };
-
-    if s.read_only {
-        let (fill, stroke, fg) = if s.palette.is_dark {
-            (egui::Color32::from_rgb(66, 52, 24), egui::Color32::from_rgb(138, 106, 42), egui::Color32::from_rgb(245, 206, 120))
-        } else {
-            (egui::Color32::from_rgb(252, 242, 214), egui::Color32::from_rgb(225, 192, 118), egui::Color32::from_rgb(142, 92, 12))
-        };
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_ro_chip", tr("Read-Only"), fill, stroke, fg) {
-            show_codex_tooltip_placed(
-                ui,
-                &resp,
-                tr("Document is Read-Only (toggle via Edit -> Read-Only Mode)"),
-                None,
-                TooltipPlacement::Above,
-                s.palette,
-            );
-        }
-    }
-    if s.large_file {
-        let (fill, stroke, fg) = (s.palette.accent_soft, s.palette.caret, s.palette.accent_text);
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg) {
-            show_codex_tooltip_placed(ui, &resp, tr("Large File Protection Mode active (>16 MiB)"), None, TooltipPlacement::Above, s.palette);
-        }
-    }
-    if s.bookmark_count > 0 && left_x + 40.0 < s.left_limit {
-        let bm_s = s.bookmark_count.to_string();
-        let text = tr_fmt("{count} bm", &[("count", &bm_s)]);
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, s.status_font.clone(), s.palette.text_muted));
-        let pos = egui::Pos2::new(left_x, s.center_y - galley.size().y * 0.5);
-        left_x += galley.size().x + 10.0;
-        ui.painter().galley(pos, galley, s.palette.text_muted);
-    }
-    if !s.status_note.is_empty() && left_x + 24.0 < s.left_limit {
-        let clip_rect = egui::Rect::from_min_max(egui::Pos2::new(left_x, s.inner_rect.min.y), egui::Pos2::new(s.left_limit, s.inner_rect.max.y));
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(s.status_note.to_owned(), s.status_font.clone(), s.palette.text_muted));
-        let pos = egui::Pos2::new(left_x, s.center_y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(clip_rect).galley(pos, galley, s.palette.text_muted);
     }
 }
 
