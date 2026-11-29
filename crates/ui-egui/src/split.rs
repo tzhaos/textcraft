@@ -506,6 +506,7 @@ struct RenderPass<'a> {
     active_pane: PaneId,
     is_split: bool,
     ctx: &'a SplitRenderContext<'a>,
+    doc_index: HashMap<DocumentId, usize>,
     events: Vec<SplitUiEvent>,
     scroll_deltas: Vec<(PaneId, f32)>,
     geometries: Vec<LeafGeometry>,
@@ -522,12 +523,14 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
 
     let active_pane = workspace.active_pane;
     let is_split = workspace.is_split();
+    let doc_index: HashMap<DocumentId, usize> = ctx.documents.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
     let mut root = std::mem::replace(&mut workspace.root, SplitNode::Leaf(active_pane));
     let mut pass = RenderPass {
         panes: &mut workspace.panes,
         active_pane,
         is_split,
         ctx,
+        doc_index,
         events: Vec::new(),
         scroll_deltas: Vec::new(),
         geometries: Vec::new(),
@@ -794,7 +797,7 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
         }
         return;
     }
-    let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == doc_id).or_else(|| pass.ctx.documents.first()) else {
+    let Some(doc) = pass.doc_index.get(&doc_id).and_then(|&idx| pass.ctx.documents.get(idx)).or_else(|| pass.ctx.documents.first()) else {
         return;
     };
     let actual_doc_id = doc.id;
@@ -866,7 +869,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
                     tooltip: Some(String::from("TextCraft Settings (Ctrl+,)")),
                 });
             }
-            pass.ctx.documents.iter().find(|d| d.id == id).map(|doc| GroupTabEntry {
+            pass.doc_index.get(&id).and_then(|&idx| pass.ctx.documents.get(idx)).map(|doc| GroupTabEntry {
                 id: doc.id,
                 title: doc.title.clone(),
                 modified: doc.is_dirty(),

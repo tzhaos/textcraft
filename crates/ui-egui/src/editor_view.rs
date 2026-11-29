@@ -5,12 +5,12 @@
 //! indentation/brace code folding, CJK IME composition, syntax highlighting, search-match overlays
 //! and command-first mutations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use egui::text::LayoutJob;
-use egui::{Align2, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
+use egui::{Align2, Color32, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
 use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
 use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
@@ -54,6 +54,10 @@ pub enum EditorAction {
 pub struct EditorConfig {
     /// Monospace font size in logical points.
     pub font_size: f32,
+    /// Line-height multiplier relative to `font_size` (default `1.48`).
+    pub line_height_scale: f32,
+    /// Monospace font revision token bumped whenever the user switches OS font families.
+    pub font_revision: u64,
     /// Render space (`·`) and tab (`→`) indicators.
     pub show_whitespace: bool,
     /// Show the line-number gutter.
@@ -68,56 +72,130 @@ pub struct EditorConfig {
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { font_size: 14.0, show_whitespace: false, show_gutter: true, tab_width: 4, expand_tabs: true, word_wrap: false }
+        Self {
+            font_size: 14.0,
+            line_height_scale: 1.48,
+            font_revision: 0,
+            show_whitespace: false,
+            show_gutter: true,
+            tab_width: 4,
+            expand_tabs: true,
+            word_wrap: false,
+        }
     }
 }
 
-/// Per-document incremental syntax highlight cache.
-#[derive(Default)]
-pub struct SyntaxCache {
-    doc_id: Option<DocumentId>,
+const MAX_SYNTAX_CACHED_DOCS: usize = 16;
+const MAX_LINE_GALLEY_CACHE: usize = 512;
+
+struct DocSyntaxEntry {
     revision: u64,
     language: String,
-    highlighter: Option<LineHighlighter>,
+    highlighter: LineHighlighter,
     lines: Vec<Vec<HighlightSpan>>,
 }
 
+/// Multi-document LRU incremental syntax highlight cache so rapid tab switching never re-highlights.
+#[derive(Default)]
+pub struct SyntaxCache {
+    active_doc: Option<DocumentId>,
+    entries: HashMap<DocumentId, DocSyntaxEntry>,
+    lru_order: VecDeque<DocumentId>,
+}
+
 impl SyntaxCache {
-    /// Ensures cached highlight spans are computed through `target_line` (inclusive).
+    /// Ensures cached highlight spans are computed through `target_line` (inclusive) for `doc_id`.
     pub fn ensure_through(&mut self, doc_id: DocumentId, buffer: &TextBuffer, language: &str, target_line: usize) {
+        self.active_doc = Some(doc_id);
         if language == "Plain Text" || !is_syntax_set_ready() {
             return;
         }
         let rev = buffer.revision();
-        if self.doc_id != Some(doc_id) || self.revision != rev || self.language != language {
-            self.doc_id = Some(doc_id);
-            self.revision = rev;
-            self.language = language.to_owned();
-            self.highlighter = Some(LineHighlighter::new(language));
-            self.lines.clear();
+        let needs_reset = self.entries.get(&doc_id).is_none_or(|e| e.revision != rev || e.language != language);
+        if needs_reset {
+            self.entries.insert(
+                doc_id,
+                DocSyntaxEntry { revision: rev, language: language.to_owned(), highlighter: LineHighlighter::new(language), lines: Vec::new() },
+            );
+            self.touch_lru(doc_id);
         }
 
         let max_line = target_line.min(buffer.len_lines().saturating_sub(1));
-        if self.lines.len() > max_line {
+        let Some(entry) = self.entries.get_mut(&doc_id) else {
+            return;
+        };
+        if entry.lines.len() > max_line {
             return;
         }
 
-        let Some(hl) = self.highlighter.as_mut() else {
-            return;
-        };
-
         // Bound incremental work per frame so jumping deep into huge files stays responsive.
-        let budget_end = (self.lines.len().saturating_add(4_000)).min(max_line + 1);
-        for line_idx in self.lines.len()..budget_end {
+        let budget_end = (entry.lines.len().saturating_add(4_000)).min(max_line + 1);
+        for line_idx in entry.lines.len()..budget_end {
             let line = buffer.line(line_idx).unwrap_or_default();
-            self.lines.push(hl.highlight_line(&line));
+            entry.lines.push(entry.highlighter.highlight_line(&line));
         }
     }
 
-    /// Returns cached highlight spans for `line_idx`, if already computed.
+    fn touch_lru(&mut self, doc_id: DocumentId) {
+        self.lru_order.retain(|&id| id != doc_id);
+        self.lru_order.push_back(doc_id);
+        while self.lru_order.len() > MAX_SYNTAX_CACHED_DOCS {
+            if let Some(evicted) = self.lru_order.pop_front() {
+                let _ = self.entries.remove(&evicted);
+            }
+        }
+    }
+
+    /// Returns cached highlight spans for `line_idx` of the most recently ensured document.
     #[must_use]
     pub fn line_spans(&self, line_idx: usize) -> Option<&[HighlightSpan]> {
-        self.lines.get(line_idx).map(Vec::as_slice)
+        let doc_id = self.active_doc?;
+        self.entries.get(&doc_id)?.lines.get(line_idx).map(Vec::as_slice)
+    }
+
+    /// Returns how many lines are currently highlighted for `doc_id` (used as a cache key salt).
+    #[must_use]
+    pub fn cached_line_count(&self, doc_id: DocumentId) -> usize {
+        self.entries.get(&doc_id).map_or(0, |e| e.lines.len())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LineCacheContextKey {
+    doc_id: DocumentId,
+    revision: u64,
+    font_size_bits: u32,
+    font_revision: u64,
+    show_whitespace: bool,
+    wrap_width_bits: u32,
+    palette_key: (Color32, Color32, Color32, bool),
+    syntax_ready: bool,
+}
+
+#[derive(Clone)]
+struct CachedLineVisual {
+    galley: Arc<Galley>,
+    line_char_len: usize,
+    truncated: bool,
+    foldable: bool,
+    had_syntax: bool,
+}
+
+/// Bounded per-line `Galley` and fold-state cache eliminating text shaping on scroll & selection drag.
+#[derive(Default)]
+struct LineRenderCache {
+    context_key: Option<LineCacheContextKey>,
+    lines: HashMap<usize, CachedLineVisual>,
+}
+
+impl LineRenderCache {
+    fn sync_context(&mut self, key: LineCacheContextKey) {
+        if self.context_key != Some(key) {
+            self.context_key = Some(key);
+            self.lines.clear();
+        } else if self.lines.len() > MAX_LINE_GALLEY_CACHE {
+            self.lines.clear();
+        }
     }
 }
 
@@ -128,8 +206,10 @@ pub struct EditorViewState {
     pub ime_preedit: String,
     /// Optional line index to scroll into view on the next frame.
     pub pending_scroll_line: Option<usize>,
-    /// Cached syntax highlighting spans for the active document.
+    /// Cached syntax highlighting spans for up to 16 open documents.
     pub syntax_cache: SyntaxCache,
+    /// Cached shaped text galleys & fold flags for visible viewport lines.
+    line_cache: LineRenderCache,
     /// Request initial keyboard focus on the editor once at startup.
     pub requested_initial_focus: bool,
 }
@@ -239,7 +319,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let mut activated = false;
     let mut scroll_y = 0.0f32;
     let font_id = FontId::monospace(frame.config.font_size);
-    let row_height = (frame.config.font_size * 1.48).round().max(16.0);
+    let row_height = (frame.config.font_size * frame.config.line_height_scale.clamp(1.15, 2.2)).round().max(16.0);
     let total_buffer_lines = frame.buffer.len_lines().max(1);
     let large_file = frame.buffer.is_large_file();
 
@@ -292,6 +372,16 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         if !large_file {
             state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line);
         }
+        state.line_cache.sync_context(LineCacheContextKey {
+            doc_id: frame.doc_id,
+            revision: frame.buffer.revision(),
+            font_size_bits: frame.config.font_size.to_bits(),
+            font_revision: frame.config.font_revision,
+            show_whitespace: frame.config.show_whitespace,
+            wrap_width_bits: wrap_width.map_or(0, |w| w.round().to_bits()),
+            palette_key: frame.palette.cache_key(),
+            syntax_ready: !large_file && frame.syntax_name != "Plain Text" && state.syntax_cache.cached_line_count(frame.doc_id) > 0,
+        });
 
         let base_clip = canvas_rect.intersect(ui.clip_rect());
         let painter = ui.painter_at(base_clip);
@@ -319,12 +409,27 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let line_idx = proj.line_idx;
             let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (display_idx as f32 * row_height) };
 
-            let (line_text, line_truncated) = frame.buffer.line_prefix_without_eol(line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
-            let line_char_len = line_text.chars().count();
-            let spans = if large_file || line_truncated { None } else { state.syntax_cache.line_spans(line_idx) };
-            let job = build_line_layout_job(&line_text, spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let spans = if large_file { None } else { state.syntax_cache.line_spans(line_idx) };
+            let has_spans = spans.is_some();
+            let cached = match state.line_cache.lines.get(&line_idx) {
+                Some(entry) if entry.had_syntax == has_spans => entry.clone(),
+                _ => {
+                    let (line_text, truncated) = frame.buffer.line_prefix_without_eol(line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
+                    let line_char_len = line_text.chars().count();
+                    let eff_spans = if truncated { None } else { spans };
+                    let job = build_line_layout_job(&line_text, eff_spans, &font_id, frame.palette, frame.config.show_whitespace, wrap_width);
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let foldable = !large_file && fold_range_at(frame.buffer, line_idx).is_some();
+                    let built = CachedLineVisual { galley, line_char_len, truncated, foldable, had_syntax: has_spans };
+                    state.line_cache.lines.insert(line_idx, built.clone());
+                    built
+                }
+            };
+            let galley = cached.galley;
+            let line_char_len = cached.line_char_len;
+            let line_truncated = cached.truncated;
+            let foldable = cached.foldable;
             let line_height = if frame.config.word_wrap { galley.size().y.max(row_height) } else { row_height };
             let line_rect = Rect::from_min_max(Pos2::new(gutter_rect.max.x, line_y), Pos2::new(canvas_rect.max.x, line_y + line_height));
 
@@ -379,7 +484,6 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
                 }
             }
 
-            let foldable = !large_file && fold_range_at(frame.buffer, line_idx).is_some();
             rows.push(VisibleRow { line_idx, galley, line_start_char, line_char_len, line_y, line_height, foldable });
             cursor_y = line_y + line_height;
             if frame.config.word_wrap && cursor_y > canvas_rect.min.y + viewport.max.y + row_height {

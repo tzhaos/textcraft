@@ -62,6 +62,8 @@ impl PersistedSettings {
     pub fn to_editor_config(&self) -> EditorConfig {
         EditorConfig {
             font_size: self.font_size.clamp(9.0, 32.0),
+            line_height_scale: 1.48,
+            font_revision: 0,
             show_whitespace: self.show_whitespace,
             show_gutter: self.show_gutter,
             word_wrap: self.word_wrap,
