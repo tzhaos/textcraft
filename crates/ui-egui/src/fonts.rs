@@ -2,22 +2,35 @@
 //!
 //! Reads fonts installed on the user's machine at runtime (compliant with Craft `standards/licences.md` #5:
 //! no proprietary font files are embedded or committed into this repository).
+//! Large CJK font collections (15–25 MiB) are loaded asynchronously on a background thread so
+//! cold startup stays instant (<5ms font setup on the UI thread).
 
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{Context, FontData, FontFamily, Id};
 
-struct CachedOsFonts {
-    mono: Option<(String, Arc<FontData>)>,
-    cjk: Option<(String, Arc<FontData>)>,
+/// Descriptor for one OS-installed monospace font selectable in Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsFontChoice {
+    /// Human-readable font name shown in Settings (e.g. `"Cascadia Mono"`, `"Consolas"`).
+    pub label: String,
+    /// Path to the font file on disk.
+    pub path: PathBuf,
 }
 
-static OS_FONTS: OnceLock<CachedOsFonts> = OnceLock::new();
-
 #[cfg(windows)]
-const MONO_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\CascadiaMono.ttf", r"C:\Windows\Fonts\consola.ttf", r"C:\Windows\Fonts\lucon.ttf"];
+const MONO_CANDIDATES: &[(&str, &str)] = &[
+    ("Cascadia Mono", r"C:\Windows\Fonts\CascadiaMono.ttf"),
+    ("Cascadia Code", r"C:\Windows\Fonts\CascadiaCode.ttf"),
+    ("Consolas", r"C:\Windows\Fonts\consola.ttf"),
+    ("JetBrains Mono", r"C:\Windows\Fonts\JetBrainsMono-Regular.ttf"),
+    ("Fira Code", r"C:\Windows\Fonts\FiraCode-Regular.ttf"),
+    ("Lucida Console", r"C:\Windows\Fonts\lucon.ttf"),
+];
 
 #[cfg(windows)]
 const CJK_CANDIDATES: &[&str] = &[
@@ -29,13 +42,21 @@ const CJK_CANDIDATES: &[&str] = &[
 ];
 
 #[cfg(target_os = "macos")]
-const MONO_CANDIDATES: &[&str] = &["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"];
+const MONO_CANDIDATES: &[(&str, &str)] = &[
+    ("SF Mono", "/System/Library/Fonts/SFNSMono.ttf"),
+    ("Menlo", "/System/Library/Fonts/Menlo.ttc"),
+    ("Monaco", "/System/Library/Fonts/Monaco.ttf"),
+];
 
 #[cfg(target_os = "macos")]
 const CJK_CANDIDATES: &[&str] = &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc"];
 
 #[cfg(not(any(windows, target_os = "macos")))]
-const MONO_CANDIDATES: &[&str] = &["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf"];
+const MONO_CANDIDATES: &[(&str, &str)] = &[
+    ("DejaVu Sans Mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+    ("JetBrains Mono", "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf"),
+    ("Liberation Mono", "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
+];
 
 #[cfg(not(any(windows, target_os = "macos")))]
 const CJK_CANDIDATES: &[&str] = &[
@@ -44,45 +65,127 @@ const CJK_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
 ];
 
-fn load_first(candidates: &[&str], tag: &str) -> Option<(String, Arc<FontData>)> {
-    for raw in candidates {
+static AVAILABLE_MONO: OnceLock<Vec<OsFontChoice>> = OnceLock::new();
+static MONO_BYTES_CACHE: OnceLock<Mutex<HashMap<String, Arc<FontData>>>> = OnceLock::new();
+static CJK_FONT_DATA: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+static CJK_WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Returns all OS-installed monospace fonts discovered on this machine (cached once).
+#[must_use]
+pub fn available_mono_fonts() -> &'static [OsFontChoice] {
+    AVAILABLE_MONO.get_or_init(|| {
+        let mut found = Vec::new();
+        for &(label, raw_path) in MONO_CANDIDATES {
+            let path = PathBuf::from(raw_path);
+            if path.is_file() {
+                found.push(OsFontChoice { label: label.to_owned(), path });
+            }
+        }
+        // Also scan per-user Windows local fonts folder for developer fonts (JetBrains Mono / Fira Code / Maple Mono).
+        #[cfg(windows)]
+        if let Some(local_app) = dirs::data_local_dir() {
+            let user_fonts = local_app.join("Microsoft").join("Windows").join("Fonts");
+            for (label, file) in [
+                ("JetBrains Mono", "JetBrainsMono-Regular.ttf"),
+                ("Fira Code", "FiraCode-Regular.ttf"),
+                ("Sarasa Mono SC", "sarasa-mono-sc-regular.ttf"),
+                ("Cascadia Mono", "CascadiaMono.ttf"),
+            ] {
+                if !found.iter().any(|f| f.label == label) {
+                    let path = user_fonts.join(file);
+                    if path.is_file() {
+                        found.push(OsFontChoice { label: label.to_owned(), path });
+                    }
+                }
+            }
+        }
+        found
+    })
+}
+
+fn load_mono_font_data(preferred_label: Option<&str>) -> Option<(String, Arc<FontData>)> {
+    let choices = available_mono_fonts();
+    let chosen = preferred_label
+        .filter(|l| !l.is_empty() && *l != "System Default")
+        .and_then(|label| choices.iter().find(|c| c.label == label))
+        .or_else(|| choices.first())?;
+
+    let cache = MONO_BYTES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(existing) = guard.get(&chosen.label)
+    {
+        return Some((chosen.label.clone(), Arc::clone(existing)));
+    }
+    let bytes = std::fs::read(&chosen.path).ok()?;
+    let data = Arc::new(FontData::from_owned(bytes));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(chosen.label.clone(), Arc::clone(&data));
+    }
+    Some((chosen.label.clone(), data))
+}
+
+fn load_first_cjk() -> Option<Arc<FontData>> {
+    for raw in CJK_CANDIDATES {
         let path = Path::new(raw);
         if let Ok(bytes) = std::fs::read(path) {
-            return Some((tag.to_owned(), Arc::new(FontData::from_owned(bytes))));
+            return Some(Arc::new(FontData::from_owned(bytes)));
         }
     }
     None
 }
 
-fn os_fonts() -> &'static CachedOsFonts {
-    OS_FONTS.get_or_init(|| CachedOsFonts { mono: load_first(MONO_CANDIDATES, "os_mono"), cjk: load_first(CJK_CANDIDATES, "os_cjk") })
-}
+/// Ensures the requested OS monospace font is installed immediately (<2ms) and loads the large CJK
+/// fallback font asynchronously on a background thread so cold startup never stalls.
+pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
+    let mono_key = Id::NULL.with("textcraft_installed_mono_label");
+    let current_mono = ctx.data(|d| d.get_temp::<String>(mono_key));
+    if current_mono.as_deref() != Some(preferred_mono) {
+        ctx.data_mut(|d| d.insert_temp(mono_key, preferred_mono.to_owned()));
+        if let Some((label, data)) = load_mono_font_data(Some(preferred_mono)) {
+            let tag = format!("os_mono_{}", label.to_ascii_lowercase().replace(' ', "_"));
+            ctx.add_font(FontInsert::new(
+                &tag,
+                (*data).clone(),
+                vec![InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Highest }],
+            ));
+        }
+    }
 
-/// Installs OS monospace & CJK fallback fonts once onto `ctx` without replacing Craft's primary UI fonts.
-pub fn ensure_os_fonts_installed(ctx: &Context) {
-    let flag_id = Id::NULL.with("textcraft_os_fonts_installed");
-    let already = ctx.data(|d| d.get_temp::<bool>(flag_id).unwrap_or(false));
-    if already {
+    let cjk_flag = Id::NULL.with("textcraft_os_cjk_installed");
+    let cjk_installed = ctx.data(|d| d.get_temp::<bool>(cjk_flag).unwrap_or(false));
+    if cjk_installed {
         return;
     }
-    ctx.data_mut(|d| d.insert_temp(flag_id, true));
 
-    let cached = os_fonts();
-    if let Some((name, data)) = &cached.mono {
-        ctx.add_font(FontInsert::new(
-            name,
-            (**data).clone(),
-            vec![InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Highest }],
-        ));
+    // If background loader has finished, attach the CJK fallback now.
+    if let Some(maybe_cjk) = CJK_FONT_DATA.get() {
+        ctx.data_mut(|d| d.insert_temp(cjk_flag, true));
+        if let Some(data) = maybe_cjk {
+            ctx.add_font(FontInsert::new(
+                "os_cjk",
+                (**data).clone(),
+                vec![
+                    InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Lowest },
+                    InsertFontFamily { family: FontFamily::Proportional, priority: FontPriority::Lowest },
+                ],
+            ));
+        }
+        return;
     }
-    if let Some((name, data)) = &cached.cjk {
-        ctx.add_font(FontInsert::new(
-            name,
-            (**data).clone(),
-            vec![
-                InsertFontFamily { family: FontFamily::Monospace, priority: FontPriority::Lowest },
-                InsertFontFamily { family: FontFamily::Proportional, priority: FontPriority::Lowest },
-            ],
-        ));
+
+    // Kick off background CJK font read once without blocking the UI thread.
+    if !CJK_WARMUP_STARTED.swap(true, Ordering::AcqRel) {
+        let repaint_ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("textcraft-cjk-font".to_owned()).spawn(move || {
+            let _ = CJK_FONT_DATA.get_or_init(load_first_cjk);
+            repaint_ctx.request_repaint();
+        });
     }
+}
+
+/// Synchronously preloads the CJK fallback font into the static cache (used only by headless
+/// screenshot/snapshot tests so deterministic first-frame CJK captures never race the background loader).
+#[cfg(feature = "snapshot")]
+pub fn preload_cjk_sync() {
+    let _ = CJK_FONT_DATA.get_or_init(load_first_cjk);
 }

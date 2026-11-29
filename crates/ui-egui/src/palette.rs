@@ -105,15 +105,32 @@ pub struct EditorPalette {
 }
 
 impl EditorPalette {
+    /// Computes a lightweight fingerprint for the resolved palette so caches can detect theme/mode changes in O(1).
+    #[must_use]
+    pub fn cache_key(&self) -> (Color32, Color32, Color32, bool) {
+        (self.editor_bg, self.text_normal, self.caret, self.is_dark)
+    }
+
     /// Resolves an [`EditorPalette`] directly from the active frame's `craft-ui` [`Env`],
-    /// guaranteeing zero-frame tearing between window chrome and the editor canvas.
+    /// cached on `ctx` by the resolved token fingerprint so per-frame OKLCH contrast loops run
+    /// ONLY when the theme, mode, contrast, or accent actually changes.
     #[must_use]
     pub fn resolve_from_ui(ui: &egui::Ui) -> Self {
         let env = Env::of(ui);
         let tokens = env.tokens.tokens();
-        let [r, g, b, _] = tokens.color.surface.sunken.0;
+        let c = &tokens.color;
+        let sig = (c.surface.sunken, c.text.normal, c.accent.solid, c.surface.panel, c.status.good.fg);
+        let cache_id = egui::Id::NULL.with("textcraft_cached_editor_palette");
+        if let Some((cached_sig, cached_palette)) = ui.ctx().data(|d| d.get_temp::<((Rgba, Rgba, Rgba, Rgba, Rgba), Self)>(cache_id))
+            && cached_sig == sig
+        {
+            return cached_palette;
+        }
+        let [r, g, b, _] = c.surface.sunken.0;
         let is_dark = (u16::from(r) + u16::from(g) + u16::from(b)) < 384;
-        Self::from_tokens(tokens, is_dark)
+        let resolved = Self::from_tokens(tokens, is_dark);
+        ui.ctx().data_mut(|d| d.insert_temp(cache_id, (sig, resolved)));
+        resolved
     }
 
     /// Resolves an [`EditorPalette`] from a [`RootEnv`] and `egui::Context`.
@@ -180,9 +197,16 @@ impl EditorPalette {
         }
     }
 
-    /// Synchronizes `egui::Visuals` with the resolved `craft-theme` tokens so scrollbars and
-    /// primitives match Light, Dark and High-Contrast suite themes seamlessly.
+    /// Synchronizes `egui::Visuals` with the resolved `craft-theme` tokens ONLY when the palette
+    /// changes, avoiding per-frame `ctx.set_visuals` invalidations during scrolling and dragging.
     pub fn apply_egui_visuals(&self, ctx: &egui::Context) {
+        let visuals_key = egui::Id::NULL.with("textcraft_applied_visuals_key");
+        let key = self.cache_key();
+        if ctx.data(|d| d.get_temp::<(Color32, Color32, Color32, bool)>(visuals_key)) == Some(key) {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(visuals_key, key));
+
         let mut visuals = if self.is_dark { Visuals::dark() } else { Visuals::light() };
         visuals.panel_fill = self.chrome_bg;
         visuals.window_fill = self.raised_bg;

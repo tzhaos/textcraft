@@ -474,12 +474,46 @@ impl TextCraftApp {
     }
 
     fn run_command(&mut self, command: Command) {
+        // Fast path: pure cursor/selection motion never mutates file contents, tab lists,
+        // search matches, or file watchers — avoid all allocations and OS calls during mouse drag.
+        if matches!(command, Command::SetSelection { .. } | Command::SetSelections { .. }) {
+            let _ = self.engine.execute(command);
+            return;
+        }
+
         let is_save = matches!(command, Command::Save { .. } | Command::SaveAll);
         let is_open_or_save = is_save || matches!(command, Command::OpenFile { .. });
         let is_jump_bookmark = matches!(command, Command::JumpBookmark { .. });
-        let updates_active_pane = matches!(
+        let mutates_tab_list = matches!(
             command,
-            Command::NewTab | Command::OpenFile { .. } | Command::SwitchTab { .. } | Command::CloseTab { .. } | Command::ExtractMatchingLines { .. }
+            Command::NewTab
+                | Command::OpenFile { .. }
+                | Command::OpenFileLazy { .. }
+                | Command::CloseTab { .. }
+                | Command::ExtractMatchingLines { .. }
+        );
+        let updates_active_pane = mutates_tab_list || matches!(command, Command::SwitchTab { .. });
+        let mutates_text = matches!(
+            command,
+            Command::InsertText { .. }
+                | Command::DeleteRange { .. }
+                | Command::ReplaceRange { .. }
+                | Command::EditSelections { .. }
+                | Command::DeleteSelections { .. }
+                | Command::Undo
+                | Command::Redo
+                | Command::ReplaceAll { .. }
+                | Command::DuplicateLines
+                | Command::DeleteLines
+                | Command::MoveLines { .. }
+                | Command::SortLines { .. }
+                | Command::TrimTrailingWhitespace
+                | Command::RemoveEmptyLines
+                | Command::ToggleLineComment
+                | Command::TransformCase { .. }
+                | Command::FilterLines { .. }
+                | Command::ConvertLineEnding { .. }
+                | Command::ReopenWithEncoding { .. }
         );
         if let Command::Save { path_override: Some(ref p) } = command {
             self.watcher.note_self_save(p);
@@ -492,13 +526,15 @@ impl TextCraftApp {
             Ok(outcome) => {
                 self.diagnostics.record(LogCategory::Command, "engine.ok", format!("{cmd_desc} -> {}", outcome.summary));
                 self.status_note = outcome.summary;
-                self.session_dirty = true;
-                if let Some(active_id) = self.engine.active_document().map(|d| d.id) {
+                if mutates_text || mutates_tab_list || is_open_or_save {
+                    self.session_dirty = true;
+                }
+                if mutates_tab_list && let Some(active_id) = self.engine.active_document().map(|d| d.id) {
                     let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
                     self.split.reconcile_documents(&valid_ids, active_id);
-                    if updates_active_pane {
-                        self.split.open_doc_in_active_pane(active_id, true);
-                    }
+                }
+                if updates_active_pane && let Some(active_id) = self.engine.active_document().map(|d| d.id) {
+                    self.split.open_doc_in_active_pane(active_id, true);
                 }
                 if is_jump_bookmark
                     && let Some(doc) = self.engine.active_document()
@@ -507,12 +543,10 @@ impl TextCraftApp {
                 {
                     editor.pending_scroll_line = Some(pos.line);
                 }
-                if let Some(path) = self.engine.active_document().and_then(|d| d.path.clone()) {
+                if is_open_or_save && let Some(path) = self.engine.active_document().and_then(|d| d.path.clone()) {
                     self.watcher.watch_file(&path);
-                    if is_open_or_save {
-                        record_recent_file(&mut self.recent_files, path.clone());
-                        self.settings_dirty = true;
-                    }
+                    record_recent_file(&mut self.recent_files, path.clone());
+                    self.settings_dirty = true;
                     if is_save {
                         let canon = std::fs::canonicalize(&path).unwrap_or(path);
                         let _ = self.externally_changed.remove(&canon);
@@ -524,13 +558,15 @@ impl TextCraftApp {
                 self.status_note = err.to_string();
             }
         }
-        if self.find_replace.open {
+        if self.find_replace.open && (mutates_text || updates_active_pane) {
             self.recompute_search_matches();
         }
     }
 
     fn persist_state_now(&mut self) {
-        if let Some(path) = &self.session_path {
+        if self.session_dirty
+            && let Some(path) = &self.session_path
+        {
             let _ = self.engine.save_session(path);
             self.session_dirty = false;
             self.last_session_save = Instant::now();
@@ -1869,6 +1905,9 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 }
 
 fn show_external_change_banner(ui: &mut Ui, app: &mut TextCraftApp) {
+    if app.externally_changed.is_empty() {
+        return;
+    }
     let Some(canon) = app.active_doc_canonical_path() else {
         return;
     };
@@ -2181,7 +2220,7 @@ impl ShellApp for TextCraftApp {
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         app_icon::ensure_window_icon_installed(&ctx);
-        fonts::ensure_os_fonts_installed(&ctx);
+        fonts::ensure_os_fonts_installed(&ctx, "System Default");
         let warmup_ctx = ctx.clone();
         warm_up_background(move || warmup_ctx.request_repaint());
         self.poll_ipc_requests(&ctx);

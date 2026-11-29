@@ -74,6 +74,7 @@ impl UiDriver {
             new_window: true,
             managed_by: Some("ArtCraft Launcher".to_owned()),
         });
+        crate::fonts::preload_cjk_sync();
         let mut driver = Self { frames, renderer: Renderer::new(), app };
         driver.settle(3);
         driver

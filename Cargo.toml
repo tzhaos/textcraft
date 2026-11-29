@@ -88,3 +88,12 @@ egui_glow = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+
+# Optimize third-party crates (wgpu, egui, craft-ui, ropey, syntect) even in dev builds
+# so interactive scrolling, dragging, and GPU rendering run near native release speed.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
