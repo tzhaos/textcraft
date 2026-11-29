@@ -10,11 +10,13 @@ pub mod command_palette;
 pub mod context_menus;
 pub mod diagnostics;
 pub mod diff_view;
+pub mod display;
 pub mod dropdown;
 pub mod editor_view;
 pub mod fonts;
 pub mod i18n;
 pub mod menu_bar;
+pub mod notifications;
 pub mod palette;
 pub mod panels;
 pub mod settings_view;
@@ -45,11 +47,11 @@ use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::shell::app::{AppSpec, ShellApp};
 use craft_ui::shell::embed::CloseDecision;
-use craft_ui::shell::{AppShell, Slot, SlotSize, TitleBar};
+use craft_ui::shell::{AppShell, TitleBar};
 use craft_ui::tabs::DocumentTabLook;
 use craft_ui::tabs::TabCloseLook;
 use egui::{Key, Ui};
-use textcraft_buffer::{Position, Selection};
+use textcraft_buffer::{Position, Selection, SelectionSet};
 use textcraft_encoding::{TextEncoding, read_file_auto};
 use textcraft_engine::macros::MacroRecorder;
 use textcraft_engine::shell_integration::{
@@ -68,13 +70,15 @@ use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_p
 use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextAction, reveal_in_file_explorer};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
+use crate::display::DisplayTelemetry;
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
+use crate::notifications::{NotificationAction, NotificationActionId, NotificationCenter, NotificationSpec, NotificationTone};
 use crate::palette::EditorPalette;
 use crate::panels::{
-    FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, UnsavedCloseDecision, show_find_in_files_panel,
-    show_find_replace_overlay, show_goto_line_overlay, show_unsaved_close_dialog,
+    FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, SearchCompareContext, SearchStudioTab,
+    UnsavedCloseDecision, apply_preserve_case, show_find_replace_overlay, show_goto_line_overlay, show_unsaved_close_dialog,
 };
 use crate::settings_view::{
     SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgb_for_preset, accent_rgba_for_preset, is_recording_shortcut,
@@ -82,7 +86,7 @@ use crate::settings_view::{
 use crate::shortcuts::{KeymapConfig, ShortcutContext};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, show_split_workspace};
-use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
+use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, notification_bell_rect, show_status_bar};
 use crate::storage::{
     AppPreferences, ExternalChangePolicy, PersistedSettings, SuiteThemeBridge, default_macro_path, default_session_path, default_settings_path,
     load_persisted_settings, record_recent_file, save_persisted_settings,
@@ -123,6 +127,7 @@ enum DialogReply {
     SaveAs(PathBuf),
     ExportPdf(PathBuf),
     PickSearchFolder(PathBuf),
+    CompareWithFile(PathBuf),
 }
 
 /// Builds the `craft-ui` [`AppSpec`] for the desktop application with ArtCraft integrated title-bar chrome.
@@ -169,6 +174,14 @@ impl<A: ShellApp> eframe::App for NativeShellDriver<A> {
 pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
     let spec = app_spec();
     let mut native = craft_ui::shell::app::native_options(&spec);
+    let startup_prefs = if launch.no_session {
+        AppPreferences::default()
+    } else {
+        default_settings_path().as_deref().map_or_else(PersistedSettings::default, load_persisted_settings).prefs
+    };
+    native.wgpu_options.surface = startup_prefs.refresh_rate_mode.to_surface_config();
+    let display_telemetry = DisplayTelemetry::new();
+    native.viewport_hooks = Some(display_telemetry.hook());
     if let Some(icon) = app_icon::decode_embedded_icon() {
         native.viewport = native.viewport.with_icon(Arc::new(icon));
     }
@@ -189,7 +202,9 @@ pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
                 .cjk_rows(craft_ui::fonts::CjkRows::Grow)
                 .ui_language(crate::i18n::active_code());
             craft_ui::shell::embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
-            Ok(Box::new(NativeShellDriver { app: TextCraftApp::open_with_options(launch) }))
+            let mut app = TextCraftApp::open_with_options(launch);
+            app.display = display_telemetry;
+            Ok(Box::new(NativeShellDriver { app }))
         }),
     )
     .map_err(|err| err.to_string())
@@ -229,11 +244,13 @@ pub struct TextCraftApp {
     font_family: String,
     accent_preset: String,
     prefs: AppPreferences,
+    display: DisplayTelemetry,
     keymap: KeymapConfig,
     was_focused: bool,
     pending_close: Option<(PaneId, DocumentId)>,
     shell_status: Option<ShellIntegrationStatus>,
     shell_feedback: Option<String>,
+    notifications: NotificationCenter,
     updater: AppUpdater,
 }
 
@@ -352,11 +369,13 @@ impl TextCraftApp {
             font_family,
             accent_preset,
             prefs,
+            display: DisplayTelemetry::new(),
             keymap,
             was_focused: true,
             pending_close: None,
             shell_status: None,
             shell_feedback: None,
+            notifications: NotificationCenter::default(),
             updater: AppUpdater::new(disable_auto_update),
         }
     }
@@ -466,13 +485,24 @@ impl TextCraftApp {
         self.diagnostics.record(LogCategory::UiAction, "view.word_wrap", format!("word_wrap={word_wrap}"));
     }
 
-    /// Opens the Find/Replace bar with a query for automated testing.
+    /// Opens the centered Search Studio on Find/Replace with `query` for automated testing.
     pub fn open_find_for_automation(&mut self, query: &str, show_replace: bool) {
-        self.find_replace.open = true;
-        self.find_replace.show_replace = show_replace;
+        self.find_replace.open_tab(if show_replace { SearchStudioTab::Replace } else { SearchStudioTab::Find });
         self.find_replace.query = query.to_owned();
         self.recompute_search_matches();
         self.diagnostics.record(LogCategory::UiAction, "find.open", format!("query={query:?} matches={}", self.find_replace.matches.len()));
+    }
+
+    /// Opens the centered Search Studio on an arbitrary tab for automated visual testing.
+    pub fn open_find_tab_for_automation(&mut self, tab: SearchStudioTab, query: &str) {
+        self.find_replace.open_tab(tab);
+        self.find_replace.query = query.to_owned();
+        self.recompute_search_matches();
+    }
+
+    /// Mutable access to the unified [`NotificationCenter`] for automated visual testing.
+    pub fn notifications_mut_for_automation(&mut self) -> &mut NotificationCenter {
+        &mut self.notifications
     }
 
     /// Closes the Find/Replace bar for automated testing.
@@ -628,8 +658,10 @@ impl TextCraftApp {
                 }
             }
             Err(err) => {
-                self.diagnostics.record(LogCategory::Error, "engine.err", format!("{cmd_desc} -> {err}"));
-                self.status_note = err.to_string();
+                let err_msg = err.to_string();
+                self.diagnostics.record(LogCategory::Error, "engine.err", format!("{cmd_desc} -> {err_msg}"));
+                self.status_note = err_msg.clone();
+                self.notifications.push_error(tr("Operation failed"), err_msg);
             }
         }
         if self.find_replace.open && (mutates_text || updates_active_pane) {
@@ -821,8 +853,24 @@ impl TextCraftApp {
             return;
         }
         let next_idx = match self.find_replace.active_match {
-            Some(i) if forward => (i + 1) % count,
-            Some(i) => (i + count - 1) % count,
+            Some(i) if forward => {
+                if i + 1 < count {
+                    i + 1
+                } else if self.find_replace.wrap_around {
+                    0
+                } else {
+                    i
+                }
+            }
+            Some(i) => {
+                if i > 0 {
+                    i - 1
+                } else if self.find_replace.wrap_around {
+                    count - 1
+                } else {
+                    0
+                }
+            }
             None => 0,
         };
         self.find_replace.active_match = Some(next_idx);
@@ -854,7 +902,12 @@ impl TextCraftApp {
             return;
         };
         if let (Ok(s_char), Ok(e_char)) = (doc.buffer.byte_to_char(span.start), doc.buffer.byte_to_char(span.end)) {
-            let replacement = self.find_replace.replacement.clone();
+            let replacement = if self.find_replace.preserve_case {
+                let matched = doc.buffer.slice(s_char, e_char).unwrap_or_default();
+                apply_preserve_case(&matched, &self.find_replace.replacement)
+            } else {
+                self.find_replace.replacement.clone()
+            };
             self.run_command(Command::ReplaceRange { start: s_char, end: e_char, text: replacement });
             self.jump_to_match(true);
         }
@@ -911,6 +964,18 @@ impl TextCraftApp {
         std::thread::spawn(move || {
             if let Some(dir) = rfd::FileDialog::new().set_title("Select Search Folder").pick_folder() {
                 let _ = tx.send(DialogReply::PickSearchFolder(dir));
+                repaint_ctx.request_repaint();
+            }
+        });
+    }
+
+    fn spawn_compare_file_dialog(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new().set_title("Select File to Compare").pick_file() {
+                let _ = tx.send(DialogReply::CompareWithFile(path));
                 repaint_ctx.request_repaint();
             }
         });
@@ -1059,12 +1124,18 @@ impl TextCraftApp {
                     match textcraft_engine::pdf_export::export_text_to_pdf_file(&path, &doc.buffer.text(), &opts) {
                         Ok(pages) => {
                             let pages_s = pages.to_string();
-                            self.status_note = tr_fmt("Exported {pages} page(s) to PDF", &[("pages", &pages_s)]);
+                            let msg = tr_fmt("Exported {pages} page(s) to PDF", &[("pages", &pages_s)]);
+                            self.status_note = msg.clone();
+                            self.notifications.upsert(NotificationSpec::new(NotificationTone::Success, tr("PDF exported"), msg).with_actions(vec![
+                                NotificationAction::secondary(tr("Reveal in Explorer"), NotificationActionId::RevealPath(path.clone())),
+                            ]));
                             self.diagnostics.record(LogCategory::UiAction, "pdf.export", format!("pages={pages} path={}", path.display()));
                         }
                         Err(err) => {
-                            self.status_note = format!("PDF export failed: {err}");
-                            self.diagnostics.record(LogCategory::Error, "pdf.export", err.to_string());
+                            let err_s = err.to_string();
+                            self.status_note = format!("PDF export failed: {err_s}");
+                            self.notifications.push_error(tr("PDF export failed"), err_s.clone());
+                            self.diagnostics.record(LogCategory::Error, "pdf.export", err_s);
                         }
                     }
                 }
@@ -1072,6 +1143,10 @@ impl TextCraftApp {
             Ok(DialogReply::PickSearchFolder(dir)) => {
                 self.dialog_rx = None;
                 self.find_in_files.directory = dir.display().to_string();
+            }
+            Ok(DialogReply::CompareWithFile(path)) => {
+                self.dialog_rx = None;
+                self.compare_active_with_file(&path);
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.dialog_rx = None;
@@ -1158,7 +1233,10 @@ impl TextCraftApp {
             MenuAction::OpenFind { replace } => {
                 self.open_find_with_selection(replace);
             }
-            MenuAction::OpenFindInFiles => self.find_in_files.open = true,
+            MenuAction::OpenFindInFiles => {
+                self.find_in_files.open = true;
+                self.find_replace.open_tab(SearchStudioTab::InFiles);
+            }
             MenuAction::OpenGoToLine => {
                 self.goto_line.open = true;
                 self.goto_line.focus_input = true;
@@ -1263,7 +1341,7 @@ impl TextCraftApp {
             MenuAction::ToggleMacroRecording => self.toggle_macro_recording(),
             MenuAction::PlayMacro { times } => self.play_macro(times),
             MenuAction::PlayMacroUntilEof => self.play_macro_until_eof(),
-            MenuAction::CheckForUpdates => self.updater.check_now_interactive(ctx),
+            MenuAction::CheckForUpdates => self.updater.check_now_interactive(ctx, &mut self.notifications),
         }
     }
 
@@ -1410,6 +1488,28 @@ impl TextCraftApp {
         self.diff_session = Some(session);
     }
 
+    fn compare_active_with_file(&mut self, other_path: &std::path::Path) {
+        let Some(doc) = self.engine.active_document() else {
+            return;
+        };
+        let active_title = doc.title.clone();
+        let active_text = doc.buffer.text();
+        match read_file_auto(other_path) {
+            Ok(other) => {
+                let other_title = other_path.file_name().map_or_else(|| other_path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let session = DiffSession::new(active_title, active_text, other_title, other.text);
+                self.status_note = format!("Diff: +{} -{} lines", session.side_by_side.insertions, session.side_by_side.deletions);
+                self.diagnostics.record(LogCategory::UiAction, "diff.file", self.status_note.clone());
+                self.diff_session = Some(session);
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.status_note = format!("Compare failed: {msg}");
+                self.notifications.push_error(tr("Compare failed"), msg);
+            }
+        }
+    }
+
     fn execute_palette_command(&mut self, ctx: &egui::Context, cmd: PaletteCommand) {
         match cmd {
             PaletteCommand::NewTab => self.apply_menu_action(ctx, MenuAction::Command(Command::NewTab)),
@@ -1509,7 +1609,7 @@ impl TextCraftApp {
             PaletteCommand::ToggleHighContrast => self.apply_menu_action(ctx, MenuAction::ToggleHighContrast),
             PaletteCommand::RegisterShellContextMenu => self.register_windows_context_menu(),
             PaletteCommand::UnregisterShellContextMenu => self.unregister_windows_context_menu(),
-            PaletteCommand::CheckForUpdates => self.updater.check_now_interactive(ctx),
+            PaletteCommand::CheckForUpdates => self.updater.check_now_interactive(ctx, &mut self.notifications),
         }
     }
 
@@ -1535,11 +1635,8 @@ impl TextCraftApp {
                 self.find_replace.selection_scope = None;
             }
         }
-        self.find_replace.open = true;
-        if replace {
-            self.find_replace.show_replace = true;
-        }
-        self.find_replace.focus_query = true;
+        let target_tab = if replace { SearchStudioTab::Replace } else { SearchStudioTab::Find };
+        self.find_replace.open_tab(target_tab);
         self.recompute_search_matches();
     }
 
@@ -1574,6 +1671,29 @@ impl TextCraftApp {
             SettingsAction::SetShowStatusBar(on) => {
                 self.prefs.show_status_bar = on;
                 self.settings_dirty = true;
+            }
+            SettingsAction::SetUiScale(scale) => {
+                self.prefs.ui_scale = scale;
+                self.settings_dirty = true;
+                ctx.request_repaint();
+            }
+            SettingsAction::SetRefreshRateMode(mode) => {
+                self.prefs.refresh_rate_mode = mode;
+                self.editor_config.refresh_rate_mode = mode;
+                self.settings_dirty = true;
+                self.status_note = tr("Refresh mode updated (swapchain latency applies on next launch)").to_owned();
+                ctx.request_repaint();
+            }
+            SettingsAction::SetSmoothScrolling(on) => {
+                self.prefs.smooth_scrolling = on;
+                self.editor_config.smooth_scrolling = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetPixelSharpRendering(on) => {
+                self.prefs.pixel_sharp_rendering = on;
+                self.editor_config.pixel_sharp_rendering = on;
+                self.settings_dirty = true;
+                ctx.request_repaint();
             }
             SettingsAction::SetFontFamily(family) => {
                 self.font_family = family;
@@ -1727,7 +1847,7 @@ impl TextCraftApp {
                 self.prefs.auto_check_updates = on;
                 self.settings_dirty = true;
             }
-            SettingsAction::CheckForUpdatesNow => self.updater.check_now_interactive(ctx),
+            SettingsAction::CheckForUpdatesNow => self.updater.check_now_interactive(ctx, &mut self.notifications),
             SettingsAction::ResetAllSettings => {
                 let defaults = PersistedSettings::default();
                 let default_density = defaults.density();
@@ -1739,11 +1859,12 @@ impl TextCraftApp {
                 self.split.drag_to_split = self.prefs.drag_to_split;
                 self.font_family = defaults.font_family;
                 self.accent_preset = defaults.accent_preset;
-                self.env = self.env.clone().accent(None);
+                self.env = self.env.clone().accent(accent_rgba_for_preset(&self.accent_preset));
                 self.env.density = default_density;
                 fonts::ensure_os_fonts_installed(ctx, &self.font_family);
                 self.settings_dirty = true;
                 self.status_note = tr("Restored default settings").to_owned();
+                self.notifications.push_info(tr("Settings reset"), tr("All TextCraft settings were restored to defaults."));
                 ctx.request_repaint();
             }
         }
@@ -1755,11 +1876,13 @@ impl TextCraftApp {
                 self.shell_status = Some(query_shell_integration_status());
                 self.shell_feedback = Some(msg.clone());
                 self.status_note = msg.clone();
+                self.notifications.push_success(tr("Windows Context Menu"), msg.clone());
                 self.diagnostics.record(LogCategory::UiAction, "shell.register", msg);
             }
             Err(err) => {
                 self.shell_feedback = Some(err.clone());
                 self.status_note = err.clone();
+                self.notifications.push_error(tr("Windows Context Menu"), err.clone());
                 self.diagnostics.record(LogCategory::Warning, "shell.register.error", err);
             }
         }
@@ -1771,11 +1894,13 @@ impl TextCraftApp {
                 self.shell_status = Some(query_shell_integration_status());
                 self.shell_feedback = Some(msg.clone());
                 self.status_note = msg.clone();
+                self.notifications.push_info(tr("Windows Context Menu"), msg.clone());
                 self.diagnostics.record(LogCategory::UiAction, "shell.unregister", msg);
             }
             Err(err) => {
                 self.shell_feedback = Some(err.clone());
                 self.status_note = err.clone();
+                self.notifications.push_error(tr("Windows Context Menu"), err.clone());
                 self.diagnostics.record(LogCategory::Warning, "shell.unregister.error", err);
             }
         }
@@ -1873,13 +1998,6 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     }
 }
 
-fn show_find_in_files_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
-    let ctx = ui.ctx().clone();
-    if let Some(ev) = show_find_in_files_panel(ui, &mut app.find_in_files) {
-        handle_find_in_files_event(app, &ctx, ev);
-    }
-}
-
 fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let Some(doc) = app.engine.active_document() else {
         return;
@@ -1904,6 +2022,9 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         bookmark_count: doc.bookmarks.len(),
         macro_recording: app.macro_recorder.is_recording(),
         status_note: &app.status_note,
+        unread_notifications: app.notifications.unread_count(),
+        notification_drawer_open: app.notifications.is_drawer_open(),
+        active_task_progress: app.notifications.active_progress(),
     };
 
     if let Some(event) = show_status_bar(ui, &snap, &palette) {
@@ -1917,6 +2038,9 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             StatusBarEvent::ToggleFollowTail => {
                 let ctx = ui.ctx().clone();
                 app.apply_menu_action(&ctx, MenuAction::ToggleFollowTail);
+            }
+            StatusBarEvent::ToggleNotificationCenter => {
+                app.notifications.toggle_drawer();
             }
         }
     }
@@ -1989,6 +2113,7 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             font_family: app.font_family.clone(),
             editor: app.editor_config,
             prefs: app.prefs,
+            display: app.display.snapshot(),
             keymap: app.keymap.clone(),
             recent_files_count: app.recent_files.len(),
             shell_status,
@@ -2171,7 +2296,7 @@ fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
     }
 }
 
-fn handle_find_replace_event(app: &mut TextCraftApp, event: FindReplaceEvent) {
+fn handle_find_replace_event(app: &mut TextCraftApp, ctx: &egui::Context, event: FindReplaceEvent) {
     match event {
         FindReplaceEvent::Recompute => app.recompute_search_matches(),
         FindReplaceEvent::Next => {
@@ -2182,50 +2307,257 @@ fn handle_find_replace_event(app: &mut TextCraftApp, event: FindReplaceEvent) {
             app.find_replace.record_history();
             app.jump_to_match(false);
         }
+        FindReplaceEvent::SelectAllMatches => select_all_matches_as_cursors(app),
+        FindReplaceEvent::CopyAllMatches => copy_all_search_matches(app, ctx),
         FindReplaceEvent::ReplaceOne => {
             app.find_replace.record_history();
             app.replace_current_match();
         }
-        FindReplaceEvent::ReplaceAll => {
-            app.find_replace.record_history();
-            let query = app.find_replace.query.clone();
-            let replacement = app.find_replace.replacement.clone();
-            let options = app.find_replace.options.clone();
-            if app.find_replace.in_selection
-                && let Some((sb, eb)) = app.find_replace.selection_scope
-                && let Some(doc) = app.engine.active_document()
-                && let (Ok(sc), Ok(ec)) = (doc.buffer.byte_to_char(sb), doc.buffer.byte_to_char(eb))
-                && let Ok(slice) = doc.buffer.slice(sc, ec)
-                && let Ok(res) = textcraft_search::replace_all(&slice, &query, &replacement, &options)
-            {
-                if res.replacements > 0 {
-                    app.run_command(Command::ReplaceRange { start: sc, end: ec, text: res.text });
-                    app.status_note = format!("Replaced {} match(es) in selection", res.replacements);
-                }
-            } else {
-                app.run_command(Command::ReplaceAll { query, replacement, options });
-            }
-        }
+        FindReplaceEvent::ReplaceAll => replace_all_in_active_doc(app),
+        FindReplaceEvent::ReplaceAllInOpenTabs => replace_all_in_open_tabs(app),
         FindReplaceEvent::BookmarkAll => {
             let query = app.find_replace.query.clone();
             let options = app.find_replace.options.clone();
             app.run_command(Command::BookmarkAllMatches { query, options });
         }
+        FindReplaceEvent::ClearBookmarks => app.run_command(Command::ClearBookmarks),
         FindReplaceEvent::ExtractLines => {
             let query = app.find_replace.query.clone();
             let options = app.find_replace.options.clone();
-            app.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers: true });
+            let include_line_numbers = app.find_replace.extract_include_line_numbers;
+            app.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers });
         }
+        FindReplaceEvent::CopyMatchingLines => copy_matching_lines(app, ctx),
         FindReplaceEvent::FilterKeepMatching => {
             let query = app.find_replace.query.clone();
             let options = app.find_replace.options.clone();
             app.run_command(Command::FilterLines { query, options, keep_matching: true });
         }
+        FindReplaceEvent::FilterDeleteMatching => {
+            let query = app.find_replace.query.clone();
+            let options = app.find_replace.options.clone();
+            app.run_command(Command::FilterLines { query, options, keep_matching: false });
+        }
+        FindReplaceEvent::CompareWithDisk => {
+            app.find_replace.open = false;
+            app.compare_active_with_disk();
+        }
+        FindReplaceEvent::CompareWithTab(other_id) => {
+            app.find_replace.open = false;
+            app.compare_active_with_tab(other_id);
+        }
+        FindReplaceEvent::CompareSplitPanes => {
+            app.find_replace.open = false;
+            app.compare_split_panes();
+        }
+        FindReplaceEvent::CompareWithFileDialog => {
+            app.find_replace.open = false;
+            app.spawn_compare_file_dialog(ctx);
+        }
+        FindReplaceEvent::InFiles(ev) => handle_find_in_files_event(app, ctx, ev),
         FindReplaceEvent::Close => {
             app.find_replace.open = false;
             app.find_replace.matches.clear();
             app.find_replace.active_match = None;
         }
+    }
+}
+
+fn select_all_matches_as_cursors(app: &mut TextCraftApp) {
+    let Some(doc) = app.engine.active_document() else {
+        return;
+    };
+    let mut sels = Vec::with_capacity(app.find_replace.matches.len().min(2000));
+    for span in app.find_replace.matches.iter().take(2000) {
+        if let (Ok(sc), Ok(ec)) = (doc.buffer.byte_to_char(span.start), doc.buffer.byte_to_char(span.end)) {
+            sels.push(Selection::new(sc, ec));
+        }
+    }
+    if !sels.is_empty() {
+        let count_s = sels.len().to_string();
+        let selections = SelectionSet::from_selections(sels, 0);
+        app.run_command(Command::SetSelections { selections });
+        let msg = tr_fmt("Selected {count} match(es) as cursors", &[("count", &count_s)]);
+        app.status_note = msg.clone();
+        app.notifications.push_info(tr("Multi-cursor selection"), msg);
+    }
+}
+
+fn copy_all_search_matches(app: &mut TextCraftApp, ctx: &egui::Context) {
+    let Some(doc) = app.engine.active_document() else {
+        return;
+    };
+    let mut out = Vec::with_capacity(app.find_replace.matches.len());
+    for span in &app.find_replace.matches {
+        if let (Ok(sc), Ok(ec)) = (doc.buffer.byte_to_char(span.start), doc.buffer.byte_to_char(span.end))
+            && let Ok(s) = doc.buffer.slice(sc, ec)
+        {
+            out.push(s);
+        }
+    }
+    if !out.is_empty() {
+        let count_s = out.len().to_string();
+        ctx.copy_text(out.join("\n"));
+        let msg = tr_fmt("Copied {count} match(es) to clipboard", &[("count", &count_s)]);
+        app.status_note = msg.clone();
+        app.notifications.push_success(tr("Copied matches"), msg);
+    }
+}
+
+fn copy_matching_lines(app: &mut TextCraftApp, ctx: &egui::Context) {
+    let Some(doc) = app.engine.active_document() else {
+        return;
+    };
+    let mut seen_lines = std::collections::BTreeSet::new();
+    for span in &app.find_replace.matches {
+        if let Ok(sc) = doc.buffer.byte_to_char(span.start)
+            && let Ok(line_idx) = doc.buffer.char_to_line(sc)
+        {
+            seen_lines.insert(line_idx);
+        }
+    }
+    let mut lines_out = Vec::with_capacity(seen_lines.len());
+    for line_idx in seen_lines {
+        if let Ok(line_start) = doc.buffer.line_to_char(line_idx)
+            && let Some(line_len) = doc.buffer.line_len_chars_without_eol(line_idx)
+            && let Ok(line_text) = doc.buffer.slice(line_start, line_start + line_len)
+        {
+            if app.find_replace.extract_include_line_numbers {
+                lines_out.push(format!("{}: {line_text}", line_idx + 1));
+            } else {
+                lines_out.push(line_text);
+            }
+        }
+    }
+    if !lines_out.is_empty() {
+        let count_s = lines_out.len().to_string();
+        ctx.copy_text(lines_out.join("\n"));
+        let msg = tr_fmt("Copied {count} matching line(s) to clipboard", &[("count", &count_s)]);
+        app.status_note = msg.clone();
+        app.notifications.push_success(tr("Copied matching lines"), msg);
+    }
+}
+
+fn replace_with_preserve_case(
+    haystack: &str,
+    query: &str,
+    replacement: &str,
+    options: &textcraft_search::SearchOptions,
+) -> Result<(String, usize), String> {
+    let matches = find_all(haystack, query, options).map_err(|e| e.to_string())?;
+    if matches.is_empty() {
+        return Ok((haystack.to_owned(), 0));
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut cursor = 0usize;
+    for span in &matches {
+        if span.start >= cursor && span.end <= haystack.len() {
+            out.push_str(&haystack[cursor..span.start]);
+            out.push_str(&apply_preserve_case(&haystack[span.start..span.end], replacement));
+            cursor = span.end;
+        }
+    }
+    out.push_str(&haystack[cursor..]);
+    Ok((out, matches.len()))
+}
+
+fn replace_all_in_active_doc(app: &mut TextCraftApp) {
+    app.find_replace.record_history();
+    let query = app.find_replace.query.clone();
+    let replacement = app.find_replace.replacement.clone();
+    let options = app.find_replace.options.clone();
+    let preserve = app.find_replace.preserve_case;
+
+    if app.find_replace.in_selection
+        && let Some((sb, eb)) = app.find_replace.selection_scope
+        && let Some(doc) = app.engine.active_document()
+        && let (Ok(sc), Ok(ec)) = (doc.buffer.byte_to_char(sb), doc.buffer.byte_to_char(eb))
+        && let Ok(slice) = doc.buffer.slice(sc, ec)
+    {
+        let result = if preserve {
+            replace_with_preserve_case(&slice, &query, &replacement, &options)
+        } else {
+            textcraft_search::replace_all(&slice, &query, &replacement, &options).map(|r| (r.text, r.replacements)).map_err(|e| e.to_string())
+        };
+        if let Ok((new_text, count)) = result
+            && count > 0
+        {
+            app.run_command(Command::ReplaceRange { start: sc, end: ec, text: new_text });
+            let cnt_s = count.to_string();
+            app.status_note = tr_fmt("Replaced {count} match(es) in selection", &[("count", &cnt_s)]);
+        }
+        return;
+    }
+
+    if preserve {
+        let Some(doc) = app.engine.active_document() else {
+            return;
+        };
+        let len_chars = doc.buffer.len_chars();
+        let text = doc.buffer.text();
+        if let Ok((new_text, count)) = replace_with_preserve_case(&text, &query, &replacement, &options)
+            && count > 0
+        {
+            app.run_command(Command::ReplaceRange { start: 0, end: len_chars, text: new_text });
+            let cnt_s = count.to_string();
+            app.status_note = tr_fmt("Replaced {count} match(es)", &[("count", &cnt_s)]);
+        }
+    } else {
+        app.run_command(Command::ReplaceAll { query, replacement, options });
+    }
+}
+
+fn replace_all_in_open_tabs(app: &mut TextCraftApp) {
+    app.find_replace.record_history();
+    let query = app.find_replace.query.clone();
+    let replacement = app.find_replace.replacement.clone();
+    let options = app.find_replace.options.clone();
+    let preserve = app.find_replace.preserve_case;
+    let prev_idx = app.engine.active_index();
+    let total_tabs = app.engine.documents().len();
+    let mut total_replacements = 0usize;
+    let mut touched_tabs = 0usize;
+
+    for idx in 0..total_tabs {
+        if app.engine.documents().get(idx).is_none_or(|d| d.read_only) {
+            continue;
+        }
+        let _ = app.engine.execute(Command::SwitchTab { index: idx });
+        let Some(doc) = app.engine.active_document() else {
+            continue;
+        };
+        if preserve {
+            let len_chars = doc.buffer.len_chars();
+            let text = doc.buffer.text();
+            if let Ok((new_text, count)) = replace_with_preserve_case(&text, &query, &replacement, &options)
+                && count > 0
+            {
+                let _ = app.engine.execute(Command::ReplaceRange { start: 0, end: len_chars, text: new_text });
+                total_replacements += count;
+                touched_tabs += 1;
+            }
+        } else if let Ok(outcome) =
+            app.engine.execute(Command::ReplaceAll { query: query.clone(), replacement: replacement.clone(), options: options.clone() })
+            && let Some(count) = outcome.replacements
+            && count > 0
+        {
+            total_replacements += count;
+            touched_tabs += 1;
+        }
+    }
+    if let Some(prev) = prev_idx {
+        let _ = app.engine.execute(Command::SwitchTab { index: prev });
+    }
+    if total_replacements > 0 {
+        app.session_dirty = true;
+        app.recompute_search_matches();
+        let rep_s = total_replacements.to_string();
+        let tab_s = touched_tabs.to_string();
+        let msg = tr_fmt("Replaced {count} match(es) across {tabs} open tab(s)", &[("count", &rep_s), ("tabs", &tab_s)]);
+        app.status_note = msg.clone();
+        app.notifications.push_success(tr("Replace in all tabs"), msg);
+    } else {
+        app.notifications.push_info(tr("Replace in all tabs"), tr("No matching occurrences found across open tabs."));
     }
 }
 
@@ -2268,6 +2600,8 @@ impl ShellApp for TextCraftApp {
 
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let display_snap = self.display.update(&ctx, self.prefs.ui_scale.zoom_factor());
+        display::apply_display_pipeline(&ctx, self.prefs.ui_scale, self.prefs.pixel_sharp_rendering, display_snap);
         crate::palette::set_ui_accent_override(&ctx, accent_rgb_for_preset(&self.accent_preset));
         app_icon::ensure_window_icon_installed(&ctx);
         fonts::ensure_os_fonts_installed(&ctx, &self.font_family);
@@ -2291,66 +2625,96 @@ impl ShellApp for TextCraftApp {
         self.was_focused = is_focused;
 
         let window_title = self.window_title();
-        let fif_visible = self.find_in_files.open;
         let status_visible = self.prefs.show_status_bar;
 
         let _ = AppShell::new(WindowKey::main())
             .window_title(window_title)
             .title_bar(|_| None, show_title_bar_slot)
-            .bottom(Slot::new("find_in_files").size(SlotSize::Content).visible(fif_visible).label("Find in Files"), |_| None, show_find_in_files_slot)
             .status(status_visible, |_| None, show_status_slot)
             .body_label("TextCraft Editor")
             .body(workbench_body)
             .show(ui, self);
 
-        if self.find_replace.open || self.goto_line.open || self.command_palette.open || self.pending_close.is_some() {
-            let palette = EditorPalette::resolve_from_ui(ui);
-            if self.find_replace.open {
-                let read_only = self.engine.active_document().is_some_and(|d| d.read_only);
-                if let Some(ev) = show_find_replace_overlay(&ctx, &mut self.find_replace, read_only, &palette) {
-                    handle_find_replace_event(self, ev);
-                }
+        let palette = EditorPalette::resolve_from_ui(ui);
+        if self.find_replace.open {
+            let active_doc = self.engine.active_document();
+            let active_id = active_doc.map(|d| d.id);
+            let active_title = active_doc.map_or("Untitled", |d| d.title.as_str()).to_owned();
+            let active_has_path = active_doc.is_some_and(|d| d.path.is_some());
+            let active_is_dirty = active_doc.is_some_and(textcraft_engine::Document::is_dirty);
+            let read_only = active_doc.is_some_and(|d| d.read_only);
+            let other_tabs: Vec<(DocumentId, String)> =
+                self.engine.documents().iter().filter(|d| Some(d.id) != active_id).map(|d| (d.id, d.title.clone())).collect();
+            let compare_ctx = SearchCompareContext {
+                active_title: &active_title,
+                active_has_path,
+                active_is_dirty,
+                other_tabs: &other_tabs,
+                is_split: self.split.is_split(),
+            };
+            if let Some(ev) = show_find_replace_overlay(&ctx, &mut self.find_replace, &mut self.find_in_files, &compare_ctx, read_only, &palette) {
+                handle_find_replace_event(self, &ctx, ev);
             }
-            if self.goto_line.open {
-                let max_lines = self.engine.active_document().map_or(1, |d| d.buffer.len_lines());
-                if let Some(target_line) = show_goto_line_overlay(&ctx, &mut self.goto_line, max_lines, &palette) {
-                    jump_to_line(self, target_line);
-                }
+        }
+        if self.goto_line.open {
+            let max_lines = self.engine.active_document().map_or(1, |d| d.buffer.len_lines());
+            if let Some(target_line) = show_goto_line_overlay(&ctx, &mut self.goto_line, max_lines, &palette) {
+                jump_to_line(self, target_line);
             }
-            if self.command_palette.open
-                && let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette)
-            {
-                self.execute_palette_command(&ctx, cmd);
-            }
-            if let Some((pane, doc_id)) = self.pending_close {
-                let title = self.engine.documents().iter().find(|d| d.id == doc_id).map_or_else(|| String::from("Untitled"), |d| d.title.clone());
-                if let Some(decision) = show_unsaved_close_dialog(&ctx, &title, &palette) {
-                    self.pending_close = None;
-                    match decision {
-                        UnsavedCloseDecision::Save => {
-                            self.sync_engine_to_doc(doc_id);
-                            if self.engine.active_document().is_some_and(|d| d.path.is_some()) {
-                                self.run_command(Command::Save { path_override: None });
-                                self.force_close_tab(pane, doc_id);
-                            } else {
-                                self.spawn_save_as_dialog(&ctx);
-                            }
+        }
+        if self.command_palette.open
+            && let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette)
+        {
+            self.execute_palette_command(&ctx, cmd);
+        }
+        if let Some((pane, doc_id)) = self.pending_close {
+            let title = self.engine.documents().iter().find(|d| d.id == doc_id).map_or_else(|| String::from("Untitled"), |d| d.title.clone());
+            if let Some(decision) = show_unsaved_close_dialog(&ctx, &title, &palette) {
+                self.pending_close = None;
+                match decision {
+                    UnsavedCloseDecision::Save => {
+                        self.sync_engine_to_doc(doc_id);
+                        if self.engine.active_document().is_some_and(|d| d.path.is_some()) {
+                            self.run_command(Command::Save { path_override: None });
+                            self.force_close_tab(pane, doc_id);
+                        } else {
+                            self.spawn_save_as_dialog(&ctx);
                         }
-                        UnsavedCloseDecision::Discard => self.force_close_tab(pane, doc_id),
-                        UnsavedCloseDecision::Cancel => {}
                     }
+                    UnsavedCloseDecision::Discard => self.force_close_tab(pane, doc_id),
+                    UnsavedCloseDecision::Cancel => {}
                 }
             }
         }
 
         let has_dirty_docs = self.engine.documents().iter().any(textcraft_engine::Document::is_dirty);
         let can_save_all_dirty = has_dirty_docs && self.engine.documents().iter().filter(|d| d.is_dirty()).all(|d| d.path.is_some());
-        let update_outcome = self.updater.tick_and_show(ui, !has_dirty_docs, can_save_all_dirty);
-        if update_outcome.request_save_all {
-            self.run_command(Command::SaveAll);
-        }
-        if update_outcome.request_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        self.updater.tick(&ctx, has_dirty_docs, &mut self.notifications);
+
+        let status_bar_h = if status_visible { 32.0 } else { 0.0 };
+        let screen = ctx.content_rect();
+        let fallback_anchor =
+            egui::Rect::from_min_size(egui::Pos2::new(screen.max.x - 36.0, screen.max.y - status_bar_h), egui::Vec2::new(26.0, 24.0));
+        let bell_anchor = notification_bell_rect(&ctx).unwrap_or(fallback_anchor);
+
+        let notif_action = self
+            .notifications
+            .show_center_drawer(&ctx, bell_anchor, &palette)
+            .or_else(|| self.notifications.show_toasts(&ctx, &palette, status_bar_h));
+        if let Some(action) = notif_action {
+            match &action {
+                NotificationActionId::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url.clone())),
+                NotificationActionId::RevealPath(path) => reveal_in_file_explorer(path),
+                _ => {
+                    let outcome = self.updater.handle_action(&ctx, &action, has_dirty_docs, can_save_all_dirty, &mut self.notifications);
+                    if outcome.request_save_all {
+                        self.run_command(Command::SaveAll);
+                    }
+                    if outcome.request_close {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
         }
     }
 }

@@ -1,12 +1,12 @@
 name: Release
 
-# Official ArtCraft-aligned multi-platform release pipeline built on
+# Official ArtCraft-aligned Windows release pipeline built on
 # storytold/craft-common-actions shared actions (git-sources supply-chain gate,
 # resolve-version, export-app-build-env, rust-channel, install-wix, draft-release).
 #
-# Uses `textcraft` as the canonical binary & release asset stem so craft-update's
-# in-app updater discovers, verifies (SHA256SUMS.txt), and installs updates seamlessly.
-# Supports optional code-signing secrets when configured, and builds cleanly without them.
+# Targets Windows (x64 MSI installer + Portable ZIP + SHA256SUMS.txt) with `textcraft`
+# as the canonical binary & release asset stem so craft-update's in-app updater discovers,
+# verifies, and installs updates seamlessly.
 
 on:
   push:
@@ -118,105 +118,10 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
-  macos:
-    name: macOS universal
-    if: github.event_name != 'schedule'
-    needs: [version]
-    runs-on: macos-15
-    timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      RUST_BACKTRACE: 1
-      VERSION: ${{ needs.version.outputs.version }}
-      BUILD_DATE: ${{ needs.version.outputs.date }}
-      BUILD_SHA: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: storytold/craft-common-actions/actions/export-app-build-env@main
-        with:
-          app-name: textcraft
-          version: ${{ needs.version.outputs.version }}
-          date: ${{ needs.version.outputs.date }}
-      - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust.outputs.toolchain }}
-          targets: ${{ steps.rust.outputs.targets }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-macos-universal
-      - name: Apply version override
-        if: inputs.version != ''
-        shell: bash
-        run: cargo xtask version set "$VERSION"
-      - name: Build and package macOS DMG
-        shell: bash
-        run: bash ./packaging/macos/package.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-macos-universal
-          path: dist/release/*
-          if-no-files-found: error
-
-  linux:
-    name: Linux x86_64
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      RUST_BACKTRACE: 1
-      VERSION: ${{ needs.version.outputs.version }}
-      BUILD_DATE: ${{ needs.version.outputs.date }}
-      BUILD_SHA: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: storytold/craft-common-actions/actions/install-apt-packages@main
-        with:
-          packages: >-
-            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
-            libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev
-            libfreetype-dev libgl1-mesa-dev libvulkan1
-      - uses: storytold/craft-common-actions/actions/export-app-build-env@main
-        with:
-          app-name: textcraft
-          version: ${{ needs.version.outputs.version }}
-          date: ${{ needs.version.outputs.date }}
-      - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust.outputs.toolchain }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-linux-x86_64
-          save-if: ${{ github.event_name != 'schedule' }}
-      - name: Apply version override
-        if: inputs.version != ''
-        shell: bash
-        run: cargo xtask version set "$VERSION"
-      - name: Build and package Linux tarball
-        shell: bash
-        run: bash ./packaging/linux/package.sh x86_64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-linux-x86_64
-          path: dist/release/*
-          if-no-files-found: error
-
   release:
     name: Publish GitHub Release
     if: github.event_name != 'schedule' && !cancelled() && !contains(needs.*.result, 'failure')
-    needs: [version, windows, macos, linux]
+    needs: [version, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

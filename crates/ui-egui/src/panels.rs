@@ -1,34 +1,76 @@
-//! Floating VS Code-style Find/Replace & Go-to-Line overlays and docked Find-in-Files bottom panel
-//! built on authentic `craft-ui` components.
+//! Centered, movable, modeless Search / Replace / Mark / Compare / Find-in-Files Studio,
+//! plus Go-to-Line and Unsaved Close confirmation overlays.
 
 use std::path::PathBuf;
 
 use craft_behavior::IconId;
-use craft_theme::{Variant, variant::Tone};
+use craft_theme::Variant;
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
-use craft_ui::display::{Elide, Shade, Text};
-use craft_ui::layout_components::{Row, Stack};
-use craft_ui::primitives::HAlign;
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::display::{Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::text::TextField;
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Frame, Key, Layout, Margin, Order, Pos2, Rect, ScrollArea, Sense, Shadow, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin, Order, Pos2, Rect, ScrollArea, Sense, Shadow,
+    Stroke, Ui, Vec2,
 };
+use textcraft_engine::DocumentId;
 use textcraft_search::{DirectorySearchSummary, FileMatch, MatchSpan, SearchMode, SearchOptions};
 
+use crate::display::{hairline_stroke_width, snap_to_pixel};
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt};
-use crate::palette::EditorPalette;
+use crate::palette::{EditorPalette, blend_rgb};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip, show_codex_tooltip_placed};
-use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
+use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
-/// State for the floating Find & Replace overlay.
-#[derive(Default)]
+const STUDIO_WIDTH: f32 = 592.0;
+const FIND_HISTORY_MENU_ID: &str = "textcraft_find_query_history";
+const REPLACE_HISTORY_MENU_ID: &str = "textcraft_replace_query_history";
+const COMPARE_TAB_PICKER_ID: &str = "textcraft_compare_tab_picker";
+
+/// Active mode tab inside the centered movable Search & Compare Studio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchStudioTab {
+    /// Incremental Find with multi-cursor selection and match copy.
+    #[default]
+    Find,
+    /// Single, All, Selection, Preserve-Case, and All-Open-Tabs Replace.
+    Replace,
+    /// Bookmark matching lines, extract to new tab, copy lines, or filter keep/delete.
+    Mark,
+    /// Launch side-by-side Diff against Disk, Open Tab, Split Panes, or any local file.
+    Compare,
+    /// Parallel multi-file search across a directory with glob filtering.
+    InFiles,
+}
+
+impl SearchStudioTab {
+    const ALL: &'static [(Self, &'static str)] =
+        &[(Self::Find, "Find"), (Self::Replace, "Replace"), (Self::Mark, "Mark"), (Self::Compare, "Compare"), (Self::InFiles, "In Files")];
+}
+
+/// Read-only workspace context passed into the Compare tab of the Search Studio.
+pub struct SearchCompareContext<'a> {
+    /// Active document title.
+    pub active_title: &'a str,
+    /// Whether the active document is backed by an on-disk file.
+    pub active_has_path: bool,
+    /// Whether the active document has unsaved modifications.
+    pub active_is_dirty: bool,
+    /// Other open tabs `(DocumentId, title)` available to compare against.
+    pub other_tabs: &'a [(DocumentId, String)],
+    /// Whether a multi-pane split layout is currently active.
+    pub is_split: bool,
+}
+
+/// State for the centered movable Search / Replace / Mark / Compare Studio.
 pub struct FindReplaceState {
-    /// Whether the Find overlay is visible.
+    /// Whether the floating studio window is open.
     pub open: bool,
-    /// Whether the Replace row is expanded.
+    /// Active tab inside the studio.
+    pub active_tab: SearchStudioTab,
+    /// Kept in sync with `active_tab == SearchStudioTab::Replace` for existing callers.
     pub show_replace: bool,
     /// Current search query.
     pub query: String,
@@ -46,28 +88,78 @@ pub struct FindReplaceState {
     pub error: Option<String>,
     /// Request keyboard focus on the query field next frame.
     pub focus_query: bool,
-    /// Recent search queries recalled via Up/Down arrow keys (newest first, capped at 20).
+    /// Recent search queries recalled via Up/Down or history dropdown (newest first, max 20).
     pub history: Vec<String>,
+    /// Recent replacement strings (newest first, max 20).
+    pub replace_history: Vec<String>,
     /// Current navigation index into `history`.
     pub history_cursor: Option<usize>,
     /// Restrict Find & Replace strictly to `selection_scope` byte range when enabled.
     pub in_selection: bool,
     /// Active byte range `(start_byte, end_byte)` when `in_selection` is enabled.
     pub selection_scope: Option<(usize, usize)>,
+    /// Wrap around from end-of-file to start-of-file when stepping through matches.
+    pub wrap_around: bool,
+    /// Match original casing pattern (`lower` / `Title` / `UPPER`) when replacing.
+    pub preserve_case: bool,
+    /// Prefix extracted lines with 1-based line numbers in the Mark tab.
+    pub extract_include_line_numbers: bool,
+    /// Selected open tab target in the Compare tab.
+    pub compare_target_tab: Option<DocumentId>,
+}
+
+impl Default for FindReplaceState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            active_tab: SearchStudioTab::Find,
+            show_replace: false,
+            query: String::new(),
+            replacement: String::new(),
+            options: SearchOptions::default(),
+            matches: Vec::new(),
+            truncated: false,
+            active_match: None,
+            error: None,
+            focus_query: false,
+            history: Vec::new(),
+            replace_history: Vec::new(),
+            history_cursor: None,
+            in_selection: false,
+            selection_scope: None,
+            wrap_around: true,
+            preserve_case: false,
+            extract_include_line_numbers: true,
+            compare_target_tab: None,
+        }
+    }
 }
 
 impl FindReplaceState {
+    /// Opens the studio on a specific tab and requests query focus.
+    pub fn open_tab(&mut self, tab: SearchStudioTab) {
+        self.open = true;
+        self.active_tab = tab;
+        self.show_replace = tab == SearchStudioTab::Replace;
+        self.focus_query = matches!(tab, SearchStudioTab::Find | SearchStudioTab::Replace | SearchStudioTab::Mark | SearchStudioTab::InFiles);
+    }
+
     /// Pushes the active non-empty query to the front of `history` (deduplicated, max 20).
     pub fn record_history(&mut self) {
         let q = self.query.trim();
-        if q.is_empty() {
-            return;
+        if !q.is_empty() {
+            let owned = self.query.clone();
+            self.history.retain(|h| h != &owned);
+            self.history.insert(0, owned);
+            self.history.truncate(20);
+            self.history_cursor = None;
         }
-        let owned = self.query.clone();
-        self.history.retain(|h| h != &owned);
-        self.history.insert(0, owned);
-        self.history.truncate(20);
-        self.history_cursor = None;
+        if !self.replacement.is_empty() {
+            let rep = self.replacement.clone();
+            self.replace_history.retain(|h| h != &rep);
+            self.replace_history.insert(0, rep);
+            self.replace_history.truncate(20);
+        }
     }
 }
 
@@ -87,12 +179,12 @@ pub fn show_unsaved_close_dialog(ctx: &egui::Context, doc_title: &str, palette: 
     }
 
     let screen = ctx.content_rect();
-    let scrim_layer = egui::LayerId::new(Order::Foreground, egui::Id::NULL.with("textcraft_unsaved_scrim"));
+    let scrim_layer = egui::LayerId::new(Order::Foreground, Id::NULL.with("textcraft_unsaved_scrim"));
     ctx.layer_painter(scrim_layer).rect_filled(screen, 0.0, Color32::from_black_alpha(if palette.is_dark { 130 } else { 64 }));
 
     let card_w = 400.0f32.min((screen.width() - 32.0).max(280.0));
     let shadow_alpha = if palette.is_dark { 160 } else { 52 };
-    let area = Area::new(egui::Id::NULL.with("textcraft_unsaved_close_dialog"))
+    let area = Area::new(Id::NULL.with("textcraft_unsaved_close_dialog"))
         .order(Order::Tooltip)
         .fade_in(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -133,8 +225,8 @@ pub fn show_unsaved_close_dialog(ctx: &egui::Context, doc_title: &str, palette: 
     decision
 }
 
-/// Events emitted by [`show_find_replace_overlay`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Events emitted by the centered movable Search / Replace / Mark / Compare Studio.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FindReplaceEvent {
     /// Query or options changed; recompute matches.
     Recompute,
@@ -142,40 +234,48 @@ pub enum FindReplaceEvent {
     Next,
     /// Jump to previous match.
     Prev,
+    /// Convert all matches in the active document into multi-cursors (`Alt+Enter`).
+    SelectAllMatches,
+    /// Copy all matched spans (newline-separated) to clipboard.
+    CopyAllMatches,
     /// Replace the currently selected match.
     ReplaceOne,
-    /// Replace every match in the document.
+    /// Replace every match in the document (or selection).
     ReplaceAll,
+    /// Replace every match across all open writable documents.
+    ReplaceAllInOpenTabs,
     /// Bookmark every line matching the current query.
     BookmarkAll,
+    /// Clear all bookmarks in the active document.
+    ClearBookmarks,
     /// Extract all matching lines into a new tab.
     ExtractLines,
+    /// Copy all matching lines to clipboard.
+    CopyMatchingLines,
     /// Keep only matching lines in the active document (undoable).
     FilterKeepMatching,
-    /// Close the overlay.
+    /// Delete all matching lines in the active document (undoable).
+    FilterDeleteMatching,
+    /// Compare active document with its saved on-disk version.
+    CompareWithDisk,
+    /// Compare active document with another open tab.
+    CompareWithTab(DocumentId),
+    /// Compare visible split panes.
+    CompareSplitPanes,
+    /// Open native file picker to compare active document against any file on disk.
+    CompareWithFileDialog,
+    /// Forward a multi-file search event from the `In Files` tab.
+    InFiles(FindInFilesEvent),
+    /// Close the studio overlay.
     Close,
 }
 
-const FIND_ACTIONS_MENU_ID: &str = "textcraft_find_line_actions";
-
-#[derive(Clone, Copy)]
-enum FindGlyph {
-    ChevronRight,
-    ChevronDown,
-    ArrowUp,
-    ArrowDown,
-    LineActions,
-    Close,
-    ReplaceOne,
-    ReplaceAll,
-}
-
-/// Renders the VS Code-style floating, draggable Find & Replace card anchored to the top-right
-/// of the editor viewport (zero layout shift on the editor canvas), using crisp monochrome vector
-/// icon buttons and inline search-option toggles inside the Find input box.
+/// Renders the centered, draggable, modeless Search / Replace / Mark / Compare / In-Files Studio.
 pub fn show_find_replace_overlay(
     ctx: &egui::Context,
     state: &mut FindReplaceState,
+    fif: &mut FindInFilesState,
+    compare: &SearchCompareContext<'_>,
     read_only: bool,
     palette: &EditorPalette,
 ) -> Option<FindReplaceEvent> {
@@ -184,13 +284,12 @@ pub fn show_find_replace_overlay(
     }
     let mut event = None;
     let screen = ctx.content_rect();
-    let card_w = 496.0f32.min((screen.width() - 32.0).max(360.0));
-    let default_pos = Pos2::new((screen.max.x - card_w - 20.0).max(screen.min.x + 12.0), screen.min.y + 72.0);
-    let card_bg =
-        if palette.is_dark { Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b()) } else { Color32::WHITE };
-    let shadow_alpha = if palette.is_dark { 130 } else { 42 };
+    let card_w = STUDIO_WIDTH.min((screen.width() - 32.0).max(380.0));
+    let default_pos =
+        Pos2::new((screen.min.x + (screen.width() - card_w) * 0.5).round(), (screen.min.y + (screen.height() * 0.14).clamp(64.0, 136.0)).round());
+    let shadow_alpha = if palette.is_dark { 150 } else { 44 };
 
-    let modal = Area::new(egui::Id::NULL.with("textcraft_find_overlay"))
+    let modal = Area::new(Id::NULL.with("textcraft_search_studio"))
         .order(Order::Tooltip)
         .fade_in(false)
         .movable(true)
@@ -198,154 +297,261 @@ pub fn show_find_replace_overlay(
         .default_pos(default_pos)
         .show(ctx, |ui| {
             let frame = Frame::NONE
-                .fill(card_bg)
-                .stroke(Stroke::new(1.0, palette.border))
-                .corner_radius(CornerRadius::same(10))
-                .shadow(Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
-                .inner_margin(Margin::symmetric(8, 7));
+                .fill(palette.card_bg)
+                .stroke(Stroke::new(1.0, palette.card_border))
+                .corner_radius(CornerRadius::same(UiRadius::CARD as u8))
+                .shadow(Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
+                .inner_margin(Margin::same(0));
             frame.show(ui, |ui| {
-                ui.set_width(card_w - 16.0);
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
+                ui.set_width(card_w);
 
-                let rows_height = if state.show_replace { 62.0 } else { 28.0 };
-                let input_w = (card_w - 16.0 - 24.0 - 168.0).clamp(170.0, 260.0);
+                if render_studio_header(ui, state, fif, palette) {
+                    event = Some(FindReplaceEvent::Close);
+                }
 
-                ui.horizontal_top(|ui| {
-                    let chevron = if state.show_replace { FindGlyph::ChevronDown } else { FindGlyph::ChevronRight };
-                    if find_chevron_toggle(ui, rows_height, chevron, palette) {
-                        state.show_replace = !state.show_replace;
-                    }
+                Frame::NONE.inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+                    ui.set_width(card_w - 28.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
 
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
-
-                        // Row 1: Composite Find input + match counter + icon toolbar (↑ ↓ ≡ ×).
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            if let Some(ev) = show_find_input_box(ui, state, input_w, palette) {
+                    match state.active_tab {
+                        SearchStudioTab::Find => {
+                            if let Some(ev) = render_query_and_options(ui, state, false, palette) {
                                 event = Some(ev);
                             }
-
-                            show_match_counter(ui, state, palette);
-
-                            let has_matches = !state.matches.is_empty();
-                            if find_icon_button(ui, FindGlyph::ArrowUp, tr("Previous Match"), Some("Shift+Enter"), has_matches, palette).clicked() {
-                                event = Some(FindReplaceEvent::Prev);
+                            if let Some(ev) = render_find_footer(ui, state, palette) {
+                                event = Some(ev);
                             }
-                            if find_icon_button(ui, FindGlyph::ArrowDown, tr("Next Match"), Some("Enter"), has_matches, palette).clicked() {
-                                event = Some(FindReplaceEvent::Next);
-                            }
-
-                            let has_query = !state.query.is_empty();
-                            let actions_resp =
-                                find_icon_button(ui, FindGlyph::LineActions, tr("Line Actions (Mark / Extract / Filter)"), None, has_query, palette);
-                            if actions_resp.clicked() {
-                                toggle_dropdown(ui.ctx(), FIND_ACTIONS_MENU_ID);
-                            }
-                            if is_dropdown_open(ui.ctx(), FIND_ACTIONS_MENU_ID) {
-                                let mut entries = vec![
-                                    DropdownEntry::Item {
-                                        label: tr("Bookmark All Matching Lines").to_owned(),
-                                        value: FindReplaceEvent::BookmarkAll,
-                                        checked: false,
-                                    },
-                                    DropdownEntry::Item {
-                                        label: tr("Extract Matching Lines to New Tab").to_owned(),
-                                        value: FindReplaceEvent::ExtractLines,
-                                        checked: false,
-                                    },
-                                ];
-                                if !read_only {
-                                    entries.push(DropdownEntry::Item {
-                                        label: tr("Filter: Keep Matching Lines").to_owned(),
-                                        value: FindReplaceEvent::FilterKeepMatching,
-                                        checked: false,
-                                    });
-                                }
-                                let cfg = DropdownConfig {
-                                    id_salt: FIND_ACTIONS_MENU_ID,
-                                    anchor_rect: actions_resp.rect,
-                                    placement: PopupPlacement::Below,
-                                    highlight: RowHighlight::Soft,
-                                    min_width: 230.0,
-                                    searchable: false,
-                                    search_placeholder: "",
-                                };
-                                if let Some(picked) = show_dropdown_popup(ui.ctx(), &cfg, &entries, palette) {
-                                    event = Some(picked);
-                                }
-                            }
-
-                            if find_icon_button(ui, FindGlyph::Close, tr("Close"), Some("Esc"), true, palette).clicked()
-                                || ui.input(|i| i.key_pressed(Key::Escape))
-                            {
-                                event = Some(FindReplaceEvent::Close);
-                            }
-                        });
-
-                        // Row 2: Replace input + Replace One / Replace All icon buttons.
-                        if state.show_replace {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                if show_replace_input_box(ui, state, input_w, palette) && !read_only {
-                                    event = Some(FindReplaceEvent::ReplaceOne);
-                                }
-                                ui.add_space(2.0);
-                                let can_replace = !read_only && !state.query.is_empty();
-                                if find_icon_button(ui, FindGlyph::ReplaceOne, tr("Replace Current"), Some("Enter"), can_replace, palette).clicked() {
-                                    event = Some(FindReplaceEvent::ReplaceOne);
-                                }
-                                if find_icon_button(ui, FindGlyph::ReplaceAll, tr("Replace All"), None, can_replace, palette).clicked() {
-                                    event = Some(FindReplaceEvent::ReplaceAll);
-                                }
-                            });
                         }
-                    });
+                        SearchStudioTab::Replace => {
+                            if let Some(ev) = render_query_and_options(ui, state, true, palette) {
+                                event = Some(ev);
+                            }
+                            if let Some(ev) = render_replace_footer(ui, state, read_only, palette) {
+                                event = Some(ev);
+                            }
+                        }
+                        SearchStudioTab::Mark => {
+                            if let Some(ev) = render_query_and_options(ui, state, false, palette) {
+                                event = Some(ev);
+                            }
+                            if let Some(ev) = render_mark_footer(ui, state, read_only, palette) {
+                                event = Some(ev);
+                            }
+                        }
+                        SearchStudioTab::Compare => {
+                            if let Some(ev) = render_compare_tab(ui, state, compare, palette) {
+                                event = Some(ev);
+                            }
+                        }
+                        SearchStudioTab::InFiles => {
+                            if let Some(ev) = render_in_files_tab(ui, fif, state.focus_query, palette) {
+                                event = Some(FindReplaceEvent::InFiles(ev));
+                            }
+                            state.focus_query = false;
+                        }
+                    }
                 });
             });
         });
     ctx.move_to_top(modal.response.layer_id);
 
+    if ui_escape_pressed(ctx) {
+        event = Some(FindReplaceEvent::Close);
+    }
+
     event
 }
 
-fn find_chevron_toggle(ui: &mut Ui, height: f32, glyph: FindGlyph, palette: &EditorPalette) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, height), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Toggle Replace"));
+fn ui_escape_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(Key::Escape))
+}
+
+fn render_studio_header(ui: &mut Ui, state: &mut FindReplaceState, fif: &FindInFilesState, palette: &EditorPalette) -> bool {
+    let mut close_clicked = false;
+    let ppp = ui.ctx().pixels_per_point();
+    let header_bg = if palette.is_dark { blend_rgb(palette.card_bg, Color32::WHITE, 0.03) } else { Color32::from_rgb(248, 249, 252) };
+
+    Frame::NONE
+        .fill(header_bg)
+        .corner_radius(CornerRadius { nw: UiRadius::CARD as u8, ne: UiRadius::CARD as u8, sw: 0, se: 0 })
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // Subtle 6-dot drag grip cue on left.
+                let (grip_rect, _) = ui.allocate_exact_size(Vec2::new(12.0, 24.0), Sense::hover());
+                paint_drag_grip(ui.painter(), grip_rect.center(), palette.text_muted);
+
+                for &(tab, label) in SearchStudioTab::ALL {
+                    let active = state.active_tab == tab;
+                    if paint_studio_tab(ui, tab, tr(label), active, palette) {
+                        state.active_tab = tab;
+                        state.show_replace = tab == SearchStudioTab::Replace;
+                        state.focus_query = true;
+                    }
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if paint_icon_close_btn(ui, palette) {
+                        close_clicked = true;
+                    }
+                    if matches!(state.active_tab, SearchStudioTab::Find | SearchStudioTab::Replace | SearchStudioTab::Mark) {
+                        render_match_pill(ui, state, palette);
+                    } else if state.active_tab == SearchStudioTab::InFiles && !fif.matches.is_empty() {
+                        let label = format!("{}", fif.matches.len());
+                        render_status_chip(ui, &label, palette.accent_soft, palette.accent_text);
+                    }
+                });
+            });
+        });
+
+    let sep_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 1.0));
+    let y = snap_to_pixel(sep_rect.min.y, ppp);
+    ui.painter()
+        .line_segment([Pos2::new(sep_rect.min.x, y), Pos2::new(sep_rect.max.x, y)], Stroke::new(hairline_stroke_width(ppp), palette.card_divider));
+    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    close_clicked
+}
+
+fn paint_drag_grip(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let dot_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120);
+    for row in [-4.0f32, 0.0, 4.0] {
+        for col in [-2.0f32, 2.0] {
+            painter.circle_filled(Pos2::new(center.x + col, center.y + row), 1.1, dot_col);
+        }
+    }
+}
+
+fn paint_studio_tab(ui: &mut Ui, tab: SearchStudioTab, label: &str, active: bool, palette: &EditorPalette) -> bool {
+    let fg = if active { palette.accent_on_solid } else { palette.text_muted };
+    let font = FontId::proportional(12.5);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, fg));
+    let size = Vec2::new((galley.size().x + 20.0).max(52.0), 26.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
     }
-    paint_find_glyph(ui.painter(), rect.center(), glyph, palette.text_muted);
-    show_codex_tooltip_placed(ui, &resp, tr("Toggle Replace"), Some("Ctrl+H"), TooltipPlacement::Below, palette);
+    let fill = if active {
+        palette.accent_solid
+    } else if resp.hovered() {
+        palette.hover_bg
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, fill, Stroke::NONE);
+    }
+    let final_fg = if active {
+        palette.accent_on_solid
+    } else if resp.hovered() {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
+    let draw_galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), final_fg));
+    ui.painter().galley(rect.center() - draw_galley.size() * 0.5, draw_galley, final_fg);
+    let _ = tab;
     resp.clicked()
 }
 
-fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, palette: &EditorPalette) -> Option<FindReplaceEvent> {
+fn render_match_pill(ui: &mut Ui, state: &FindReplaceState, palette: &EditorPalette) {
+    let (text, bg, fg, tip) = match (&state.error, state.matches.len(), state.active_match) {
+        (Some(err), _, _) => (tr("Invalid").to_owned(), palette.diff_del_bg, palette.diff_del_fg, Some(err.as_str())),
+        (None, 0, _) if state.query.is_empty() => return,
+        (None, 0, _) => (tr("No results").to_owned(), palette.control_fill, palette.text_muted, None),
+        (None, total, Some(idx)) => {
+            let suffix = if state.truncated { "+" } else { "" };
+            (format!("{} / {total}{suffix}", idx + 1), palette.accent_soft, palette.accent_text, None)
+        }
+        (None, total, None) => {
+            let suffix = if state.truncated { "+" } else { "" };
+            (format!("{total}{suffix}"), palette.accent_soft, palette.accent_text, None)
+        }
+    };
+    let resp = render_status_chip(ui, &text, bg, fg);
+    if let Some(err) = tip {
+        show_codex_tooltip(ui, &resp, err, None, palette);
+    }
+}
+
+fn render_status_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> egui::Response {
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), UiType::proportional(UiType::CHIP), fg));
+    let size = Vec2::new((galley.size().x + 14.0).max(28.0), 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, bg, Stroke::NONE);
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
+    resp
+}
+
+fn render_query_and_options(ui: &mut Ui, state: &mut FindReplaceState, show_replace: bool, palette: &EditorPalette) -> Option<FindReplaceEvent> {
+    let mut event = None;
+    let total_w = ui.available_width();
+
+    // Row 1: Find input + history dropdown + Aa / ab toggles.
+    if let Some(ev) = render_find_input_row(ui, state, total_w, palette) {
+        event = Some(ev);
+    }
+
+    // Row 2 (Replace tab only): Replace input + history dropdown.
+    if show_replace && render_replace_input_row(ui, state, total_w, palette) {
+        event = Some(FindReplaceEvent::ReplaceOne);
+    }
+
+    // Row 3: Search mode segmented selector + scope/wrap/preserve-case chips.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        if render_search_mode_segment(ui, &mut state.options.mode, palette) {
+            event = Some(FindReplaceEvent::Recompute);
+        }
+        if render_option_chip(ui, "Aa", &mut state.options.case_sensitive, Some(tr("Match Case")), palette) {
+            event = Some(FindReplaceEvent::Recompute);
+        }
+        if render_option_chip(ui, "ab", &mut state.options.whole_word, Some(tr("Match Whole Word")), palette) {
+            event = Some(FindReplaceEvent::Recompute);
+        }
+        if render_option_chip(ui, tr("In Selection"), &mut state.in_selection, None, palette) {
+            event = Some(FindReplaceEvent::Recompute);
+        }
+        let _ = render_option_chip(ui, tr("Wrap"), &mut state.wrap_around, None, palette);
+        if show_replace {
+            let _ = render_option_chip(ui, tr("Preserve Case"), &mut state.preserve_case, None, palette);
+        }
+    });
+
+    event
+}
+
+fn render_find_input_row(ui: &mut Ui, state: &mut FindReplaceState, width: f32, palette: &EditorPalette) -> Option<FindReplaceEvent> {
     let mut event = None;
     let box_bg = if palette.is_dark { palette.editor_bg } else { Color32::WHITE };
-    let edit_id = ui.make_persistent_id("textcraft_find_query_edit");
+    let edit_id = ui.make_persistent_id("textcraft_studio_find_edit");
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let border = if state.error.is_some() {
         palette.diff_del_fg
     } else if has_focus {
-        palette.caret
+        palette.accent_solid
     } else {
-        palette.border
+        palette.control_border
     };
 
-    Frame::NONE.fill(box_bg).stroke(Stroke::new(1.0, border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(6, 2)).show(
-        ui,
-        |ui| {
-            ui.set_width(width - 12.0);
-            ui.set_height(24.0);
+    Frame::NONE
+        .fill(box_bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.set_width(width - 16.0);
+            ui.set_height(26.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let text_w = (ui.available_width() - 98.0).max(60.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let history_w = if state.history.is_empty() { 0.0 } else { 24.0 };
+                let text_w = (ui.available_width() - history_w).max(120.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut state.query)
                         .id(edit_id)
-                        .hint_text(tr("Find"))
+                        .hint_text(tr("Find what…"))
                         .frame(Frame::NONE)
                         .desired_width(text_w)
                         .font(FontId::proportional(13.5)),
@@ -363,9 +569,15 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                 }
                 if resp.has_focus() {
                     if ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let shift = ui.input(|i| i.modifiers.shift);
+                        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
                         state.record_history();
-                        event = Some(if shift { FindReplaceEvent::Prev } else { FindReplaceEvent::Next });
+                        event = Some(if alt {
+                            FindReplaceEvent::SelectAllMatches
+                        } else if shift {
+                            FindReplaceEvent::Prev
+                        } else {
+                            FindReplaceEvent::Next
+                        });
                     } else if !state.history.is_empty() && ui.input(|i| i.key_pressed(Key::ArrowUp)) {
                         let next_idx = state.history_cursor.map_or(0, |c| (c + 1).min(state.history.len().saturating_sub(1)));
                         state.history_cursor = Some(next_idx);
@@ -386,45 +598,63 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                     }
                 }
 
-                // Inline VS Code option icons: Aa (case), ab̲ (whole word), .* / \n (regex/extended), Sel (in selection).
-                if inline_case_toggle(ui, &mut state.options.case_sensitive, palette) {
-                    event = Some(FindReplaceEvent::Recompute);
-                }
-                if inline_word_toggle(ui, &mut state.options.whole_word, palette) {
-                    event = Some(FindReplaceEvent::Recompute);
-                }
-                if inline_mode_toggle(ui, &mut state.options.mode, palette) {
-                    event = Some(FindReplaceEvent::Recompute);
-                }
-                if inline_selection_toggle(ui, &mut state.in_selection, palette) {
-                    event = Some(FindReplaceEvent::Recompute);
+                if !state.history.is_empty() {
+                    let hist_btn = paint_history_chevron(ui, tr("Recent Searches"), palette);
+                    if hist_btn.clicked() {
+                        toggle_dropdown(ui.ctx(), FIND_HISTORY_MENU_ID);
+                    }
+                    if is_dropdown_open(ui.ctx(), FIND_HISTORY_MENU_ID) {
+                        let entries: Vec<DropdownEntry<String>> = state
+                            .history
+                            .iter()
+                            .map(|h| DropdownEntry::Item { label: h.clone(), value: h.clone(), checked: *h == state.query })
+                            .collect();
+                        let cfg = DropdownConfig {
+                            id_salt: FIND_HISTORY_MENU_ID,
+                            anchor_rect: hist_btn.rect,
+                            placement: PopupPlacement::Below,
+                            highlight: RowHighlight::Soft,
+                            min_width: 240.0,
+                            searchable: false,
+                            search_placeholder: "",
+                        };
+                        if let Some(picked) = show_dropdown_popup(ui.ctx(), &cfg, &entries, palette) {
+                            state.query = picked;
+                            state.history_cursor = None;
+                            event = Some(FindReplaceEvent::Recompute);
+                        }
+                    }
                 }
             });
-        },
-    );
-
+        });
     event
 }
 
-fn show_replace_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, palette: &EditorPalette) -> bool {
+fn render_replace_input_row(ui: &mut Ui, state: &mut FindReplaceState, width: f32, palette: &EditorPalette) -> bool {
     let mut submitted = false;
     let box_bg = if palette.is_dark { palette.editor_bg } else { Color32::WHITE };
-    let edit_id = ui.make_persistent_id("textcraft_find_replace_edit");
+    let edit_id = ui.make_persistent_id("textcraft_studio_replace_edit");
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
-    let border = if has_focus { palette.caret } else { palette.border };
+    let border = if has_focus { palette.accent_solid } else { palette.control_border };
 
-    Frame::NONE.fill(box_bg).stroke(Stroke::new(1.0, border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(6, 2)).show(
-        ui,
-        |ui| {
-            ui.set_width(width - 12.0);
-            ui.set_height(24.0);
+    Frame::NONE
+        .fill(box_bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.set_width(width - 16.0);
+            ui.set_height(26.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let history_w = if state.replace_history.is_empty() { 0.0 } else { 24.0 };
+                let text_w = (ui.available_width() - history_w).max(120.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut state.replacement)
                         .id(edit_id)
-                        .hint_text(tr("Replace"))
+                        .hint_text(tr("Replace with…"))
                         .frame(Frame::NONE)
-                        .desired_width(ui.available_width())
+                        .desired_width(text_w)
                         .font(FontId::proportional(13.5)),
                 );
                 ui.ctx().accesskit_node_builder(resp.id, |node| {
@@ -433,247 +663,500 @@ fn show_replace_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32,
                 if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     submitted = true;
                 }
-            });
-        },
-    );
 
+                if !state.replace_history.is_empty() {
+                    let hist_btn = paint_history_chevron(ui, tr("Recent Replacements"), palette);
+                    if hist_btn.clicked() {
+                        toggle_dropdown(ui.ctx(), REPLACE_HISTORY_MENU_ID);
+                    }
+                    if is_dropdown_open(ui.ctx(), REPLACE_HISTORY_MENU_ID) {
+                        let entries: Vec<DropdownEntry<String>> = state
+                            .replace_history
+                            .iter()
+                            .map(|h| DropdownEntry::Item { label: h.clone(), value: h.clone(), checked: *h == state.replacement })
+                            .collect();
+                        let cfg = DropdownConfig {
+                            id_salt: REPLACE_HISTORY_MENU_ID,
+                            anchor_rect: hist_btn.rect,
+                            placement: PopupPlacement::Below,
+                            highlight: RowHighlight::Soft,
+                            min_width: 240.0,
+                            searchable: false,
+                            search_placeholder: "",
+                        };
+                        if let Some(picked) = show_dropdown_popup(ui.ctx(), &cfg, &entries, palette) {
+                            state.replacement = picked;
+                        }
+                    }
+                }
+            });
+        });
     submitted
 }
 
-fn show_match_counter(ui: &mut Ui, state: &FindReplaceState, palette: &EditorPalette) {
-    let (text, color, tip) = match (&state.error, state.matches.len(), state.active_match) {
-        (Some(err), _, _) => (tr("Invalid").to_owned(), palette.diff_del_fg, Some(err.as_str())),
-        (None, 0, _) if state.query.is_empty() => (String::new(), palette.text_muted, None),
-        (None, 0, _) => (tr("No results").to_owned(), palette.text_muted, None),
-        (None, total, Some(idx)) => {
-            let suffix = if state.truncated { "+" } else { "" };
-            (format!("{}/{total}{suffix}", idx + 1), palette.text_muted, None)
-        }
-        (None, total, None) => {
-            let suffix = if state.truncated { "+" } else { "" };
-            (format!("{total}{suffix}"), palette.text_muted, None)
-        }
-    };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 24.0), Sense::hover());
-    if !text.is_empty() {
-        ui.painter().text(Pos2::new(rect.min.x + 4.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
-    }
-    if let Some(err) = tip {
-        show_codex_tooltip(ui, &resp, err, None, palette);
-    }
+fn render_search_mode_segment(ui: &mut Ui, mode: &mut SearchMode, palette: &EditorPalette) -> bool {
+    let mut changed = false;
+    let items = [(SearchMode::Literal, tr("Normal")), (SearchMode::Extended, tr(r"Extended (\n)")), (SearchMode::Regex, tr("Regex"))];
+    Frame::NONE
+        .fill(palette.control_fill)
+        .stroke(Stroke::new(1.0, palette.control_border))
+        .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (candidate, label) in items {
+                    let active = *mode == candidate;
+                    let fg = if active { palette.accent_on_solid } else { palette.text_muted };
+                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(11.8), fg));
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 14.0, 21.0), Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, label));
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if active {
+                        paint_smooth_rounded_rect(ui.painter(), rect, 4.5, palette.accent_solid, Stroke::NONE);
+                    } else if resp.hovered() {
+                        paint_smooth_rounded_rect(ui.painter(), rect, 4.5, palette.control_hover_fill, Stroke::NONE);
+                    }
+                    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
+                    if resp.clicked() && !active {
+                        *mode = candidate;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
 }
 
-fn inline_option_chrome(ui: &mut Ui, active: bool, label: &str, palette: &EditorPalette) -> (Rect, egui::Response, Color32) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+fn render_option_chip(ui: &mut Ui, label: &str, active: &mut bool, tooltip: Option<&str>, palette: &EditorPalette) -> bool {
+    let fg = if *active { palette.accent_text } else { palette.text_muted };
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(12.0), fg));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new((galley.size().x + 14.0).max(28.0), 25.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *active, tooltip.unwrap_or(label)));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    if active {
-        let edge = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 150);
-        paint_smooth_rounded_rect(ui.painter(), rect, 4.0, palette.accent_soft, Stroke::new(1.0, edge));
+    let (fill, stroke) = if *active {
+        let edge = Color32::from_rgba_unmultiplied(palette.accent_solid.r(), palette.accent_solid.g(), palette.accent_solid.b(), 145);
+        (palette.accent_soft, Stroke::new(1.0, edge))
     } else if resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, 4.0, palette.hover_bg, Stroke::NONE);
-    }
-    let ink = if active { palette.accent_text } else { palette.text_muted };
-    (rect, resp, ink)
-}
-
-fn inline_case_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -> bool {
-    let tip = tr("Match Case");
-    let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Aa", FontId::proportional(11.5), ink);
-    let clicked = resp.clicked();
-    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
-    if clicked {
-        *active = !*active;
-    }
-    clicked
-}
-
-fn inline_selection_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -> bool {
-    let tip = tr("Find in Selection");
-    let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
-    // Clean 3-line indented selection glyph.
-    let c = rect.center();
-    let stroke = Stroke::new(1.25, ink);
-    ui.painter().line_segment([Pos2::new(c.x - 5.5, c.y - 3.5), Pos2::new(c.x + 5.5, c.y - 3.5)], stroke);
-    ui.painter().line_segment([Pos2::new(c.x - 3.5, c.y), Pos2::new(c.x + 5.5, c.y)], stroke);
-    ui.painter().line_segment([Pos2::new(c.x - 5.5, c.y + 3.5), Pos2::new(c.x + 3.5, c.y + 3.5)], stroke);
-    let clicked = resp.clicked();
-    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
-    if clicked {
-        *active = !*active;
-    }
-    clicked
-}
-
-fn inline_word_toggle(ui: &mut Ui, active: &mut bool, palette: &EditorPalette) -> bool {
-    let tip = tr("Match Whole Word");
-    let (rect, resp, ink) = inline_option_chrome(ui, *active, tip, palette);
-    let c = rect.center();
-    ui.painter().text(Pos2::new(c.x, c.y - 1.5), Align2::CENTER_CENTER, "ab", FontId::proportional(11.0), ink);
-    // VS Code-style bracketed underline under "ab".
-    let y = c.y + 5.5;
-    let stroke = Stroke::new(1.15, ink);
-    ui.painter().line_segment([Pos2::new(c.x - 6.5, y), Pos2::new(c.x + 6.5, y)], stroke);
-    ui.painter().line_segment([Pos2::new(c.x - 6.5, y - 2.0), Pos2::new(c.x - 6.5, y)], stroke);
-    ui.painter().line_segment([Pos2::new(c.x + 6.5, y - 2.0), Pos2::new(c.x + 6.5, y)], stroke);
-    let clicked = resp.clicked();
-    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
-    if clicked {
-        *active = !*active;
-    }
-    clicked
-}
-
-fn inline_mode_toggle(ui: &mut Ui, mode: &mut SearchMode, palette: &EditorPalette) -> bool {
-    let active = *mode != SearchMode::Literal;
-    let (glyph, tip) = match *mode {
-        SearchMode::Literal => (".*", tr("Use Regular Expression (click cycles Regex / Extended \\n / Literal)")),
-        SearchMode::Regex => (".*", tr("Regular Expression Active (click for Extended \\n)")),
-        SearchMode::Extended => (r"\n", tr("Extended Escapes (\\n, \\t) Active (click for Literal)")),
+        (palette.control_hover_fill, Stroke::new(1.0, palette.control_border))
+    } else {
+        (palette.control_fill, Stroke::new(1.0, palette.control_border))
     };
-    let (rect, resp, ink) = inline_option_chrome(ui, active, tip, palette);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::monospace(11.0), ink);
-    let clicked = resp.clicked();
-    show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
-    if clicked {
-        *mode = match *mode {
-            SearchMode::Literal => SearchMode::Regex,
-            SearchMode::Regex => SearchMode::Extended,
-            SearchMode::Extended => SearchMode::Literal,
-        };
+    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, fill, stroke);
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
+    if let Some(tip) = tooltip {
+        show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
     }
-    clicked
+    if resp.clicked() {
+        *active = !*active;
+        return true;
+    }
+    false
 }
 
-fn find_icon_button(ui: &mut Ui, glyph: FindGlyph, tooltip: &str, shortcut: Option<&str>, enabled: bool, palette: &EditorPalette) -> egui::Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), sense);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
-    if enabled && resp.hovered() {
+fn render_find_footer(ui: &mut Ui, state: &FindReplaceState, palette: &EditorPalette) -> Option<FindReplaceEvent> {
+    let mut event = None;
+    let has_matches = !state.matches.is_empty();
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if paint_action_btn(ui, tr("Select All Cursors"), false, has_matches, palette) {
+            event = Some(FindReplaceEvent::SelectAllMatches);
+        }
+        if paint_action_btn(ui, tr("Copy Matches"), false, has_matches, palette) {
+            event = Some(FindReplaceEvent::CopyAllMatches);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if paint_action_btn(ui, tr("Next"), true, has_matches, palette) {
+                event = Some(FindReplaceEvent::Next);
+            }
+            if paint_action_btn(ui, tr("Previous"), false, has_matches, palette) {
+                event = Some(FindReplaceEvent::Prev);
+            }
+        });
+    });
+    event
+}
+
+fn render_replace_footer(ui: &mut Ui, state: &FindReplaceState, read_only: bool, palette: &EditorPalette) -> Option<FindReplaceEvent> {
+    let mut event = None;
+    let can_replace = !read_only && !state.query.is_empty();
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if paint_action_btn(ui, tr("Replace in All Tabs"), false, !state.query.is_empty(), palette) {
+            event = Some(FindReplaceEvent::ReplaceAllInOpenTabs);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if paint_action_btn(ui, tr("Replace"), true, can_replace, palette) {
+                event = Some(FindReplaceEvent::ReplaceOne);
+            }
+            if paint_action_btn(ui, tr("Replace All"), false, can_replace, palette) {
+                event = Some(FindReplaceEvent::ReplaceAll);
+            }
+        });
+    });
+    event
+}
+
+fn render_mark_footer(ui: &mut Ui, state: &mut FindReplaceState, read_only: bool, palette: &EditorPalette) -> Option<FindReplaceEvent> {
+    let mut event = None;
+    let has_query = !state.query.is_empty();
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        if paint_action_btn(ui, tr("Bookmark Matching Lines"), true, has_query, palette) {
+            event = Some(FindReplaceEvent::BookmarkAll);
+        }
+        if paint_action_btn(ui, tr("Clear Bookmarks"), false, true, palette) {
+            event = Some(FindReplaceEvent::ClearBookmarks);
+        }
+        let _ = render_option_chip(ui, tr("Include Line Numbers"), &mut state.extract_include_line_numbers, None, palette);
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        if paint_action_btn(ui, tr("Extract to New Tab"), false, has_query, palette) {
+            event = Some(FindReplaceEvent::ExtractLines);
+        }
+        if paint_action_btn(ui, tr("Copy Matching Lines"), false, has_query, palette) {
+            event = Some(FindReplaceEvent::CopyMatchingLines);
+        }
+        if paint_action_btn(ui, tr("Keep Matching Lines"), false, has_query && !read_only, palette) {
+            event = Some(FindReplaceEvent::FilterKeepMatching);
+        }
+        if paint_action_btn(ui, tr("Delete Matching Lines"), false, has_query && !read_only, palette) {
+            event = Some(FindReplaceEvent::FilterDeleteMatching);
+        }
+    });
+    event
+}
+
+fn render_compare_tab(
+    ui: &mut Ui,
+    state: &mut FindReplaceState,
+    compare: &SearchCompareContext<'_>,
+    palette: &EditorPalette,
+) -> Option<FindReplaceEvent> {
+    let mut event = None;
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tr("Active Document")).size(12.2).color(palette.text_muted));
+        render_status_chip(ui, compare.active_title, palette.accent_soft, palette.accent_text);
+        if compare.active_is_dirty {
+            render_status_chip(ui, tr("Modified"), palette.warn_bg, palette.warn_fg);
+        }
+    });
+
+    // Option 1: Compare with Disk + Split Panes + File Picker.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        if paint_action_btn(ui, tr("Compare with Disk"), compare.active_is_dirty && compare.active_has_path, compare.active_has_path, palette) {
+            event = Some(FindReplaceEvent::CompareWithDisk);
+        }
+        if paint_action_btn(ui, tr("Compare Split Panes"), false, compare.is_split, palette) {
+            event = Some(FindReplaceEvent::CompareSplitPanes);
+        }
+        if paint_action_btn(ui, tr("Compare with File…"), !compare.active_has_path, true, palette) {
+            event = Some(FindReplaceEvent::CompareWithFileDialog);
+        }
+    });
+
+    // Option 2: Compare with any other open tab.
+    if !compare.other_tabs.is_empty() {
+        let selected_id =
+            state.compare_target_tab.filter(|id| compare.other_tabs.iter().any(|(tid, _)| tid == id)).unwrap_or(compare.other_tabs[0].0);
+        state.compare_target_tab = Some(selected_id);
+        let selected_title = compare.other_tabs.iter().find(|(tid, _)| *tid == selected_id).map_or("", |(_, t)| t.as_str());
+
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new(tr("Compare with Open Tab")).size(12.5).color(palette.text_muted));
+            let picker_resp = paint_picker_trigger(ui, selected_title, 220.0, palette);
+            if picker_resp.clicked() {
+                toggle_dropdown(ui.ctx(), COMPARE_TAB_PICKER_ID);
+            }
+            if is_dropdown_open(ui.ctx(), COMPARE_TAB_PICKER_ID) {
+                let entries: Vec<DropdownEntry<DocumentId>> = compare
+                    .other_tabs
+                    .iter()
+                    .map(|(id, title)| DropdownEntry::Item { label: title.clone(), value: *id, checked: *id == selected_id })
+                    .collect();
+                let cfg = DropdownConfig {
+                    id_salt: COMPARE_TAB_PICKER_ID,
+                    anchor_rect: picker_resp.rect,
+                    placement: PopupPlacement::Below,
+                    highlight: RowHighlight::Accent,
+                    min_width: 220.0,
+                    searchable: false,
+                    search_placeholder: "",
+                };
+                if let Some(picked) = show_dropdown_popup(ui.ctx(), &cfg, &entries, palette) {
+                    state.compare_target_tab = Some(picked);
+                }
+            }
+            if paint_action_btn(ui, tr("Compare"), true, true, palette) {
+                event = Some(FindReplaceEvent::CompareWithTab(selected_id));
+            }
+        });
+    } else {
+        ui.label(egui::RichText::new(tr("Open a second tab to compare open documents side by side.")).size(12.2).color(palette.text_muted));
+    }
+
+    event
+}
+
+fn render_in_files_tab(ui: &mut Ui, state: &mut FindInFilesState, focus_query: bool, palette: &EditorPalette) -> Option<FindInFilesEvent> {
+    let mut event = None;
+    let total_w = ui.available_width();
+
+    // Query row.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let query_w = (total_w - 86.0).max(160.0);
+        let box_bg = if palette.is_dark { palette.editor_bg } else { Color32::WHITE };
+        let q_id = ui.make_persistent_id("textcraft_studio_fif_query");
+        let focused = ui.ctx().memory(|m| m.has_focus(q_id));
+        let border = if focused { palette.accent_solid } else { palette.control_border };
+        Frame::NONE
+            .fill(box_bg)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.set_width(query_w - 16.0);
+                ui.set_height(24.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut state.query)
+                        .id(q_id)
+                        .hint_text(tr("Search across files…"))
+                        .frame(Frame::NONE)
+                        .desired_width(ui.available_width())
+                        .font(FontId::proportional(13.0)),
+                );
+                if focus_query {
+                    resp.request_focus();
+                }
+                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !state.searching {
+                    event = Some(FindInFilesEvent::RunSearch);
+                }
+            });
+        if state.searching {
+            if paint_action_btn(ui, tr("Cancel"), false, true, palette) {
+                event = Some(FindInFilesEvent::CancelSearch);
+            }
+        } else if paint_action_btn(ui, tr("Search"), true, !state.query.trim().is_empty(), palette) {
+            event = Some(FindInFilesEvent::RunSearch);
+        }
+    });
+
+    // Directory + Glob row.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let box_bg = if palette.is_dark { palette.editor_bg } else { Color32::WHITE };
+        let dir_w = (total_w * 0.52 - 74.0).max(120.0);
+        Frame::NONE
+            .fill(box_bg)
+            .stroke(Stroke::new(1.0, palette.control_border))
+            .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.set_width(dir_w);
+                ui.set_height(22.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.directory)
+                        .hint_text(tr("Folder path…"))
+                        .frame(Frame::NONE)
+                        .desired_width(ui.available_width())
+                        .font(FontId::proportional(12.2)),
+                );
+            });
+        if paint_action_btn(ui, tr("Browse…"), false, true, palette) {
+            event = Some(FindInFilesEvent::BrowseDirectory);
+        }
+        let glob_w = (ui.available_width() - 16.0).max(90.0);
+        Frame::NONE
+            .fill(box_bg)
+            .stroke(Stroke::new(1.0, palette.control_border))
+            .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.set_width(glob_w);
+                ui.set_height(22.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut state.globs)
+                        .hint_text("*.rs, !target/**")
+                        .frame(Frame::NONE)
+                        .desired_width(ui.available_width())
+                        .font(FontId::proportional(12.2)),
+                );
+                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !state.searching {
+                    event = Some(FindInFilesEvent::RunSearch);
+                }
+            });
+    });
+
+    // Options + Summary row.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        let _ = render_search_mode_segment(ui, &mut state.options.mode, palette);
+        let _ = render_option_chip(ui, "Aa", &mut state.options.case_sensitive, Some(tr("Match Case")), palette);
+        let _ = render_option_chip(ui, "ab", &mut state.options.whole_word, Some(tr("Match Whole Word")), palette);
+    });
+
+    if let Some(err) = &state.error {
+        ui.label(egui::RichText::new(err).size(12.0).color(palette.diff_del_fg));
+    } else if state.searching {
+        let count = state.matches.len().to_string();
+        ui.label(egui::RichText::new(tr_fmt("Searching… {count} match(es) found", &[("count", &count)])).size(12.0).color(palette.text_muted));
+    } else if let Some(summary) = state.summary {
+        let suffix = match (summary.truncated, summary.cancelled) {
+            (_, true) => tr(", cancelled"),
+            (true, false) => tr(", truncated"),
+            (false, false) => "",
+        };
+        let matches = state.matches.len().to_string();
+        let files = summary.files_searched.to_string();
+        let binary = summary.files_skipped_binary.to_string();
+        let large = summary.files_skipped_large.to_string();
+        let summary_text = tr_fmt(
+            "{matches} match(es) across {files} file(s) (skipped {binary} binary, {large} large{suffix})",
+            &[("matches", &matches), ("files", &files), ("binary", &binary), ("large", &large), ("suffix", suffix)],
+        );
+        ui.label(egui::RichText::new(summary_text).size(11.8).color(palette.text_muted));
+    }
+
+    if !state.matches.is_empty() && !ui.is_sizing_pass() {
+        ScrollArea::vertical().id_salt("textcraft_studio_fif_results").max_height(180.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (idx, hit) in state.matches.iter().enumerate() {
+                let label = format!("{}:{}  {}", hit.path.display(), hit.line_number, hit.line_text.trim());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
+                }
+                let clip = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)));
+                clip.text(Pos2::new(rect.min.x + 8.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::monospace(11.8), palette.text_normal);
+                let _ = idx;
+                if resp.clicked() {
+                    event = Some(FindInFilesEvent::OpenMatch { path: hit.path.clone(), line_number: hit.line_number });
+                }
+            }
+        });
+    }
+
+    event
+}
+
+fn paint_history_chevron(ui: &mut Ui, tooltip: &str, palette: &EditorPalette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
     }
-    let ink = if enabled {
-        if resp.hovered() { palette.text_normal } else { palette.text_muted }
-    } else {
-        Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 95)
-    };
-    paint_find_glyph(ui.painter(), rect.center(), glyph, ink);
-    show_codex_tooltip_placed(ui, &resp, tooltip, shortcut, TooltipPlacement::Below, palette);
+    let c = rect.center();
+    let stroke = Stroke::new(1.3, if resp.hovered() { palette.text_normal } else { palette.text_muted });
+    ui.painter().line_segment([Pos2::new(c.x - 3.5, c.y - 1.5), Pos2::new(c.x, c.y + 2.0)], stroke);
+    ui.painter().line_segment([Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x + 3.5, c.y - 1.5)], stroke);
+    show_codex_tooltip_placed(ui, &resp, tooltip, None, TooltipPlacement::Below, palette);
     resp
 }
 
-fn paint_find_glyph(painter: &egui::Painter, c: Pos2, glyph: FindGlyph, color: Color32) {
-    let stroke = Stroke::new(1.4, color);
-    match glyph {
-        FindGlyph::ChevronRight => {
-            painter.line_segment([Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x + 2.5, c.y)], stroke);
-            painter.line_segment([Pos2::new(c.x + 2.5, c.y), Pos2::new(c.x - 2.0, c.y + 4.0)], stroke);
-        }
-        FindGlyph::ChevronDown => {
-            painter.line_segment([Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.5)], stroke);
-            painter.line_segment([Pos2::new(c.x, c.y + 2.5), Pos2::new(c.x + 4.0, c.y - 2.0)], stroke);
-        }
-        FindGlyph::ArrowUp => {
-            painter.line_segment([Pos2::new(c.x, c.y + 5.5), Pos2::new(c.x, c.y - 5.5)], stroke);
-            painter.line_segment([Pos2::new(c.x - 4.0, c.y - 1.5), Pos2::new(c.x, c.y - 5.5)], stroke);
-            painter.line_segment([Pos2::new(c.x + 4.0, c.y - 1.5), Pos2::new(c.x, c.y - 5.5)], stroke);
-        }
-        FindGlyph::ArrowDown => {
-            painter.line_segment([Pos2::new(c.x, c.y - 5.5), Pos2::new(c.x, c.y + 5.5)], stroke);
-            painter.line_segment([Pos2::new(c.x - 4.0, c.y + 1.5), Pos2::new(c.x, c.y + 5.5)], stroke);
-            painter.line_segment([Pos2::new(c.x + 4.0, c.y + 1.5), Pos2::new(c.x, c.y + 5.5)], stroke);
-        }
-        FindGlyph::LineActions => {
-            painter.line_segment([Pos2::new(c.x - 5.5, c.y - 4.0), Pos2::new(c.x + 5.5, c.y - 4.0)], stroke);
-            painter.line_segment([Pos2::new(c.x - 5.5, c.y), Pos2::new(c.x + 3.0, c.y)], stroke);
-            painter.line_segment([Pos2::new(c.x - 5.5, c.y + 4.0), Pos2::new(c.x + 5.5, c.y + 4.0)], stroke);
-        }
-        FindGlyph::Close => {
-            painter.line_segment([Pos2::new(c.x - 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], stroke);
-            painter.line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)], stroke);
-        }
-        FindGlyph::ReplaceOne => {
-            // Crisp geometric "□ -> ■" single-replacement icon matching ↑ ↓ ≡ × stroke weight.
-            let line = Stroke::new(1.35, color);
-            let src = Rect::from_min_size(Pos2::new(c.x - 6.5, c.y - 6.0), Vec2::new(5.5, 5.5));
-            painter.rect_stroke(src, CornerRadius::same(1), line, StrokeKind::Inside);
-            // Smooth right-then-down arrow into the single replaced square.
-            let ax = c.x + 3.7;
-            painter.line_segment([Pos2::new(c.x + 0.5, c.y - 3.3), Pos2::new(ax, c.y - 3.3)], line);
-            painter.line_segment([Pos2::new(ax, c.y - 3.3), Pos2::new(ax, c.y - 0.5)], line);
-            painter.line_segment([Pos2::new(ax - 2.0, c.y - 2.3), Pos2::new(ax, c.y - 0.3)], line);
-            painter.line_segment([Pos2::new(ax + 2.0, c.y - 2.3), Pos2::new(ax, c.y - 0.3)], line);
-            let dst = Rect::from_min_size(Pos2::new(c.x + 1.0, c.y + 1.2), Vec2::new(5.5, 5.5));
-            painter.rect_filled(dst, CornerRadius::same(1), color);
-        }
-        FindGlyph::ReplaceAll => {
-            // Crisp geometric "□ -> ■■" multi-replacement icon (1 source -> multiple replaced).
-            let line = Stroke::new(1.3, color);
-            let src = Rect::from_min_size(Pos2::new(c.x - 6.8, c.y - 6.0), Vec2::new(5.0, 5.0));
-            painter.rect_stroke(src, CornerRadius::same(1), line, StrokeKind::Inside);
-            // Branching arrow pointing down into two replaced squares.
-            let a1 = c.x - 0.4;
-            let a2 = c.x + 4.8;
-            painter.line_segment([Pos2::new(c.x - 0.6, c.y - 3.5), Pos2::new(a2, c.y - 3.5)], line);
-            painter.line_segment([Pos2::new(a1, c.y - 3.5), Pos2::new(a1, c.y - 0.4)], line);
-            painter.line_segment([Pos2::new(a1 - 1.7, c.y - 2.0), Pos2::new(a1, c.y - 0.3)], line);
-            painter.line_segment([Pos2::new(a1 + 1.7, c.y - 2.0), Pos2::new(a1, c.y - 0.3)], line);
-            painter.line_segment([Pos2::new(a2, c.y - 3.5), Pos2::new(a2, c.y - 0.4)], line);
-            painter.line_segment([Pos2::new(a2 - 1.7, c.y - 2.0), Pos2::new(a2, c.y - 0.3)], line);
-            painter.line_segment([Pos2::new(a2 + 1.7, c.y - 2.0), Pos2::new(a2, c.y - 0.3)], line);
-            let dst1 = Rect::from_min_size(Pos2::new(c.x - 2.6, c.y + 1.4), Vec2::new(4.4, 4.8));
-            let dst2 = Rect::from_min_size(Pos2::new(c.x + 2.6, c.y + 1.4), Vec2::new(4.4, 4.8));
-            painter.rect_filled(dst1, CornerRadius::same(1), color);
-            painter.rect_filled(dst2, CornerRadius::same(1), color);
-        }
+fn paint_icon_close_btn(ui: &mut Ui, palette: &EditorPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Close")));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
     }
+    let c = rect.center();
+    let ink = if resp.hovered() { palette.text_normal } else { palette.text_muted };
+    let stroke = Stroke::new(1.4, ink);
+    ui.painter().line_segment([Pos2::new(c.x - 4.2, c.y - 4.2), Pos2::new(c.x + 4.2, c.y + 4.2)], stroke);
+    ui.painter().line_segment([Pos2::new(c.x + 4.2, c.y - 4.2), Pos2::new(c.x - 4.2, c.y + 4.2)], stroke);
+    show_codex_tooltip_placed(ui, &resp, tr("Close"), Some("Esc"), TooltipPlacement::Below, palette);
+    resp.clicked()
 }
 
-/// Renders a clean soft-filled rounded-rectangle toggle button matching TextCraft's `PushButtonLook::Filled`
-/// buttons with zero harsh dark border at rest and a soft accent-blue highlight when active.
-fn soft_toggle_button(ui: &mut Ui, label: &str, active: &mut bool, tooltip: &str, palette: &EditorPalette) -> bool {
-    let font = egui::FontId::proportional(13.5);
-    let text_color = if *active { palette.accent_text } else { palette.text_normal };
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, text_color));
-    let width = (galley.size().x + 20.0).max(36.0);
-    let height = 26.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *active, label));
+fn paint_picker_trigger(ui: &mut Ui, label: &str, width: f32, palette: &EditorPalette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label));
     if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let fill = if resp.hovered() { palette.control_hover_fill } else { palette.control_fill };
+    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, fill, Stroke::new(1.0, palette.control_border));
+    let clip = ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(rect.min.x + 8.0, rect.min.y), Pos2::new(rect.max.x - 24.0, rect.max.y)));
+    clip.text(Pos2::new(rect.min.x + 10.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), palette.text_normal);
+    let cx = rect.max.x - 13.0;
+    let cy = rect.center().y;
+    let stroke = Stroke::new(1.3, palette.text_muted);
+    ui.painter().line_segment([Pos2::new(cx - 3.5, cy - 1.5), Pos2::new(cx, cy + 2.0)], stroke);
+    ui.painter().line_segment([Pos2::new(cx, cy + 2.0), Pos2::new(cx + 3.5, cy - 1.5)], stroke);
+    resp
+}
 
-    let fill = if *active {
-        palette.accent_soft
+fn paint_action_btn(ui: &mut Ui, label: &str, primary: bool, enabled: bool, palette: &EditorPalette) -> bool {
+    let fg = if !enabled {
+        Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
+    } else if primary {
+        palette.accent_on_solid
+    } else {
+        palette.text_normal
+    };
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), fg));
+    let size = Vec2::new((galley.size().x + 20.0).max(58.0), 28.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let (fill, stroke) = if !enabled {
+        (palette.control_fill, Stroke::new(1.0, palette.card_divider))
+    } else if primary {
+        let base = if resp.hovered() { blend_rgb(palette.accent_solid, palette.accent_on_solid, 0.12) } else { palette.accent_solid };
+        (base, Stroke::NONE)
     } else if resp.hovered() {
-        palette.hover_bg
-    } else if palette.is_dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+        (palette.control_hover_fill, Stroke::new(1.0, palette.control_border))
     } else {
-        Color32::from_rgb(232, 234, 239)
+        (palette.control_fill, Stroke::new(1.0, palette.control_border))
     };
+    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, fill, stroke);
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
+    enabled && resp.clicked()
+}
 
-    let painter = ui.painter();
-    let stroke = if *active {
-        let edge = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 140);
-        Stroke::new(1.0, edge)
-    } else {
-        Stroke::NONE
+/// Adapts `replacement` to mirror the casing pattern of `matched` (`UPPER`, `Title`, or `lower`).
+#[must_use]
+pub fn apply_preserve_case(matched: &str, replacement: &str) -> String {
+    let mut letters = matched.chars().filter(|c| c.is_alphabetic());
+    let Some(first) = letters.next() else {
+        return replacement.to_owned();
     };
-    paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, fill, stroke);
-    let text_pos = Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
-    painter.galley(text_pos, galley, text_color);
-
-    let clicked = resp.clicked();
-    show_codex_tooltip(ui, &resp, tooltip, None, palette);
-    if clicked {
-        *active = !*active;
+    let rest: Vec<char> = letters.collect();
+    if first.is_uppercase() && !rest.is_empty() && rest.iter().all(|c| c.is_uppercase()) {
+        return replacement.to_uppercase();
     }
-    clicked
+    if first.is_uppercase() && rest.iter().all(|c| c.is_lowercase()) {
+        let mut chars = replacement.chars();
+        return match chars.next() {
+            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str().to_lowercase()),
+            None => String::new(),
+        };
+    }
+    if first.is_lowercase() && rest.iter().all(|c| c.is_lowercase()) {
+        return replacement.to_lowercase();
+    }
+    replacement.to_owned()
 }
 
 /// State for the quick Go-to-Line popup (`Ctrl+G`).
@@ -698,7 +1181,7 @@ pub fn show_goto_line_overlay(ctx: &egui::Context, state: &mut GoToLineState, ma
     let default_pos = Pos2::new((screen.min.x + (screen.width() - card_w) * 0.5).round(), screen.min.y + 74.0);
     let opaque_bg = Color32::from_rgb(palette.raised_bg.r(), palette.raised_bg.g(), palette.raised_bg.b());
 
-    let modal = Area::new(egui::Id::NULL.with("textcraft_goto_overlay"))
+    let modal = Area::new(Id::NULL.with("textcraft_goto_overlay"))
         .order(Order::Tooltip)
         .fade_in(false)
         .movable(true)
@@ -738,9 +1221,9 @@ pub fn show_goto_line_overlay(ctx: &egui::Context, state: &mut GoToLineState, ma
     target
 }
 
-/// State for the docked Find-in-Files bottom panel.
+/// State for multi-file directory search (hosted inside the Search Studio `In Files` tab).
 pub struct FindInFilesState {
-    /// Whether the panel is open.
+    /// Kept for compatibility; mirrors opening the Search Studio on [`SearchStudioTab::InFiles`].
     pub open: bool,
     /// Directory root to search.
     pub directory: String,
@@ -777,8 +1260,8 @@ impl Default for FindInFilesState {
     }
 }
 
-/// Events emitted by [`show_find_in_files_panel`].
-#[derive(Clone, Debug)]
+/// Events emitted by the `In Files` tab of the Search Studio.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FindInFilesEvent {
     /// Open native folder picker for the search directory.
     BrowseDirectory,
@@ -790,100 +1273,15 @@ pub enum FindInFilesEvent {
     OpenMatch { path: PathBuf, line_number: usize },
 }
 
-/// Renders the bottom Find-in-Files panel using `craft-ui` layout and controls.
-pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Option<FindInFilesEvent> {
-    if !state.open {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::apply_preserve_case;
+
+    #[test]
+    fn preserve_case_adapts_upper_title_and_lower() {
+        assert_eq!(apply_preserve_case("FOO", "bar"), "BAR");
+        assert_eq!(apply_preserve_case("Foo", "bar"), "Bar");
+        assert_eq!(apply_preserve_case("foo", "Bar"), "bar");
+        assert_eq!(apply_preserve_case("fOo", "BaR"), "BaR");
     }
-    let mut event = None;
-
-    let _ = Stack::new().fill_width().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
-        let _ = Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
-            let _ = Text::new(tr("Find in Files")).show(ui);
-            let _ = TextField::new("Folder", Bind::bound(&mut state.directory)).placeholder(tr("Folder path…")).width_chars(24).show(ui);
-            if Button::new(tr("Browse…")).icon(IconId::new("folder")).show(ui).clicked() {
-                event = Some(FindInFilesEvent::BrowseDirectory);
-            }
-            let query_resp =
-                TextField::search("Query", Bind::bound(&mut state.query)).placeholder(tr("Search across files…")).width_chars(22).show(ui);
-            if state.searching {
-                if Button::new(tr("Cancel")).show(ui).clicked() {
-                    event = Some(FindInFilesEvent::CancelSearch);
-                }
-            } else if Button::new(tr("Search")).variant(Variant::PRIMARY).show(ui).clicked() || query_resp.submitted {
-                event = Some(FindInFilesEvent::RunSearch);
-            }
-            let fif_close = IconButton::new(IconId::new("close")).label(tr("Close")).show(ui);
-            let close_palette = EditorPalette::resolve_from_ui(ui);
-            show_codex_tooltip(ui, &fif_close.response, tr("Close"), None, &close_palette);
-            if fif_close.clicked() {
-                state.open = false;
-                if state.searching {
-                    event = Some(FindInFilesEvent::CancelSearch);
-                }
-            }
-        });
-
-        let _ = Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
-            let _ = Text::new(tr("Files")).shade(Shade::Muted).show(ui);
-            let glob_resp = TextField::new("File Globs", Bind::bound(&mut state.globs)).placeholder("*.rs, !target/**").width_chars(24).show(ui);
-            if glob_resp.submitted && !state.searching {
-                event = Some(FindInFilesEvent::RunSearch);
-            }
-            let fif_palette = EditorPalette::resolve_from_ui(ui);
-            let _ = soft_toggle_button(ui, "Aa", &mut state.options.case_sensitive, tr("Match Case"), &fif_palette);
-            let _ = soft_toggle_button(ui, "ab", &mut state.options.whole_word, tr("Match Whole Word"), &fif_palette);
-            let mode_label = match state.options.mode {
-                SearchMode::Literal => tr("Literal"),
-                SearchMode::Extended => tr(r"Extended (\n)"),
-                SearchMode::Regex => tr("Regex"),
-            };
-            let mode_btn = Button::new(mode_label).show(ui);
-            show_codex_tooltip(ui, &mode_btn.response, tr("Cycle Literal / Extended / Regex"), None, &fif_palette);
-            if mode_btn.clicked() {
-                state.options.mode = match state.options.mode {
-                    SearchMode::Literal => SearchMode::Extended,
-                    SearchMode::Extended => SearchMode::Regex,
-                    SearchMode::Regex => SearchMode::Literal,
-                };
-            }
-
-            if let Some(err) = &state.error {
-                let _ = Text::new(format!("Error: {err}")).tone(Tone::Bad).elide(Elide::End).show(ui);
-            } else if state.searching {
-                let count = state.matches.len().to_string();
-                let _ = Text::new(tr_fmt("Searching… {count} match(es) found", &[("count", &count)])).shade(Shade::Muted).show(ui);
-            } else if let Some(summary) = state.summary {
-                let suffix = match (summary.truncated, summary.cancelled) {
-                    (_, true) => tr(", cancelled"),
-                    (true, false) => tr(", truncated"),
-                    (false, false) => "",
-                };
-                let matches = state.matches.len().to_string();
-                let files = summary.files_searched.to_string();
-                let binary = summary.files_skipped_binary.to_string();
-                let large = summary.files_skipped_large.to_string();
-                let _ = Text::new(tr_fmt(
-                    "{matches} match(es) across {files} file(s) (skipped {binary} binary, {large} large{suffix})",
-                    &[("matches", &matches), ("files", &files), ("binary", &binary), ("large", &large), ("suffix", suffix)],
-                ))
-                .shade(Shade::Muted)
-                .elide(Elide::End)
-                .show(ui);
-            }
-        });
-
-        if !state.matches.is_empty() && !ui.is_sizing_pass() {
-            ScrollArea::vertical().id_salt("textcraft_fif_results").max_height(150.0).show(ui, |ui| {
-                for hit in &state.matches {
-                    let label = format!("{}:{}:{}  {}", hit.path.display(), hit.line_number, hit.column, hit.line_text.trim());
-                    if Button::new(label).variant(Variant::GHOST).align(HAlign::Start).show(ui).clicked() {
-                        event = Some(FindInFilesEvent::OpenMatch { path: hit.path.clone(), line_number: hit.line_number });
-                    }
-                }
-            });
-        }
-    });
-
-    event
 }

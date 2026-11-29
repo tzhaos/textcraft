@@ -495,3 +495,113 @@
 	Toggle Fold at Caret	在光标处切换代码折叠
 	Export as PDF…	导出为 PDF…
 	Exported {pages} page(s) to PDF	已导出 {pages} 页到 PDF
+	Display & Fluidity	显示与流畅度
+	Active Display	当前显示器
+	Automatically tracks per-monitor DPI scale and native refresh rate across screens.	跨显示器拖动窗口时自动感知当前屏幕的 DPI 缩放与原生刷新率。
+	{pct}% DPI	{pct}% DPI
+	{hz} Hz	{hz} Hz
+	UI Scale	界面缩放
+	Adjust overall interface zoom cleanly on top of the operating system's per-monitor DPI.	在系统单屏 DPI 基础上微调全局界面缩放，同时保持物理像素锐利对齐。
+	Auto (OS DPI)	自动（跟随系统 DPI）
+	Refresh Rate Mode	刷新率自适应模式
+	Match native monitor refresh rate (60–240+ Hz) during motion with 0 FPS idle power savings.	交互与滚动时自动匹配显示器原生刷新率（60–240+ Hz），静止时自动降为 0 FPS 零功耗。
+	Adaptive	自适应
+	Ultra Smooth	极致流畅
+	Power Saver	省电 (60 Hz)
+	Smooth Scrolling	平滑滚动
+	Use frame-rate-independent kinetic easing for line jumps and navigation.	在行跳转、搜索定位与实时日志追踪时启用帧率无关的动力学平滑缓动。
+	Pixel-Sharp Rendering	物理像素锐化渲染
+	Snap text baselines, carets, borders, and 1px dividers to exact physical pixels at any DPI.	在任意分数倍 DPI（125%/150%/200%）下将文字基线、光标、边框与分割线对齐物理像素网格。
+	Refresh mode updated (swapchain latency applies on next launch)	刷新率模式已更新（交换链缓冲策略将在下次启动时完全生效）
+	Deep Indigo	深靛蓝
+	Notifications	通知中心
+	Clear All	清空全部
+	No notifications yet	暂无通知
+	Just now	刚刚
+	{n}s ago	{n} 秒前
+	{n}m ago	{n} 分钟前
+	{n}h ago	{n} 小时前
+	Checking for updates	正在检查更新
+	Contacting GitHub Releases for TextCraft…	正在连接 GitHub Releases 检查 TextCraft 新版本…
+	Checking latest release…	正在查询最新版本…
+	Manual download required	需要手动下载更新
+	This development or standalone build updates via GitHub Releases.	当前开发版或独立运行版本需前往 GitHub Releases 手动下载更新。
+	Open Releases	打开发布页
+	Downloading TextCraft {ver}	正在下载 TextCraft {ver}
+	Downloading release package in the background…	正在后台下载更新安装包…
+	Downloading and verifying release package…	正在下载并准备校验更新包…
+	Connecting…	正在连接…
+	Unsupported platform	当前平台暂不支持自动更新
+	Update check interrupted	检查更新已中断
+	Updates managed by ArtCraft Launcher	更新由 ArtCraft 启动器统一管理
+	TextCraft is up to date	当前已是最新版本
+	You are running the latest version (v{ver}).	您正在使用最新版本 TextCraft (v{ver})。
+	Download & Update	下载并更新
+	Release Notes	查看发布说明
+	Download on GitHub	前往 GitHub 下载
+	Update available: {ver}	发现新版本：{ver}
+	A newer TextCraft release is ready to install.	有新版 TextCraft 可供下载安装。
+	GitHub rate limit reached	已触发 GitHub 请求频率限制
+	Too many update requests right now. Try again shortly or open Releases.	当前检查过于频繁，请稍后重试或直接前往发布页查看。
+	Retry	重试
+	Update check failed	检查更新失败
+	Download worker exited unexpectedly	下载任务意外中止
+	Save & Restart	保存并重启更新
+	Restart to Update	立即重启更新
+	Update {ver} ready to install	新版本 {ver} 已就绪
+	Verified with SHA-256. Restart TextCraft to complete the update.	已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。
+	Install on Exit	退出时安装
+	Update download cancelled	已取消下载更新
+	Stopped downloading TextCraft {ver}.	已停止下载 TextCraft {ver}。
+	Download Again	重新下载
+	Update download failed	下载更新失败
+	Updated to TextCraft {ver}	已更新至 TextCraft {ver}
+	TextCraft finished updating and is ready to use.	TextCraft 已完成升级，可以继续使用。
+	Previous update could not be installed	上一次更新安装失败
+	Connection interrupted, resuming… ({done})	连接中断，正在断点续传…（已下载 {done}）
+	Verifying SHA-256 checksum…	正在校验 SHA-256 完整性…
+	Preparing installer…	正在准备安装程序…
+	Cleaning up temporary files…	正在清理临时文件…
+	Mark	标记
+	In Files	多文件
+	Find what…	输入查找内容…
+	Replace with…	输入替换内容…
+	Recent Searches	最近查找记录
+	Recent Replacements	最近替换记录
+	Normal	普通
+	In Selection	选区内
+	Wrap	环绕
+	Preserve Case	保留大小写
+	Select All Cursors	多光标全选
+	Copy Matches	复制匹配
+	Previous	上一处
+	Replace in All Tabs	替换全部标签页
+	Bookmark Matching Lines	标记匹配行
+	Include Line Numbers	附带行号
+	Extract to New Tab	提取到新标签页
+	Copy Matching Lines	复制匹配行
+	Keep Matching Lines	仅保留匹配行
+	Delete Matching Lines	删除匹配行
+	Active Document	当前文档
+	Modified	已修改
+	Compare with File…	选择本地文件对比…
+	Open a second tab to compare open documents side by side.	打开第二个标签页即可并排对比多个已打开文档。
+	Operation failed	操作失败
+	PDF exported	PDF 导出完成
+	PDF export failed	PDF 导出失败
+	Compare failed	文件对比失败
+	Settings reset	设置已恢复默认
+	All TextCraft settings were restored to defaults.	全部 TextCraft 设置已恢复为默认值。
+	Multi-cursor selection	多光标选中
+	Selected {count} match(es) as cursors	已将 {count} 处匹配转为多光标
+	Copied matches	已复制匹配结果
+	Copied {count} match(es) to clipboard	已复制 {count} 处匹配结果到剪贴板
+	Copied matching lines	已复制匹配行
+	Copied {count} matching line(s) to clipboard	已复制 {count} 个匹配行到剪贴板
+	Replaced {count} match(es) in selection	已在选区内替换 {count} 处匹配
+	Replaced {count} match(es)	已替换 {count} 处匹配
+	Replace in all tabs	跨全部标签页替换
+	Replaced {count} match(es) across {tabs} open tab(s)	已在 {tabs} 个打开的标签页中替换 {count} 处匹配
+	No matching occurrences found across open tabs.	所有打开的标签页中均未找到匹配项。
+	Compare with Disk	对比磁盘文件
+	Compare with Open Tab	对比已打开标签页

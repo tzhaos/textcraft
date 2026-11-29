@@ -14,6 +14,7 @@ use egui::{Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layo
 use textcraft_engine::DocumentId;
 use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus};
 
+use crate::display::{DisplaySnapshot, RefreshRateMode, UiScalePref, hairline_stroke_width, snap_to_pixel, snap_to_pixel_center};
 use crate::dropdown::show_select_dropdown;
 use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::fonts::available_mono_fonts;
@@ -44,13 +45,13 @@ pub fn is_recording_shortcut(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Option<ShortcutId>>(egui::Id::NULL.with(SETTINGS_RECORDING_SHORTCUT_KEY)).flatten()).is_some()
 }
 
-/// Curated restrained accent presets: default `Monochrome` (charcoal in Light / off-white in Dark),
-/// followed by low-saturation architectural tones.
+/// Curated restrained accent presets: default `Deep Indigo` (`#2B458F`),
+/// followed by monochrome and low-saturation architectural tones.
 pub const ACCENT_PRESETS: &[(&str, Option<[u8; 3]>)] = &[
+    ("Deep Indigo", Some([0x2B, 0x45, 0x8F])),
     ("Monochrome", None),
     ("Slate", Some([0x4B, 0x55, 0x63])),
     ("Stationery Teal", Some([0x0F, 0x76, 0x6E])),
-    ("Indigo", Some([0x43, 0x56, 0xB5])),
     ("Sage", Some([0x2D, 0x7A, 0x56])),
     ("Terracotta", Some([0xC2, 0x59, 0x2B])),
     ("Rose", Some([0xB8, 0x3B, 0x5E])),
@@ -59,6 +60,9 @@ pub const ACCENT_PRESETS: &[(&str, Option<[u8; 3]>)] = &[
 /// Resolves an accent preset label into an optional raw sRGB override (`None` = Monochrome).
 #[must_use]
 pub fn accent_rgb_for_preset(name: &str) -> Option<[u8; 3]> {
+    if name == "Indigo" {
+        return Some([0x2B, 0x45, 0x8F]);
+    }
     ACCENT_PRESETS.iter().find(|(label, _)| *label == name).and_then(|(_, rgb)| *rgb)
 }
 
@@ -122,6 +126,8 @@ pub struct SettingsSnapshot {
     pub editor: EditorConfig,
     /// Non-canvas application behavior preferences.
     pub prefs: AppPreferences,
+    /// Live display DPI and refresh-rate telemetry for the hosting monitor.
+    pub display: DisplaySnapshot,
     /// Active customizable keyboard shortcuts table.
     pub keymap: KeymapConfig,
     /// Number of entries currently stored in recent-files history.
@@ -143,6 +149,10 @@ pub enum SettingsAction {
     SetAccentPreset(String),
     SetDensity(Size),
     SetShowStatusBar(bool),
+    SetUiScale(UiScalePref),
+    SetRefreshRateMode(RefreshRateMode),
+    SetSmoothScrolling(bool),
+    SetPixelSharpRendering(bool),
     SetFontFamily(String),
     SetFontSize(f32),
     SetLineHeight(f32),
@@ -204,10 +214,12 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
     let sidebar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.min.x + sidebar_w, rect.max.y));
     let content_rect = Rect::from_min_max(Pos2::new(sidebar_rect.max.x, rect.min.y), rect.max);
 
+    let ppp = ui.ctx().pixels_per_point();
+    let div_x = snap_to_pixel_center(sidebar_rect.max.x, ppp);
     ui.painter().rect_filled(sidebar_rect, 0.0, sidebar_bg);
     ui.painter().line_segment(
-        [Pos2::new(sidebar_rect.max.x, sidebar_rect.min.y), Pos2::new(sidebar_rect.max.x, sidebar_rect.max.y)],
-        Stroke::new(1.0, palette.gutter_divider),
+        [Pos2::new(div_x, sidebar_rect.min.y), Pos2::new(div_x, sidebar_rect.max.y)],
+        Stroke::new(hairline_stroke_width(ppp), palette.gutter_divider),
     );
 
     render_sidebar(ui, sidebar_rect, &mut active_section, &mut query, palette);
@@ -329,8 +341,9 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
 
     let ink = if is_active || hovered { palette.text_normal } else { palette.text_muted };
     // Lock every sidebar icon to the exact same 12x12 pixel-snapped optical column aligned with group headings.
-    let icon_cx = (item_rect.min.x + SIDEBAR_INSET_X + NAV_ICON_BOX * 0.5).round();
-    let icon_cy = item_rect.center().y.round();
+    let ppp = ui.ctx().pixels_per_point();
+    let icon_cx = snap_to_pixel(item_rect.min.x + SIDEBAR_INSET_X + NAV_ICON_BOX * 0.5, ppp);
+    let icon_cy = snap_to_pixel(item_rect.center().y, ppp);
     paint_nav_icon(ui.painter(), Pos2::new(icon_cx, icon_cy), section, ink);
     ui.painter().text(
         Pos2::new(item_rect.min.x + SIDEBAR_INSET_X + NAV_ICON_BOX + 10.0, item_rect.center().y),
@@ -456,9 +469,10 @@ fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalette, body: i
 }
 
 fn card_row_divider(ui: &mut Ui, palette: &EditorPalette) {
+    let ppp = ui.ctx().pixels_per_point();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .line_segment([Pos2::new(rect.min.x, rect.center().y), Pos2::new(rect.max.x, rect.center().y)], Stroke::new(1.0, palette.card_divider));
+    let y = snap_to_pixel_center(rect.center().y, ppp);
+    ui.painter().line_segment([Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)], Stroke::new(hairline_stroke_width(ppp), palette.card_divider));
 }
 
 /// Renders one clean two-column setting row inside a grouped card.
@@ -615,13 +629,15 @@ fn render_numeric_stepper(ui: &mut Ui, spec: &StepperSpec<'_>, palette: &EditorP
             paint_smooth_rounded_rect(painter, inset, UiRadius::SM, palette.control_hover_fill, Stroke::NONE);
         }
 
-        // Hairline vertical separators.
-        let sep_y0 = capsule_rect.min.y + 6.0;
-        let sep_y1 = capsule_rect.max.y - 6.0;
-        let d0x = dec_rect.max.x.round() + 0.5;
-        let d1x = inc_rect.min.x.round() + 0.5;
-        painter.line_segment([Pos2::new(d0x, sep_y0), Pos2::new(d0x, sep_y1)], Stroke::new(1.0, palette.card_divider));
-        painter.line_segment([Pos2::new(d1x, sep_y0), Pos2::new(d1x, sep_y1)], Stroke::new(1.0, palette.card_divider));
+        // Hairline vertical separators snapped to physical pixel centers.
+        let ppp = ui.ctx().pixels_per_point();
+        let sep_y0 = snap_to_pixel(capsule_rect.min.y + 6.0, ppp);
+        let sep_y1 = snap_to_pixel(capsule_rect.max.y - 6.0, ppp);
+        let d0x = snap_to_pixel_center(dec_rect.max.x, ppp);
+        let d1x = snap_to_pixel_center(inc_rect.min.x, ppp);
+        let sep_stroke = Stroke::new(hairline_stroke_width(ppp), palette.card_divider);
+        painter.line_segment([Pos2::new(d0x, sep_y0), Pos2::new(d0x, sep_y1)], sep_stroke);
+        painter.line_segment([Pos2::new(d1x, sep_y0), Pos2::new(d1x, sep_y1)], sep_stroke);
 
         // Optically centered vector minus / plus icons.
         let disabled_ink = Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 96);
@@ -966,6 +982,138 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
             }
         });
     }
+
+    render_display_fluidity_card(ui, snap, filter, palette, actions);
+}
+
+fn render_display_fluidity_card(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    let show_card = matches_filter(
+        filter,
+        &[
+            "display",
+            "dpi",
+            "scale",
+            "zoom",
+            "refresh",
+            "hz",
+            "fps",
+            "smooth",
+            "scroll",
+            "sharp",
+            "pixel",
+            "fluid",
+            "appearance",
+            "显示",
+            "缩放",
+            "刷新率",
+            "流畅",
+            "平滑",
+            "像素",
+            "锐化",
+        ],
+    );
+    if !show_card {
+        return;
+    }
+
+    grouped_card(ui, tr("Display & Fluidity"), palette, |ui| {
+        let mut first = true;
+        if matches_filter(filter, &["display", "dpi", "refresh", "hz", "monitor", "显示", "刷新率", "屏幕"]) {
+            let pct_s = ((snap.display.effective_ppp * 100.0).round() as u32).to_string();
+            let hz_s = (snap.display.refresh_hz.round() as u32).to_string();
+            let res_label = snap.display.monitor_size_px.map(|[w, h]| format!("{w}×{h}"));
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Active Display"),
+                tr("Automatically tracks per-monitor DPI scale and native refresh rate across screens."),
+                |ui| {
+                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        let _ = Badge::new(tr_fmt("{pct}% DPI", &[("pct", &pct_s)])).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
+                        let _ = Badge::new(tr_fmt("{hz} Hz", &[("hz", &hz_s)])).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
+                        if let Some(ref res) = res_label {
+                            let _ = Badge::new(res.clone()).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
+                        }
+                    });
+                },
+            );
+        }
+
+        if matches_filter(filter, &["ui scale", "scale", "dpi", "zoom", "display", "缩放", "界面"]) {
+            let scale_labels: Vec<String> = UiScalePref::ALL.iter().map(|p| tr(p.label()).to_owned()).collect();
+            let current_scale = UiScalePref::ALL.iter().position(|&p| p == snap.prefs.ui_scale).unwrap_or(0);
+            if let Some(picked) = card_dropdown_row(
+                ui,
+                &mut first,
+                palette,
+                &DropdownSpec {
+                    menu_title: "UI Scale",
+                    title: tr("UI Scale"),
+                    description: tr("Adjust overall interface zoom cleanly on top of the operating system's per-monitor DPI."),
+                    options: &scale_labels,
+                    current_idx: current_scale,
+                },
+            ) && let Some(&pref) = UiScalePref::ALL.get(picked)
+            {
+                actions.push(SettingsAction::SetUiScale(pref));
+            }
+        }
+
+        if matches_filter(filter, &["refresh", "hz", "fps", "fluid", "power", "display", "刷新率", "流畅", "省电"]) {
+            let labels = [tr("Adaptive"), tr("Ultra Smooth"), tr("Power Saver")];
+            let current = match snap.prefs.refresh_rate_mode {
+                RefreshRateMode::Adaptive => 0,
+                RefreshRateMode::UltraSmooth => 1,
+                RefreshRateMode::PowerSaver => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Refresh Rate Mode"),
+                tr("Match native monitor refresh rate (60–240+ Hz) during motion with 0 FPS idle power savings."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_refresh_mode", &labels, current, palette) {
+                        let mode = match picked {
+                            1 => RefreshRateMode::UltraSmooth,
+                            2 => RefreshRateMode::PowerSaver,
+                            _ => RefreshRateMode::Adaptive,
+                        };
+                        actions.push(SettingsAction::SetRefreshRateMode(mode));
+                    }
+                },
+            );
+        }
+
+        if matches_filter(filter, &["smooth", "scroll", "kinetic", "fluid", "平滑", "滚动"])
+            && let Some(on) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_smooth_scrolling",
+                tr("Smooth Scrolling"),
+                tr("Use frame-rate-independent kinetic easing for line jumps and navigation."),
+                snap.prefs.smooth_scrolling,
+            )
+        {
+            actions.push(SettingsAction::SetSmoothScrolling(on));
+        }
+
+        if matches_filter(filter, &["pixel", "sharp", "dpi", "crisp", "hairline", "像素", "锐化", "清晰"])
+            && let Some(on) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_pixel_sharp",
+                tr("Pixel-Sharp Rendering"),
+                tr("Snap text baselines, carets, borders, and 1px dividers to exact physical pixels at any DPI."),
+                snap.prefs.pixel_sharp_rendering,
+            )
+        {
+            actions.push(SettingsAction::SetPixelSharpRendering(on));
+        }
+    });
 }
 
 fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
@@ -1776,7 +1924,6 @@ fn render_shortcut_row(
             };
             paint_smooth_rounded_rect(ui.painter(), pill_rect, UiRadius::CONTROL, fill, border);
             ui.painter().text(pill_rect.center(), Align2::CENTER_CENTER, &label, font, ink);
-            show_codex_tooltip(ui, &pill_resp, tr("Click to rebind shortcut (Esc to cancel)"), None, palette);
             if pill_resp.clicked() {
                 *recording = if is_rec { None } else { Some(id) };
             }

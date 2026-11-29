@@ -1,36 +1,107 @@
+<div align="center">
+
+<img src="docs/images/icon.png" alt="TextCraft" width="128" height="128">
+
 # TextCraft
 
-**A fast, clean-room plain text and code editor built in 100% pure Rust — designed for the ArtCraft ecosystem.**
+**A fast plain text and code editor in pure Rust — built for Windows and the ArtCraft suite.**
 
-[![GitHub Releases](https://img.shields.io/github/v/release/tzhaos/textcraft?label=Download)](https://github.com/tzhaos/textcraft/releases)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+Opens huge logs and legacy encodings without flinching, edits with multi-cursors and a floating Search / Replace / Mark / Compare studio, and exposes the same engine to CLI and MCP agents. No Electron, no WebView, no `unsafe` code.
 
-TextCraft is built to replace the default desktop notepad and rival heavyweight classic text editors on launch speed, encoding fidelity, huge-file handling, and keyboard/AI ergonomics — while sharing ArtCraft's native `egui` + `craft-ui` + Suite Themes design system (`#![forbid(unsafe_code)]`, zero Electron, zero WebView).
+[![written in Rust](https://img.shields.io/badge/written%20in-Rust-2B458F?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![runs on Windows](https://img.shields.io/badge/runs%20on-Windows-2B458F?style=flat-square)](https://github.com/tzhaos/textcraft/releases)
+[![license MIT / Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2B458F?style=flat-square)](LICENSE-MIT)
+[![agents MCP · CLI](https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-2B458F?style=flat-square)](#for-agents-cli-and-mcp)
 
-## Download
+<p>
+  <a href="#a-tour">A tour</a> ·
+  <a href="#why-textcraft">Why TextCraft</a> ·
+  <a href="#what-works-today">What works today</a> ·
+  <a href="#measured-performance">Performance</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#for-agents-cli-and-mcp">For agents</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#downloads">Downloads</a> ·
+  <a href="#license-and-credits">License</a>
+</p>
 
-Pre-built native binaries and installers are published on **[GitHub Releases](https://github.com/tzhaos/textcraft/releases)** with `SHA256SUMS.txt` verification and built-in `craft-update` auto-updates:
+<img src="docs/images/hero-dark.png" alt="TextCraft main editor window in ArtCraft Pro Dark with Deep Indigo accent" width="100%">
 
-- **Windows (x64 & ARM64)**: `.msi` installer and portable `.zip`
-- **macOS (Apple Silicon & Intel)**: Universal `.dmg`
-- **Linux (x64 & ARM64)**: `.tar.gz` archive
+</div>
 
-## Key Features
+---
 
-- **Pure-Rust Native Performance**: `eframe` + `wgpu` rendering, `ropey` Rope buffer, Large File Protection Mode (>16 MiB configurable threshold), zero-copy streaming search, lazy tab hydration, and single-instance pure-Rust IPC.
-- **Real-World Encodings & Crash-Safe Saving**: automatic encoding detection (`chardetng`) across 17 encodings (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE`, `GB18030`, `Big5`, `Shift_JIS`, `EUC-KR`, `Windows-1252`, etc.), binary sniffing, and atomic crash-safe writes (`craft-atomic`).
-- **Power-User Editing & Navigation**:
-  - Multi-cursor atomic editing (`Alt+Click`, `Ctrl+Alt+Up/Down`, `Alt+J`, `Ctrl+Shift+L`) and rectangular column/block selection (`Alt+Shift`).
-  - Smart multi-line `Tab`/`Shift+Tab` indent/outdent, auto-closing brackets/quotes with overtype & paired backspace, word-occurrence highlighting, scrollbar overview marks, bookmarks (`Ctrl+F2`/`F2`), and code folding.
-  - Flexible multi-directional **Split View** (drag-to-split + Sync Scroll), built-in **Side-by-Side Diff Viewer** (`F7` hunk navigation), parallel **Find in Files** with glob filters, **Find History** + **Find/Replace in Selection**, **Open Tabs Quick Switcher**, and **Relative Semantic Macros** (`Ctrl+Shift+R` / `Ctrl+Shift+M`).
-- **Live Log Tail & Structured Text Toolbox**:
-  - Live Log Tail (`View -> Follow Tail` / `Tail -f`), `.log` severity highlighting, and 1-click ERROR / WARN log extraction.
-  - Pure-Rust **JSON** & **XML** pretty-print/minify, **Base64** encode/decode, **URL** percent encode/decode, **`\uXXXX` Unicode** escape/unescape, CJK-aware delimiter column alignment (`=`, `:`, `,`, `Tab`), deduplicate lines, and reverse line order.
-- **Native PDF 1.7 Export (`craft-pdf`)**: paginated A4 export with headers, optional line numbers, column wrap, Standard-14 Courier + Type0 CJK (`UniGB-UTF16-H`) across GUI (**File -> Export as PDF…**), CLI, and MCP.
-- **Customizable UI, Keymaps & Bilingual i18n**: ArtCraft Suite Themes (`craft-theme-store`), restrained monochrome default accent with 6 architectural swatches, unified edge-aware floating menus, interactive **Settings -> Shortcuts** keymap editor with conflict detection, English & Simplified Chinese (`zh`) UI, and zero-admin Windows Explorer context menu (`以 TextCraft 编辑`).
-- **Command-First CLI & Confined MCP Server**: headless `textcraft-cli` and path-confined JSON-RPC 2.0 MCP server (`14` tools over `craft-mcp-server`).
+## A tour
 
-## Measured Performance (`cargo xtask bench`, `--release`)
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/tour-search-notifications.png" alt="Centered movable Search Studio and live download progress toast" width="100%">
+      <br>
+      <strong>Centered Search Studio &amp; Live Notifications.</strong> A movable, modeless 5-tab studio (Find, Replace, Mark, Compare, In Files) paired with a non-blocking Toast stack showing live download progress (<code>MB / MB · %</code>).
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/tour-compare-center-zh.png" alt="Chinese UI with Compare tab and Notification Center drawer" width="100%">
+      <br>
+      <strong>Instant Compare &amp; Notification Center.</strong> Diff against disk, any open tab, split panes, or local files — plus a status-bar bell drawer keeping update readiness and history one click away.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/tour-diff.png" alt="Built-in side-by-side diff viewer" width="100%">
+      <br>
+      <strong>Side-by-Side Diff Viewer.</strong> Inline character-level change highlights, synchronized scrolling, and <code>F7</code> / <code>Shift+F7</code> hunk navigation built straight into the workspace.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/tour-split.png" alt="Multi-directional split workspace" width="100%">
+      <br>
+      <strong>Flexible Split Panes.</strong> Split left, right, or down with drag-to-split gestures, synchronized scrolling, and independent tab strips in every pane.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/tour-settings.png" alt="Settings Appearance with Deep Indigo accent and Display & Fluidity" width="100%">
+      <br>
+      <strong>ArtCraft Suite Themes &amp; Adaptive DPI/Hz.</strong> Deep Indigo default accent, per-monitor DPI pixel snapping, 60–240+ Hz adaptive fluidity, interactive Shortcuts editor, and full English / Simplified Chinese UI.
+    </td>
+    <td width="50%" valign="top">
+      <br>
+      <strong>Windows Native, Zero Admin.</strong> Register the Explorer context menu (<code>以 TextCraft 编辑</code>) strictly for 43 text, log, config, and code formats under <code>HKCU</code> — no elevation required and clean one-click removal.
+      <br><br>
+      <strong>Native PDF 1.7 Export.</strong> Export paginated A4 documents with line numbers, headers, Courier Latin, and Type0 CJK support via <code>craft-pdf</code> across GUI, CLI, and MCP.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Why TextCraft
+
+- **Familiar.** Tabs, split views, multi-cursors, bookmarks, code folding, and a movable Find / Replace / Mark / Compare studio — everything Notepad++ and VS Code users expect, without plugin hunting.
+- **Your files.** Plain files on disk in 17 real-world encodings (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE`, `GB18030`, `Big5`, `Shift_JIS`, `EUC-KR`, `Windows-1252`), binary sniffing, and crash-safe atomic writes (`craft-atomic`).
+- **Fast.** Pure-Rust `ropey` buffer, Large File Protection Mode (>16 MiB), zero-copy streaming search (`1,161 MiB/s`), lazy tab hydration (`46.4×` faster multi-file opens), and single-instance IPC.
+- **Native Windows.** Built directly on `eframe` + `wgpu` + `craft-ui` with adaptive per-monitor DPI pixel-sharp rendering, adaptive 60–240+ Hz motion pacing, zero-admin `HKCU` Explorer integration, and Windows `.msi` / portable `.zip` packaging.
+- **Built for agents.** Every document operation runs through a headless `textcraft-engine` exposed identically via `textcraft-cli` and a path-confined JSON-RPC 2.0 MCP server (`14` tools).
+- **Private & safe.** Local-first with zero telemetry. Entire workspace enforces `#![forbid(unsafe_code)]` and zero `unwrap`/`expect`/`panic` in production code.
+- **Open.** Dual-licensed under `MIT OR Apache-2.0` and built on the open [ArtCraft](https://github.com/storytold) `craft-libs` design system.
+
+---
+
+## What works today
+
+| Area | Capabilities |
+| --- | --- |
+| **Editing & Navigation** | Rope buffer, multi-cursor editing (`Alt+Click`, `Ctrl+Alt+Up/Down`, `Alt+J`, `Ctrl+Shift+L`, `Alt+Enter` select all matches), rectangular column selection (`Alt+Shift`), smart `Tab`/`Shift+Tab` indent, auto-closing brackets with overtype & paired backspace, word-occurrence highlights, scrollbar overview marks, bookmarks (`Ctrl+F2`/`F2`), code folding, relative semantic macros (`Ctrl+Shift+R` / `Ctrl+Shift+M`). |
+| **Search, Mark & Compare** | Centered movable 5-tab Search Studio (`Find`, `Replace`, `Mark`, `Compare`, `In Files`) — Normal / Extended (`\n`) / Regex modes, search & replace history, In Selection, Wrap, Preserve Case, Replace in All Open Tabs, Bookmark / Extract / Copy / Keep / Delete matching lines, parallel `.gitignore`-aware Find in Files with globs, and 1-click Diff against Disk, Open Tab, Split Panes, or any local file. |
+| **Logs & Structured Tools** | Live Log Tail (`Tail -f`), `.log` severity syntax highlighting, 1-click ERROR / WARN extraction, pure-Rust JSON & XML pretty/minify, Base64, URL encode/decode, `\uXXXX` Unicode escape/unescape, CJK-aware column alignment (`=`, `:`, `,`, `Tab`), sort, deduplicate, and reverse lines. |
+| **Display & Notifications** | Adaptive per-monitor DPI & native refresh-rate telemetry (`60–240+ Hz`), physical-pixel grid snapping, frame-rate-independent kinetic smooth scrolling, unified bottom-right Toast stack with live progress bars, status-bar Notification Center drawer, and non-blocking `craft-update` self-updates with real-time `MB / MB · %` progress, cancel, and SHA-256 verification. |
+| **Export & Windows Integration** | Native PDF 1.7 export (`craft-pdf`, Latin + CJK), ArtCraft Suite Theme sync (`craft-theme-store`), interactive `Settings -> Shortcuts` keymap editor with conflict detection, English & Simplified Chinese (`zh`) UI, and zero-admin `HKCU` Explorer context menu. |
+
+---
+
+## Measured performance
+
+Measured on Windows x64 (`cargo xtask bench`, `--release`):
 
 | Benchmark | Result |
 | --- | --- |
@@ -41,9 +112,34 @@ Pre-built native binaries and installers are published on **[GitHub Releases](ht
 | 4 MiB Single-Line Minified JSON Viewport Slice | **1.49 µs/frame** |
 | 50-File Multi-Tab Open (Lazy vs Eager) | **0.20 ms** vs `9.46 ms` (**46.4× faster**) |
 
-## CLI & MCP Usage
+---
 
-```bash
+## Quick start
+
+Requires Rust `1.95+` (Edition 2024) on Windows:
+
+```powershell
+# Launch the native desktop app
+cargo run -p textcraft
+
+# Run the headless CLI & MCP server
+cargo run -p textcraft-cli -- --help
+
+# Run full verification (audit + fmt + clippy -D warnings + workspace tests)
+cargo xtask ci
+
+# Run release-mode large-file benchmarks & 16-scenario headless UI screenshot QA
+cargo xtask bench
+cargo xtask screenshot
+```
+
+---
+
+## For agents (CLI and MCP)
+
+TextCraft separates its pure-Rust headless engine from the GUI so scripts and AI agents use the exact same editing, search, transform, diff, and PDF export pipeline:
+
+```powershell
 # File stats, search, parallel grep, unified diff, encoding/EOL conversion
 textcraft-cli stats notes.txt
 textcraft-cli find "ERROR" app.log
@@ -57,7 +153,7 @@ textcraft-cli transform xml-pretty config.xml
 textcraft-cli transform base64-encode secret.txt
 textcraft-cli export-pdf main.rs main.pdf
 
-# Windows Explorer HKCU context menu integration (no admin required)
+# Windows Explorer HKCU context menu (no admin required)
 textcraft-cli register-shell
 textcraft-cli shell-status
 textcraft-cli unregister-shell
@@ -66,7 +162,9 @@ textcraft-cli unregister-shell
 textcraft-cli mcp --automation-read-root ./docs --automation-write-root ./out
 ```
 
-## Workspace Layout
+---
+
+## Architecture
 
 - `crates/buffer` — Rope-backed text buffer, line endings, undo tree, folding, and multi-cursor editing
 - `crates/encoding` — Encoding auto-detection, 17-encoding conversion, binary sniffer, and atomic I/O
@@ -74,23 +172,23 @@ textcraft-cli mcp --automation-read-root ./docs --automation-write-root ./out
 - `crates/syntax` — Pure-Rust syntax highlighting (`syntect` + `.log` severity lexer) mapped to `craft-theme` tokens
 - `crates/engine` — Headless multi-tab document engine, command dispatcher, macros, formatters, `craft-pdf` export, and session recovery
 - `crates/mcp` — Path-confined JSON-RPC 2.0 MCP server (`craft-mcp-server`)
-- `crates/ui-egui` — Native `craft-ui` workbench, virtual-scrolled `EditorView`, split panes, diff view, Settings, and headless screenshot QA (`capture_ui`)
-- `apps/textcraft` — Native desktop GUI application
+- `crates/ui-egui` — Native `craft-ui` workbench, adaptive DPI/Hz pipeline, centered Search Studio, unified Notification Center, `craft-update` integration, and headless screenshot QA (`capture_ui`)
+- `apps/textcraft` — Native Windows desktop GUI application
 - `apps/textcraft-cli` — Headless CLI and MCP server binary
-- `xtask` — Formatting, clippy, audit, test, screenshot, benchmark, icon, and version automation
+- `xtask` — Formatting, clippy, audit, test, screenshot, benchmark, SVG→ICO icon, and version automation
 
-## Building from Source
+---
 
-Requires Rust `1.95+` (Edition 2024).
+## Downloads
 
-```bash
-cargo run -p textcraft
-cargo run -p textcraft-cli -- --help
-cargo xtask ci          # audit + fmt + clippy (-D warnings) + full workspace tests
-cargo xtask bench       # release-mode large-file performance benchmark suite
-cargo xtask screenshot  # headless 14-scenario UI screenshot & AccessKit audit
-```
+Pre-built **Windows (x64)** releases with `SHA256SUMS.txt` verification and built-in non-blocking `craft-update` self-updates are published on **[GitHub Releases](https://github.com/tzhaos/textcraft/releases)**:
 
-## Licence
+- **Windows x64 Installer**: `textcraft-<version>-windows-x64.msi`
+- **Windows x64 Portable**: `textcraft-<version>-windows-x64-portable.zip`
+- **Checksums**: `SHA256SUMS.txt`
 
-Dual-licensed under `MIT OR Apache-2.0`. See [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [CHANGELOG.md](CHANGELOG.md), and [ATTRIBUTION.md](ATTRIBUTION.md).
+---
+
+## License and credits
+
+Dual-licensed under **`MIT OR Apache-2.0`**. See [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), and [ATTRIBUTION.md](ATTRIBUTION.md).

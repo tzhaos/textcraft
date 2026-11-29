@@ -1,4 +1,4 @@
-//! Embedded TextCraft geometric notebook-and-pencil runtime window icon.
+//! Embedded TextCraft deep-indigo curled paper & goose-quill runtime window icon.
 
 use std::sync::Arc;
 

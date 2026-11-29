@@ -40,6 +40,7 @@ textcraft-engine = { workspace = true }
 textcraft-search = { workspace = true }
 textcraft-syntax = { workspace = true }
 web-time = { workspace = true }
+winit = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

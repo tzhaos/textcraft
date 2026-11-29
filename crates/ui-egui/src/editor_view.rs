@@ -18,6 +18,7 @@ use textcraft_search::MatchSpan;
 use textcraft_syntax::{HighlightRole, HighlightSpan, LOG_LANGUAGE_NAME, LineHighlighter, highlight_log_line, is_language_ready};
 
 use crate::context_menus::{EditorContextAction, show_editor_context_menu};
+use crate::display::{RefreshRateMode, hairline_stroke_width, request_adaptive_repaint, smooth_damp_step, snap_to_pixel, snap_to_pixel_center};
 use crate::palette::EditorPalette;
 
 const BOOKMARK_ZONE_WIDTH: f32 = 14.0;
@@ -111,6 +112,12 @@ pub struct EditorConfig {
     pub word_wrap: bool,
     /// Threshold in MiB above which Large File Protection Mode activates (`4..=128`, default `16`).
     pub large_file_threshold_mib: usize,
+    /// Enable frame-rate-independent kinetic smooth scrolling on jumps.
+    pub smooth_scrolling: bool,
+    /// Snap row baselines, carets, dividers, and hairlines to exact physical pixels at any DPI.
+    pub pixel_sharp_rendering: bool,
+    /// Presentation & animation pacing profile (`Adaptive`, `UltraSmooth`, `PowerSaver`).
+    pub refresh_rate_mode: RefreshRateMode,
 }
 
 impl Default for EditorConfig {
@@ -137,6 +144,9 @@ impl Default for EditorConfig {
             expand_tabs: true,
             word_wrap: false,
             large_file_threshold_mib: 16,
+            smooth_scrolling: true,
+            pixel_sharp_rendering: true,
+            refresh_rate_mode: RefreshRateMode::Adaptive,
         }
     }
 }
@@ -275,6 +285,10 @@ pub struct EditorViewState {
     pub ime_preedit: String,
     /// Optional line index to scroll into view on the next frame.
     pub pending_scroll_line: Option<usize>,
+    /// Active kinetic smooth-scroll target offset (in logical points), cleared on settle or user wheel input.
+    smooth_scroll_target: Option<f32>,
+    /// Last observed vertical scroll offset for smooth jump interpolation.
+    last_scroll_y: f32,
     /// Cached syntax highlighting spans for up to 16 open documents.
     pub syntax_cache: SyntaxCache,
     /// Cached shaped text galleys & fold flags for visible viewport lines.
@@ -392,8 +406,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let mut actions = Vec::new();
     let mut activated = false;
     let mut scroll_y = 0.0f32;
+    let ppp = ui.ctx().pixels_per_point();
+    let sharp = frame.config.pixel_sharp_rendering;
+    let snap = |v: f32| if sharp { snap_to_pixel(v, ppp) } else { v.round() };
     let font_id = FontId::monospace(frame.config.font_size);
-    let row_height = (frame.config.font_size * frame.config.line_height_scale.clamp(1.15, 2.2)).round().max(16.0);
+    let raw_row_height = (frame.config.font_size * frame.config.line_height_scale.clamp(1.15, 2.2)).max(16.0);
+    let row_height = snap(raw_row_height).max(16.0);
     let total_buffer_lines = frame.buffer.len_lines().max(1);
     let large_file = frame.config.is_large_file_bytes(frame.buffer.len_bytes());
 
@@ -403,8 +421,8 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let digit_width = ui.fonts_mut(|f| f.glyph_width(&font_id, '0')).max(7.0);
     let gutter_digits = total_buffer_lines.to_string().len().max(3);
     let gutter_width =
-        if frame.config.show_gutter { (BOOKMARK_ZONE_WIDTH + (gutter_digits as f32 * digit_width) + 12.0 + FOLD_ZONE_WIDTH).round() } else { 0.0 };
-    let text_pad_x = 8.0;
+        if frame.config.show_gutter { snap(BOOKMARK_ZONE_WIDTH + (gutter_digits as f32 * digit_width) + 12.0 + FOLD_ZONE_WIDTH) } else { 0.0 };
+    let text_pad_x = snap(8.0);
 
     let available = ui.available_size();
     let scroll_id = ui.make_persistent_id(("textcraft_editor_scroll", frame.pane_id, frame.doc_id));
@@ -413,16 +431,43 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     } else {
         ScrollArea::both().id_salt(scroll_id).auto_shrink([false, false])
     };
+    let reduced_motion = ui.style().animation_time <= 0.0;
+    let (user_wheeled, dt) = ui.ctx().input(|i| (i.smooth_scroll_delta.y.abs() > 0.1, i.stable_dt));
+    if user_wheeled {
+        state.smooth_scroll_target = None;
+    }
     if let Some(target_line) = state.pending_scroll_line.take() {
         let display_row = projected.as_ref().and_then(|rows| rows.iter().position(|p| p.line_idx >= target_line)).unwrap_or(target_line);
-        let target_y = (display_row.saturating_sub(3) as f32) * row_height;
-        scroll = scroll.vertical_scroll_offset(target_y);
+        let target_y = snap((display_row.saturating_sub(3) as f32) * row_height).max(0.0);
+        let allow_smooth = frame.config.smooth_scrolling && !reduced_motion && !cfg!(feature = "snapshot") && dt > 0.0 && dt < 0.05;
+        if allow_smooth && (target_y - state.last_scroll_y).abs() > row_height * 0.5 {
+            // Pre-warp huge multi-thousand-line jumps so arrival still feels brisk and silky.
+            let max_glide = (available.y * 2.5).max(320.0);
+            if (target_y - state.last_scroll_y).abs() > max_glide {
+                state.last_scroll_y = if target_y > state.last_scroll_y { target_y - max_glide } else { target_y + max_glide };
+            }
+            state.smooth_scroll_target = Some(target_y);
+        } else {
+            state.smooth_scroll_target = None;
+            scroll = scroll.vertical_scroll_offset(target_y);
+        }
     } else if let Some(forced_y) = frame.forced_scroll_y {
-        scroll = scroll.vertical_scroll_offset(forced_y.max(0.0));
+        state.smooth_scroll_target = None;
+        scroll = scroll.vertical_scroll_offset(snap(forced_y.max(0.0)));
+    }
+    if let Some(target_y) = state.smooth_scroll_target {
+        let (next_y, settled) = smooth_damp_step(state.last_scroll_y, target_y, 18.0, dt, ppp);
+        scroll = scroll.vertical_scroll_offset(next_y.max(0.0));
+        if settled {
+            state.smooth_scroll_target = None;
+        } else {
+            request_adaptive_repaint(ui.ctx(), frame.config.refresh_rate_mode);
+        }
     }
 
     scroll.show_viewport(ui, |ui, viewport| {
         scroll_y = viewport.min.y;
+        state.last_scroll_y = scroll_y;
         let content_height =
             compute_editor_content_height(frame.buffer.is_empty(), display_row_count, row_height, available.y, frame.config.scroll_past_end);
         let content_width = if frame.config.word_wrap { available.x.max(viewport.width()) } else { available.x.max(viewport.width()).max(1600.0) };
@@ -482,7 +527,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let bracket_pair = if frame.config.highlight_matching_brackets { find_matching_bracket(frame.buffer, primary_sel.head) } else { None };
         let active_word =
             if frame.config.highlight_word_occurrences && !large_file { active_word_for_occurrences(frame.buffer, primary_sel) } else { None };
-        let text_origin_x = canvas_rect.min.x + gutter_width + text_pad_x;
+        let text_origin_x = snap(canvas_rect.min.x + gutter_width + text_pad_x);
 
         // Optional vertical column ruler guide (e.g. 80 / 100 / 120 columns).
         paint_column_ruler(&text_painter, frame.config.ruler_column, text_origin_x, digit_width, gutter_rect.max.x, canvas_rect, frame.palette);
@@ -541,11 +586,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
             paint_line_highlights(&text_painter, frame, line_idx, active_word.as_ref(), bracket_pair, &metrics, &galley);
 
-            let text_y = if frame.config.word_wrap {
+            let raw_text_y = if frame.config.word_wrap {
                 line_y + ((row_height - frame.config.font_size) * 0.35).max(0.0)
             } else {
                 line_y + ((row_height - galley.size().y) * 0.5).max(0.0)
             };
+            let text_y = snap(raw_text_y);
             text_painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
 
             if let Some(hidden) = proj.folded_hidden {
@@ -651,9 +697,11 @@ fn paint_opaque_gutter(
             paint_fold_chevron(&gutter_painter, Pos2::new(gutter_rect.max.x - FOLD_ZONE_WIDTH * 0.5, row_mid_y), is_folded, color);
         }
     }
+    let ppp = painter.pixels_per_point();
+    let div_x = snap_to_pixel_center(gutter_rect.max.x, ppp);
     painter.line_segment(
-        [Pos2::new(gutter_rect.max.x, geom.canvas_rect.min.y), Pos2::new(gutter_rect.max.x, geom.canvas_rect.max.y)],
-        Stroke::new(1.0, frame.palette.gutter_divider),
+        [Pos2::new(div_x, geom.canvas_rect.min.y), Pos2::new(div_x, geom.canvas_rect.max.y)],
+        Stroke::new(hairline_stroke_width(ppp), frame.palette.gutter_divider),
     );
 }
 
@@ -760,21 +808,26 @@ struct CaretDraw<'a> {
 }
 
 fn paint_caret_and_ime(ui: &Ui, painter: &egui::Painter, draw: &CaretDraw<'_>, metrics: &LineMetrics) {
-    let caret_x = metrics.text_origin_x + x_for_char_col(draw.galley, draw.col);
-    let caret_h = (metrics.row_height - 4.0).max(10.0);
+    let ppp = painter.pixels_per_point();
+    let caret_x = snap_to_pixel(metrics.text_origin_x + x_for_char_col(draw.galley, draw.col), ppp);
+    let caret_y = snap_to_pixel(metrics.line_y + 2.0, ppp);
+    let caret_h = snap_to_pixel((metrics.row_height - 4.0).max(10.0), ppp);
     match draw.style {
         CursorStyle::Line => {
-            let w = draw.width.clamp(1.0, 4.0);
-            painter.rect_filled(Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + 2.0), Vec2::new(w, caret_h)), 0.0, draw.palette.caret);
+            let w = snap_to_pixel(draw.width.clamp(1.0, 4.0), ppp).max(hairline_stroke_width(ppp));
+            painter.rect_filled(Rect::from_min_size(Pos2::new(caret_x, caret_y), Vec2::new(w, caret_h)), 0.0, draw.palette.caret);
         }
         CursorStyle::Block => {
             let block_fill = Color32::from_rgba_unmultiplied(draw.palette.caret.r(), draw.palette.caret.g(), draw.palette.caret.b(), 105);
-            let rect = Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + 2.0), Vec2::new(draw.char_width.max(7.0), caret_h));
+            let rect = Rect::from_min_size(Pos2::new(caret_x, caret_y), Vec2::new(snap_to_pixel(draw.char_width.max(7.0), ppp), caret_h));
             painter.rect_filled(rect, 1.0, block_fill);
-            painter.rect_stroke(rect, 1.0, Stroke::new(1.0, draw.palette.caret), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect, 1.0, Stroke::new(hairline_stroke_width(ppp), draw.palette.caret), egui::StrokeKind::Inside);
         }
         CursorStyle::Underline => {
-            let rect = Rect::from_min_size(Pos2::new(caret_x, metrics.line_y + metrics.row_height - 3.0), Vec2::new(draw.char_width.max(7.0), 2.0));
+            let rect = Rect::from_min_size(
+                Pos2::new(caret_x, snap_to_pixel(metrics.line_y + metrics.row_height - 3.0, ppp)),
+                Vec2::new(snap_to_pixel(draw.char_width.max(7.0), ppp), snap_to_pixel(2.0, ppp).max(hairline_stroke_width(ppp))),
+            );
             painter.rect_filled(rect, 0.0, draw.palette.caret);
         }
     }
@@ -799,10 +852,13 @@ fn paint_column_ruler(
     if ruler_column == 0 {
         return;
     }
-    let ruler_x = (text_origin_x + (ruler_column as f32 * digit_width)).round() + 0.5;
+    let ppp = painter.pixels_per_point();
+    let ruler_x = snap_to_pixel_center(text_origin_x + (ruler_column as f32 * digit_width), ppp);
     if ruler_x > gutter_max_x && ruler_x < canvas_rect.max.x {
-        painter
-            .line_segment([Pos2::new(ruler_x, canvas_rect.min.y), Pos2::new(ruler_x, canvas_rect.max.y)], Stroke::new(1.0, palette.gutter_divider));
+        painter.line_segment(
+            [Pos2::new(ruler_x, canvas_rect.min.y), Pos2::new(ruler_x, canvas_rect.max.y)],
+            Stroke::new(hairline_stroke_width(ppp), palette.gutter_divider),
+        );
     }
 }
 
@@ -811,14 +867,13 @@ fn paint_line_indent_guides(painter: &egui::Painter, frame: &EditorFrame<'_>, li
     if step == 0 {
         return;
     }
+    let ppp = painter.pixels_per_point();
+    let stroke = Stroke::new(hairline_stroke_width(ppp), frame.palette.gutter_divider);
     let leading_cols = leading_indent_columns(frame.buffer, line_idx, step);
     let mut col = step;
     while col < leading_cols {
-        let gx = (metrics.text_origin_x + col as f32 * digit_width).round() + 0.5;
-        painter.line_segment(
-            [Pos2::new(gx, metrics.line_y), Pos2::new(gx, metrics.line_y + metrics.row_height)],
-            Stroke::new(1.0, frame.palette.gutter_divider),
-        );
+        let gx = snap_to_pixel_center(metrics.text_origin_x + col as f32 * digit_width, ppp);
+        painter.line_segment([Pos2::new(gx, metrics.line_y), Pos2::new(gx, metrics.line_y + metrics.row_height)], stroke);
         col += step;
     }
 }

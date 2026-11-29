@@ -13,6 +13,8 @@ use craft_theme::{ContrastChoice, ModeChoice, ThemeId};
 use textcraft_engine::Command;
 use textcraft_ui_egui::automation::UiDriver;
 use textcraft_ui_egui::i18n::{LanguagePref, set_language_pref};
+use textcraft_ui_egui::notifications::{NotificationAction, NotificationActionId, NotificationSpec, NotificationTone};
+use textcraft_ui_egui::panels::SearchStudioTab;
 use textcraft_ui_egui::split::SplitDirection;
 
 fn main() -> ExitCode {
@@ -214,6 +216,7 @@ fn main() -> ExitCode {
     };
 
     // 14. v0.8.0 Shortcuts Settings section (6th aligned sidebar icon + interactive keymap cards).
+    driver.click_at(100.0, 200.0);
     driver.press_key(egui::Key::Escape, egui::Modifiers::NONE);
     driver.app_mut().open_settings_for_automation();
     driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Shortcuts);
@@ -225,8 +228,60 @@ fn main() -> ExitCode {
         }
     };
 
+    // 15. v1.1.0 Centered Movable Search Studio (Replace + Compare) & Live Update Progress Toast (Dark, Deep Indigo).
+    set_language_pref(LanguagePref::En);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+    driver.execute_command(Command::SwitchTab { index: 1 });
+    driver.execute_command(Command::SetReadOnly { read_only: false });
+    driver.click_at(160.0, 240.0);
+    driver.app_mut().open_find_tab_for_automation(SearchStudioTab::Replace, "TextBuffer");
+    {
+        let notifs = driver.app_mut().notifications_mut_for_automation();
+        notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
+        notifs.upsert(
+            NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.2.0", "Downloading and verifying release package…")
+                .with_key("textcraft_updater")
+                .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
+                .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
+        );
+    }
+    driver.settle(2);
+    let studio_toast_report = match driver.capture_png(&out_dir.join("15_search_studio_and_toast_dark.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture search studio + toast failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // 16. v1.1.0 Notification Center Drawer open above status-bar bell + Compare tab (Chinese Light).
+    set_language_pref(LanguagePref::Zh);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    driver.app_mut().open_find_tab_for_automation(SearchStudioTab::Compare, "");
+    {
+        let notifs = driver.app_mut().notifications_mut_for_automation();
+        notifs.upsert(
+            NotificationSpec::new(NotificationTone::Success, "新版本 v1.2.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+                .with_key("textcraft_updater")
+                .with_persistent(true)
+                .with_actions(vec![
+                    NotificationAction::primary("立即重启更新", NotificationActionId::UpdateRestartNow),
+                    NotificationAction::secondary("退出时安装", NotificationActionId::Dismiss(0)),
+                ]),
+        );
+        notifs.set_drawer_open(true);
+    }
+    driver.settle(2);
+    let notif_drawer_report = match driver.capture_png(&out_dir.join("16_compare_and_notif_center_zh.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture notif center drawer failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     println!(
-        "Captured 14 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}, shortcuts={}",
+        "Captured 16 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}, shortcuts={}, studio_toast={}, notif_drawer={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
@@ -241,7 +296,9 @@ fn main() -> ExitCode {
         menu_popup_report.violations.len(),
         status_hover_report.violations.len(),
         ctx_menu_report.violations.len(),
-        shortcuts_report.violations.len()
+        shortcuts_report.violations.len(),
+        studio_toast_report.violations.len(),
+        notif_drawer_report.violations.len()
     );
 
     let combined = serde_json::json!({
@@ -259,7 +316,9 @@ fn main() -> ExitCode {
             menu_popup_report,
             status_hover_report,
             ctx_menu_report,
-            shortcuts_report
+            shortcuts_report,
+            studio_toast_report,
+            notif_drawer_report
         ],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {

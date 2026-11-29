@@ -3,79 +3,132 @@
     <clipPath id="tile">
       <rect width="512" height="512" rx="112"/>
     </clipPath>
+    <linearGradient id="indigoBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#314E9E"/>
+      <stop offset="55%" stop-color="#273F82"/>
+      <stop offset="100%" stop-color="#1D3066"/>
+    </linearGradient>
+    <linearGradient id="paperFace" x1="0.1" y1="0.05" x2="0.9" y2="0.95">
+      <stop offset="0%" stop-color="#FAF6ED"/>
+      <stop offset="72%" stop-color="#F1EADC"/>
+      <stop offset="100%" stop-color="#E5DCC9"/>
+    </linearGradient>
+    <linearGradient id="paperCurl" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DED5C1"/>
+      <stop offset="100%" stop-color="#C8BEA6"/>
+    </linearGradient>
+    <linearGradient id="featherPlume" x1="0.85" y1="0.08" x2="0.2" y2="0.88">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#EEF3FC"/>
+      <stop offset="100%" stop-color="#CFDDF7"/>
+    </linearGradient>
   </defs>
 
   <g clip-path="url(#tile)">
-    <!-- ArtCraft Office Suite geometric stationery field (TextCraft Teal) -->
-    <rect width="512" height="512" fill="#0E8A8A"/>
+    <!-- Deep Indigo ArtCraft tile background -->
+    <rect width="512" height="512" fill="url(#indigoBg)"/>
 
-    <!-- Tilted spiral notebook -->
-    <g transform="rotate(-5 234 258)">
-      <!-- Hard graphic offset shadow -->
-      <rect x="116" y="88" width="268" height="352" rx="28" fill="#0b0b0c"/>
+    <!-- Subtle top rim light for tactile depth -->
+    <rect x="3" y="3" width="506" height="506" rx="109" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="6"/>
 
-      <!-- Notebook paper body -->
-      <rect x="102" y="74" width="268" height="352" rx="28"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="15" stroke-linejoin="round"/>
+    <!-- Optically centered curled paper sheet + quill composition -->
+    <g transform="translate(26 0)">
+      <!-- Hard graphic cast shadow behind curled sheet -->
+      <path d="M126 112
+               C186 96, 268 92, 344 106
+               C360 109, 370 122, 366 138
+               C352 212, 348 292, 368 378
+               C372 396, 358 416, 336 420
+               C258 434, 178 438, 102 422
+               C86 418, 78 402, 82 384
+               C98 308, 104 222, 108 134
+               C109 122, 116 115, 126 112 Z"
+            fill="#0E1733" fill-opacity="0.58"/>
 
-      <!-- Left binding margin rule -->
-      <line x1="154" y1="81" x2="154" y2="419"
-            stroke="#0b0b0c" stroke-width="13"/>
+      <!-- Gently curled sheet of parchment paper -->
+      <path d="M114 98
+               C176 82, 260 78, 338 92
+               C352 95, 360 107, 356 122
+               C340 198, 336 280, 356 368
+               C360 384, 348 400, 328 404
+               C250 418, 168 422, 92 406
+               C76 402, 68 386, 72 370
+               C90 296, 96 212, 98 122
+               C99 109, 105 101, 114 98 Z"
+            fill="url(#paperFace)" stroke="#0D152B" stroke-width="14" stroke-linejoin="round"/>
 
-      <!-- Four bold spiral binder rings -->
-      <rect x="74" y="118" width="56" height="22" rx="11"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
-      <rect x="74" y="190" width="56" height="22" rx="11"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
-      <rect x="74" y="262" width="56" height="22" rx="11"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
-      <rect x="74" y="334" width="56" height="22" rx="11"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="12"/>
+      <!-- Softly upturned lower-left paper curl lip -->
+      <path d="M72 370
+               C76 388, 92 404, 116 408
+               C134 411, 152 404, 158 390
+               C132 392, 102 384, 72 370 Z"
+            fill="url(#paperCurl)" stroke="#0D152B" stroke-width="10" stroke-linejoin="round"/>
 
-      <!-- Heading bar + ruled text lines -->
-      <rect x="184" y="120" width="144" height="28" rx="14"
-            fill="#0E8A8A" stroke="#0b0b0c" stroke-width="11"/>
-      <line x1="188" y1="194" x2="332" y2="194"
-            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
-      <line x1="188" y1="248" x2="314" y2="248"
-            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
-      <line x1="188" y1="302" x2="264" y2="302"
-            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
-      <line x1="188" y1="356" x2="226" y2="356"
-            stroke="#0b0b0c" stroke-width="15" stroke-linecap="round"/>
+      <!-- Gentle top-right paper wave highlight -->
+      <path d="M126 110 C192 96, 264 94, 332 104"
+            fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="6" stroke-linecap="round"/>
+
+      <!-- Written ink lines curving gently with the sheet -->
+      <path d="M142 154 C194 146, 250 146, 300 152"
+            fill="none" stroke="#273F82" stroke-width="14" stroke-linecap="round"/>
+      <path d="M138 206 C192 199, 248 199, 294 205"
+            fill="none" stroke="#18264F" stroke-opacity="0.72" stroke-width="12" stroke-linecap="round"/>
+      <path d="M132 258 C184 252, 232 252, 270 257"
+            fill="none" stroke="#18264F" stroke-opacity="0.68" stroke-width="12" stroke-linecap="round"/>
+
+      <!-- Fresh calligraphic ink flourish being written right beneath the quill tip -->
+      <path d="M124 316
+               C152 308, 178 328, 206 318
+               C226 311, 246 310, 264 316"
+            fill="none" stroke="#2B458F" stroke-width="13" stroke-linecap="round"/>
     </g>
 
-    <!-- Diagonal geometric pencil (overlapping lower-right foreground) -->
-    <g transform="translate(352 288) rotate(36)">
-      <!-- Uniform hard graphic offset shadow -->
-      <g transform="translate(10 12)">
-        <path d="M-31 -126 C-31 -141 -18 -150 0 -150 C18 -150 31 -141 31 -126 L31 66 L0 138 L-31 66 Z"
-              fill="#0b0b0c" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+    <!-- Goose Quill Pen (balanced gently over right edge of the centered paper) -->
+    <g transform="translate(-8 6)">
+      <!-- Quill pen shadow over paper & background -->
+      <g transform="translate(10 14)" opacity="0.46">
+        <path d="M294 312
+                 L324 244
+                 C338 178, 370 118, 422 76
+                 C446 56, 470 48, 488 50
+                 C492 70, 484 100, 466 132
+                 L438 142
+                 L456 156
+                 C438 188, 414 218, 384 242
+                 L360 246
+                 L372 260
+                 C352 278, 330 292, 312 300
+                 L294 312 Z"
+              fill="#0A1228"/>
       </g>
 
-      <!-- Main pencil barrel (TextCraft Teal) -->
-      <rect x="-31" y="-82" width="62" height="148"
-            fill="#0E8A8A" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+      <!-- Outer feather plume with natural notches -->
+      <path d="M320 262
+               C332 190, 364 124, 418 76
+               C444 52, 470 42, 490 46
+               C494 68, 484 102, 464 136
+               L430 144
+               L452 162
+               C434 194, 408 224, 378 246
+               L352 248
+               L366 264
+               C350 276, 334 284, 318 288 Z"
+            fill="url(#featherPlume)" stroke="#0D152B" stroke-width="13" stroke-linejoin="round" stroke-linecap="round"/>
 
-      <!-- Center hexagonal facet ridge -->
-      <line x1="0" y1="-82" x2="0" y2="66"
-            stroke="#0b0b0c" stroke-width="11"/>
+      <!-- Subtle feather barb texture strokes -->
+      <path d="M392 132 L446 106" stroke="#8FA8DE" stroke-width="6" stroke-linecap="round"/>
+      <path d="M368 176 L422 158" stroke="#8FA8DE" stroke-width="6" stroke-linecap="round"/>
+      <path d="M348 218 L392 206" stroke="#8FA8DE" stroke-width="6" stroke-linecap="round"/>
 
-      <!-- Eraser cap -->
-      <path d="M-31 -108 L-31 -126 C-31 -141 -18 -150 0 -150 C18 -150 31 -141 31 -126 L31 -108 Z"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
+      <!-- Central curved rachis (quill spine) running from plume tip down to nib -->
+      <path d="M474 62 C418 120, 364 192, 308 286"
+            fill="none" stroke="#0D152B" stroke-width="11" stroke-linecap="round"/>
 
-      <!-- Metal ferrule band -->
-      <rect x="-31" y="-110" width="62" height="30"
-            fill="#efe9dc" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
-
-      <!-- Sharpened wood cone -->
-      <polygon points="-31,66 31,66 0,138"
-               fill="#efe9dc" stroke="#0b0b0c" stroke-width="14" stroke-linejoin="round"/>
-
-      <!-- Graphite tip -->
-      <polygon points="-13,108 13,108 0,138"
-               fill="#0b0b0c" stroke="#0b0b0c" stroke-width="6" stroke-linejoin="round"/>
+      <!-- Writing nib & indigo-inked tip touching the calligraphic stroke -->
+      <path d="M322 256 L340 272 L292 314 Z"
+            fill="#2B458F" stroke="#0D152B" stroke-width="11" stroke-linejoin="round"/>
+      <!-- Tiny ivory nib slit glint -->
+      <line x1="322" y1="272" x2="304" y2="296" stroke="#FAF6ED" stroke-width="4" stroke-linecap="round"/>
     </g>
   </g>
 </svg>

@@ -11,7 +11,7 @@ TextCraft follows ArtCraft's community application conventions (`AppKind::Commun
 | `tagline` | `Fast plain text and code editor in pure Rust` |
 | `repo` | `tzhaos/textcraft` |
 | `bundle` | `io.github.tzhaos.textcraft` |
-| `color` (sRGB) | `[14, 138, 138]` (`#0E8A8A`, Stationery Teal) |
+| `color` (sRGB) | `[43, 69, 143]` (`#2B458F`, Deep Indigo) |
 | `license` | `MIT OR Apache-2.0` |
 
 ## Official In-App Updater (`craft-update`)

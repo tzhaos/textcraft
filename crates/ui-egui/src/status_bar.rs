@@ -10,11 +10,21 @@ use textcraft_encoding::TextEncoding;
 use textcraft_engine::Command;
 use textcraft_syntax::available_languages;
 
+use crate::display::{hairline_stroke_width, snap_to_pixel, snap_to_pixel_center};
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt};
+use crate::notifications::paint_bell_glyph;
 use crate::palette::EditorPalette;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
+
+const NOTIF_BELL_RECT_KEY: &str = "textcraft_status_notif_bell_rect";
+
+/// Returns the last painted screen-space rect of the status-bar Notification Center bell button.
+#[must_use]
+pub fn notification_bell_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::NULL.with(NOTIF_BELL_RECT_KEY)))
+}
 
 const POPULAR_LANGUAGES: &[&str] = &[
     "Plain Text",
@@ -80,6 +90,12 @@ pub struct StatusBarSnapshot<'a> {
     pub macro_recording: bool,
     /// Transient status notification text (may be empty).
     pub status_note: &'a str,
+    /// Number of unread notifications in [`crate::notifications::NotificationCenter`].
+    pub unread_notifications: usize,
+    /// Whether the Notification Center drawer is currently open.
+    pub notification_drawer_open: bool,
+    /// Active background task progress (`Some(0.0..=1.0)` or `Some(-1.0)` indeterminate).
+    pub active_task_progress: Option<f32>,
 }
 
 /// User interaction emitted by the bottom status bar.
@@ -91,6 +107,8 @@ pub enum StatusBarEvent {
     ToggleWordWrap,
     /// Toggle Live Log Tail (`Tail -f`) on the active document.
     ToggleFollowTail,
+    /// Open or close the Notification Center drawer.
+    ToggleNotificationCenter,
 }
 
 const STATUS_BAR_HEIGHT: f32 = 32.0;
@@ -118,6 +136,11 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
     let mut event: Option<StatusBarEvent> = None;
 
     // Right-aligned status items (built right-to-left so caret width changes expand leftward with zero jitter).
+    if show_notification_bell_button(ui, &mut right_x, center_y, snap, palette) {
+        event = Some(StatusBarEvent::ToggleNotificationCenter);
+    }
+    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_TEXT_GAP, palette);
+
     let zoom_label = format!("{}%", snap.zoom_pct);
     paint_right_text(ui, &mut right_x, center_y, &zoom_label, 34.0, palette.text_muted);
     advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_PILL_GAP, palette);
@@ -136,7 +159,6 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
         &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: false },
         palette,
     );
-    show_codex_tooltip_placed(ui, &wrap_btn, tr("Toggle Word Wrap"), Some("Alt+Z"), TooltipPlacement::Above, palette);
     if wrap_btn.clicked() {
         event = Some(StatusBarEvent::ToggleWordWrap);
     }
@@ -191,13 +213,14 @@ fn format_caret_label(snap: &StatusBarSnapshot<'_>) -> String {
 }
 
 fn advance_sep(ui: &Ui, right_x: &mut f32, center_y: f32, gap_right: f32, gap_left: f32, palette: &EditorPalette) {
+    let ppp = ui.ctx().pixels_per_point();
     *right_x -= gap_right;
-    let sep_x = right_x.round() - 0.5;
+    let sep_x = snap_to_pixel_center(*right_x - 0.5, ppp);
     ui.painter().line_segment(
-        [egui::Pos2::new(sep_x, center_y - 6.0), egui::Pos2::new(sep_x, center_y + 6.0)],
-        egui::Stroke::new(1.0, palette.gutter_divider),
+        [egui::Pos2::new(sep_x, snap_to_pixel(center_y - 6.0, ppp)), egui::Pos2::new(sep_x, snap_to_pixel(center_y + 6.0, ppp))],
+        egui::Stroke::new(hairline_stroke_width(ppp), palette.gutter_divider),
     );
-    *right_x = right_x.round() - 1.0 - gap_left;
+    *right_x = snap_to_pixel(*right_x - 1.0 - gap_left, ppp);
 }
 
 struct PillBtnSpec<'a> {
@@ -236,12 +259,50 @@ fn paint_right_text(ui: &Ui, right_x: &mut f32, center_y: f32, text: &str, min_w
     ui.painter().galley(text_pos, galley, color);
 }
 
+fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, snap: &StatusBarSnapshot<'_>, palette: &EditorPalette) -> bool {
+    let pct_text = snap.active_task_progress.map(|p| if p >= 0.0 { format!("{}%", (p * 100.0).round() as u32) } else { String::from("…") });
+    let pct_galley =
+        pct_text.as_ref().map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.clone(), UiType::proportional(UiType::CHIP), palette.accent_text)));
+    let w = pct_galley.as_ref().map_or(26.0, |g| (26.0 + g.size().x + 4.0).round());
+    let h = STATUS_PILL_HEIGHT;
+    let rect = egui::Rect::from_min_size(egui::Pos2::new((*right_x - w).round(), (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
+    *right_x = rect.min.x;
+
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with(NOTIF_BELL_RECT_KEY), rect));
+    let resp = ui.interact(rect, ui.make_persistent_id("status_notif_bell_btn"), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Notifications")));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if snap.notification_drawer_open || resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, egui::Stroke::NONE);
+    }
+
+    let bell_center = egui::Pos2::new(rect.min.x + 13.0, rect.center().y);
+    let bell_ink = if snap.notification_drawer_open || snap.active_task_progress.is_some() {
+        palette.accent_solid
+    } else if resp.hovered() {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
+    paint_bell_glyph(ui.painter(), bell_center, 8.0, bell_ink);
+
+    if snap.unread_notifications > 0 && snap.active_task_progress.is_none() {
+        ui.painter().circle_filled(egui::Pos2::new(bell_center.x + 4.5, bell_center.y - 4.5), 3.0, palette.accent_solid);
+    }
+    if let Some(galley) = pct_galley {
+        let pos = egui::Pos2::new(rect.min.x + 23.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(pos, galley, palette.accent_text);
+    }
+
+    show_codex_tooltip_placed(ui, &resp, tr("Notifications"), None, TooltipPlacement::Above, palette);
+    resp.clicked()
+}
+
 fn show_language_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, lang: &str, palette: &EditorPalette) -> Option<Command> {
     let is_open = is_dropdown_open(ui.ctx(), "status_syntax_language");
     let btn = show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_lang_btn", text: lang, min_w: 0.0, active: is_open }, palette);
-    if !is_open {
-        show_codex_tooltip_placed(ui, &btn, tr("Syntax Language"), None, TooltipPlacement::Above, palette);
-    }
     if btn.clicked() {
         toggle_dropdown(ui.ctx(), "status_syntax_language");
     }
@@ -286,9 +347,6 @@ fn show_eol_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, eol: LineEndin
     let is_open = is_dropdown_open(ui.ctx(), "status_line_ending");
     let btn =
         show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_eol_btn", text: eol.label(), min_w: 0.0, active: is_open }, palette);
-    if !is_open {
-        show_codex_tooltip_placed(ui, &btn, tr("Line Ending"), None, TooltipPlacement::Above, palette);
-    }
     if btn.clicked() {
         toggle_dropdown(ui.ctx(), "status_line_ending");
     }
@@ -327,9 +385,6 @@ fn show_encoding_picker(
     let is_open = is_dropdown_open(ui.ctx(), "status_encoding");
     let btn =
         show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_enc_btn", text: enc.label(), min_w: 0.0, active: is_open }, palette);
-    if !is_open {
-        show_codex_tooltip_placed(ui, &btn, tr("File Encoding"), None, TooltipPlacement::Above, palette);
-    }
     if btn.clicked() {
         toggle_dropdown(ui.ctx(), "status_encoding");
     }
@@ -417,11 +472,10 @@ fn show_leading_items(
         } else {
             (egui::Color32::from_rgb(220, 246, 236), egui::Color32::from_rgb(112, 198, 168), egui::Color32::from_rgb(15, 108, 82))
         };
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_tail_chip", tr("TAIL"), fill, stroke, fg, true) {
-            show_codex_tooltip_placed(ui, &resp, tr("Following Live Log (Click to Stop)"), None, TooltipPlacement::Above, palette);
-            if resp.clicked() {
-                event = Some(StatusBarEvent::ToggleFollowTail);
-            }
+        if let Some(resp) = paint_chip(ui, &mut left_x, "status_tail_chip", tr("TAIL"), fill, stroke, fg, true)
+            && resp.clicked()
+        {
+            event = Some(StatusBarEvent::ToggleFollowTail);
         }
     }
     if snap.macro_recording {
@@ -430,9 +484,7 @@ fn show_leading_items(
         } else {
             (egui::Color32::from_rgb(254, 226, 226), egui::Color32::from_rgb(220, 92, 98), egui::Color32::from_rgb(168, 28, 36))
         };
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg, false) {
-            show_codex_tooltip_placed(ui, &resp, tr("Recording Macro"), Some("Ctrl+Shift+R"), TooltipPlacement::Above, palette);
-        }
+        let _ = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg, false);
     }
     if snap.read_only {
         let (fill, stroke, fg) = if palette.is_dark {
@@ -440,22 +492,11 @@ fn show_leading_items(
         } else {
             (egui::Color32::from_rgb(252, 242, 214), egui::Color32::from_rgb(225, 192, 118), egui::Color32::from_rgb(142, 92, 12))
         };
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_ro_chip", tr("Read-Only"), fill, stroke, fg, false) {
-            show_codex_tooltip_placed(
-                ui,
-                &resp,
-                tr("Document is Read-Only (toggle via Edit -> Read-Only Mode)"),
-                None,
-                TooltipPlacement::Above,
-                palette,
-            );
-        }
+        let _ = paint_chip(ui, &mut left_x, "status_ro_chip", tr("Read-Only"), fill, stroke, fg, false);
     }
     if snap.large_file {
         let (fill, stroke, fg) = (palette.accent_soft, palette.caret, palette.accent_text);
-        if let Some(resp) = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg, false) {
-            show_codex_tooltip_placed(ui, &resp, tr("Large File Protection Mode active (>16 MiB)"), None, TooltipPlacement::Above, palette);
-        }
+        let _ = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg, false);
     }
     if snap.bookmark_count > 0 && left_x + 40.0 < left_limit {
         let bm_s = snap.bookmark_count.to_string();

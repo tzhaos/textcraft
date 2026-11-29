@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use textcraft_buffer::LineEnding;
 use textcraft_encoding::TextEncoding;
 
+use crate::display::{RefreshRateMode, UiScalePref};
 use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::i18n::LanguagePref;
 use crate::shortcuts::KeymapConfig;
@@ -125,6 +126,14 @@ pub struct AppPreferences {
     pub external_change_policy: ExternalChangePolicy,
     /// Automatically check GitHub Releases for updates in the background on startup.
     pub auto_check_updates: bool,
+    /// UI scaling override layered cleanly on top of the OS per-monitor DPI.
+    pub ui_scale: UiScalePref,
+    /// Adaptive presentation & animation pacing profile (`Adaptive`, `UltraSmooth`, `PowerSaver`).
+    pub refresh_rate_mode: RefreshRateMode,
+    /// Enable frame-rate-independent smooth kinetic scrolling and line-jump easing.
+    pub smooth_scrolling: bool,
+    /// Snap text rows, carets, borders, and 1px hairlines to the physical pixel grid at every DPI.
+    pub pixel_sharp_rendering: bool,
 }
 
 impl Default for AppPreferences {
@@ -141,6 +150,10 @@ impl Default for AppPreferences {
             drag_to_split: true,
             external_change_policy: ExternalChangePolicy::Prompt,
             auto_check_updates: true,
+            ui_scale: UiScalePref::Auto,
+            refresh_rate_mode: RefreshRateMode::Adaptive,
+            smooth_scrolling: true,
+            pixel_sharp_rendering: true,
         }
     }
 }
@@ -211,7 +224,7 @@ impl Default for PersistedSettings {
             font_size: 14.0,
             font_family: String::from("System Default"),
             line_height_scale: 1.48,
-            accent_preset: String::from("Monochrome"),
+            accent_preset: String::from("Deep Indigo"),
             ui_density: String::from("Compact"),
             language: String::from("system"),
             show_whitespace: false,
@@ -317,6 +330,9 @@ impl PersistedSettings {
             tab_width: self.tab_width.clamp(1, 16),
             expand_tabs: self.expand_tabs,
             large_file_threshold_mib: self.large_file_threshold_mib.clamp(4, 128),
+            smooth_scrolling: self.prefs.smooth_scrolling,
+            pixel_sharp_rendering: self.prefs.pixel_sharp_rendering,
+            refresh_rate_mode: self.prefs.refresh_rate_mode,
         }
     }
 

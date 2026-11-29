@@ -13,7 +13,6 @@ use textcraft_search::{DiffLine, DiffTag, InlineSegment, SideBySideDiff, diff_te
 
 use crate::i18n::{tr, tr_fmt};
 use crate::palette::EditorPalette;
-use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 
 /// Presentation mode of the built-in diff viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,13 +171,11 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
         let _ = Divider::vertical().show(ui);
         let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
             let prev_btn = Button::new(tr("Prev")).variant(Variant::GHOST).show(ui);
-            show_codex_tooltip_placed(ui, &prev_btn.response, tr("Previous Hunk"), Some("Shift+F7"), TooltipPlacement::Below, palette);
             if prev_btn.clicked() {
                 jump_dir = Some(false);
             }
             let _ = Text::new(hunk_label.clone()).shade(Shade::Muted).show(ui);
             let next_btn = Button::new(tr("Next")).variant(Variant::GHOST).show(ui);
-            show_codex_tooltip_placed(ui, &next_btn.response, tr("Next Hunk"), Some("F7"), TooltipPlacement::Below, palette);
             if next_btn.clicked() {
                 jump_dir = Some(true);
             }
@@ -186,12 +183,10 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
 
         let _ = Divider::vertical().show(ui);
         let swap_btn = Button::new(tr("Swap")).variant(Variant::GHOST).show(ui);
-        show_codex_tooltip_placed(ui, &swap_btn.response, tr("Swap Left and Right"), None, TooltipPlacement::Below, palette);
         if swap_btn.clicked() {
             swap_clicked = true;
         }
         let close_btn = Button::new(tr("Close")).variant(Variant::GHOST).show(ui);
-        show_codex_tooltip_placed(ui, &close_btn.response, tr("Close Diff View"), Some("Esc"), TooltipPlacement::Below, palette);
         if close_btn.clicked() {
             close_clicked = true;
         }

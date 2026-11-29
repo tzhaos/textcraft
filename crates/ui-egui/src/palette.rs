@@ -227,12 +227,12 @@ impl EditorPalette {
         let control_hover_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(233, 236, 241) };
         let control_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.16) } else { Color32::from_rgb(220, 224, 231) };
 
-        // Default UI chrome accent is a restrained Codex/Linear/ChatGPT monochrome charcoal (light)
-        // or soft off-white (dark), while optional curated low-saturation swatches override cleanly.
+        // Default UI chrome accent is Deep Indigo (`#2B458F`), softened slightly on dark surfaces
+        // for crisp luminance balance while preserving full WCAG AA contrast for white foreground ink.
         let accent_solid = match ui_accent {
             Some([r, g, b]) => {
                 let raw = Color32::from_rgb(r, g, b);
-                if is_dark { blend_rgb(raw, Color32::WHITE, 0.16) } else { raw }
+                if is_dark { blend_rgb(raw, Color32::from_rgb(176, 198, 255), 0.28) } else { raw }
             }
             None => {
                 if is_dark {

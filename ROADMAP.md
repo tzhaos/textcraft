@@ -54,7 +54,14 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 
 ## v1.0 — General Availability (Complete)
 - [x] Final full-matrix QA (`xtask ci`, `xtask bench`, 14-scenario Light/Dark/High-Contrast/Zh visual & AccessKit audit)
-- [x] Local & CI Windows x64 MSI + Portable ZIP, macOS Universal DMG, Linux x86_64 tar.gz release verification & `v1.0.0` GA tag
+- [x] Local & CI Windows x64 MSI + Portable ZIP release verification & `v1.0.0` GA tag
+
+## v1.1 — Deep Indigo Quill Identity, Adaptive DPI/Hz, Search Studio & Notification Center (Complete)
+- [x] Deep Indigo (`#2B458F`) default accent & optically centered curled-paper + goose-quill app icon
+- [x] Adaptive per-monitor DPI & 60–240+ Hz fluidity engine with pixel-sharp snapping & kinetic smooth scrolling
+- [x] Centered movable modeless 5-tab Search / Replace / Mark / Compare / In-Files Studio
+- [x] Unified Notification Center (Toast stack + status-bar bell drawer) & real-time `MB / MB · %` `craft-update` download progress UX
+- [x] Button tooltip declutter, ArtCraft-aligned README visual gallery, and streamlined Windows-only Release CI
 
 ---
 

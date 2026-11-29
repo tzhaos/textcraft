@@ -4,6 +4,8 @@
 use egui::epaint::PathShape;
 use egui::{Color32, Context, FontId, Id, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
+use crate::display::{adaptive_corner_segments, hairline_stroke_width, snap_rect_to_pixels, snap_to_pixel, snap_to_pixel_center};
+
 /// Unified proportional typography scale calibrated for crisp CJK + Latin UI legibility.
 pub struct UiType;
 
@@ -48,33 +50,37 @@ impl UiRadius {
     pub const CARD: f32 = 12.0;
 }
 
-/// Paints a high-resolution anti-aliased rounded rectangle (16 arc segments per corner, <0.02px
-/// chord deviation) to eliminate the polygonal faceting of `egui`'s default coarse corner tessellation.
+/// Paints a DPI-adaptive high-resolution anti-aliased rounded rectangle (12–24 arc segments per
+/// corner scaled to physical pixel radius, snapped to physical pixel edges) to eliminate polygonal
+/// faceting and fractional-DPI edge blur across 100%–250% displays.
 pub fn paint_smooth_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32, stroke: Stroke) {
-    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_to_pixels(rect, ppp);
+    let crisp_stroke = if stroke.width > 0.0 && stroke.width <= 1.05 { Stroke::new(hairline_stroke_width(ppp), stroke.color) } else { stroke };
+    let r = radius.clamp(0.0, snapped.width().min(snapped.height()) * 0.5);
     if r <= 0.5 {
-        painter.rect_filled(rect, 0.0, fill);
-        if stroke.width > 0.0 {
-            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+        painter.rect_filled(snapped, 0.0, fill);
+        if crisp_stroke.width > 0.0 {
+            painter.rect_stroke(snapped, 0.0, crisp_stroke, StrokeKind::Inside);
         }
         return;
     }
-    const SEGMENTS_PER_CORNER: usize = 16;
-    let mut pts = Vec::with_capacity((SEGMENTS_PER_CORNER + 1) * 4);
+    let segments = adaptive_corner_segments(r, ppp);
+    let mut pts = Vec::with_capacity((segments + 1) * 4);
     let corners = [
-        (Pos2::new(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0),
-        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0, std::f32::consts::FRAC_PI_2),
-        (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
-        (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, std::f32::consts::PI + std::f32::consts::FRAC_PI_2),
+        (Pos2::new(snapped.max.x - r, snapped.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (Pos2::new(snapped.max.x - r, snapped.max.y - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (Pos2::new(snapped.min.x + r, snapped.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (Pos2::new(snapped.min.x + r, snapped.min.y + r), std::f32::consts::PI, std::f32::consts::PI + std::f32::consts::FRAC_PI_2),
     ];
     for (center, start_angle, end_angle) in corners {
-        for i in 0..=SEGMENTS_PER_CORNER {
-            let t = i as f32 / SEGMENTS_PER_CORNER as f32;
+        for i in 0..=segments {
+            let t = i as f32 / segments as f32;
             let angle = start_angle + (end_angle - start_angle) * t;
             pts.push(Pos2::new(center.x + r * angle.cos(), center.y + r * angle.sin()));
         }
     }
-    painter.add(PathShape::convex_polygon(pts, fill, stroke));
+    painter.add(PathShape::convex_polygon(pts, fill, crisp_stroke));
 }
 
 /// Paints a crisp monochrome vector checkmark centered at `center`.
@@ -101,20 +107,22 @@ pub fn paint_down_chevron(painter: &egui::Painter, center: Pos2, color: Color32)
     painter.line_segment([Pos2::new(center.x, center.y + 2.2), Pos2::new(center.x + 3.6, center.y - 1.6)], stroke);
 }
 
-/// Paints an optically centered vector minus (`−`) glyph with zero font-baseline drift.
+/// Paints an optically centered vector minus (`−`) glyph snapped to physical pixel centers.
 pub fn paint_minus_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let ppp = painter.pixels_per_point();
     let stroke = Stroke::new(1.5, color);
-    let y = center.y.round() + 0.5;
-    painter.line_segment([Pos2::new((center.x - 4.5).round(), y), Pos2::new((center.x + 4.5).round(), y)], stroke);
+    let y = snap_to_pixel_center(center.y, ppp);
+    painter.line_segment([Pos2::new(snap_to_pixel(center.x - 4.5, ppp), y), Pos2::new(snap_to_pixel(center.x + 4.5, ppp), y)], stroke);
 }
 
-/// Paints an optically centered vector plus (`+`) glyph with zero font-baseline drift.
+/// Paints an optically centered vector plus (`+`) glyph snapped to physical pixel centers.
 pub fn paint_plus_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let ppp = painter.pixels_per_point();
     let stroke = Stroke::new(1.5, color);
-    let cx = center.x.round() + 0.5;
-    let cy = center.y.round() + 0.5;
-    painter.line_segment([Pos2::new((center.x - 4.5).round(), cy), Pos2::new((center.x + 4.5).round(), cy)], stroke);
-    painter.line_segment([Pos2::new(cx, (center.y - 4.5).round()), Pos2::new(cx, (center.y + 4.5).round())], stroke);
+    let cx = snap_to_pixel_center(center.x, ppp);
+    let cy = snap_to_pixel_center(center.y, ppp);
+    painter.line_segment([Pos2::new(snap_to_pixel(center.x - 4.5, ppp), cy), Pos2::new(snap_to_pixel(center.x + 4.5, ppp), cy)], stroke);
+    painter.line_segment([Pos2::new(cx, snap_to_pixel(center.y - 4.5, ppp)), Pos2::new(cx, snap_to_pixel(center.y + 4.5, ppp))], stroke);
 }
 
 /// Paints a crisp monochrome counter-clockwise reset arrow centered at `center`.

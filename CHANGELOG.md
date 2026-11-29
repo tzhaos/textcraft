@@ -3,6 +3,18 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.1.0] - 2026-11-30
+
+### Added
+- **Deep Indigo Identity & Curled-Paper Quill Icon**: switched default accent to Deep Indigo (`#2B458F`) with dark-surface luminance tuning, and redesigned the pure-Rust SVG / multi-resolution `.ico` app icon into an optically centered deep-indigo tile featuring a gently curled parchment sheet and goose quill pen writing ink.
+- **Adaptive Per-Monitor DPI & Refresh-Rate Engine**: live `eframe::ViewportHooks` monitor DPI & Hz telemetry, physical-pixel snapping (`snap_to_pixel`, hairline strokes, adaptive corner tessellation), refresh-rate-adaptive `wgpu` surface latency, frame-rate-independent kinetic smooth scrolling, and **Settings -> Appearance -> Display & Fluidity**.
+- **Centered Movable 5-Tab Search / Replace / Mark / Compare / In-Files Studio**: replaced the top-right corner bar with a centered, draggable, modeless floating studio supporting search/replace history dropdowns, Normal / Extended (`\n`) / Regex mode selector, `Alt+Enter` Select All Matches as Multi-Cursors, Copy Matches, Preserve Case replace, Replace in All Open Tabs, Bookmark / Clear / Extract / Copy / Keep / Delete matching lines, 1-click Compare (vs Disk, Open Tab, Split Panes, or File Picker), and integrated parallel Find in Files.
+- **Unified Notification System & Real-Time Update Progress UX**: standalone `NotificationCenter` combining a bottom-right floating Toast stack (max 3 live cards, hover pauses auto-dismiss, determinate/indeterminate Deep Indigo progress bars, inline action buttons) with a status-bar bell Notification Center drawer; rewired `craft-update` to stream live byte-accurate `MB / MB · %` download progress, cancellation (`Stop`), SHA-256 verification status, ready-to-restart cards, and clear error/retry states without modal blocking.
+
+### Changed
+- **Button Tooltip Hygiene**: removed redundant hover tooltips from self-descriptive text buttons while keeping tooltips strictly on icon-only buttons, cryptic 2-character symbols (`Aa`/`ab`), and truncated error readouts.
+- **ArtCraft-Style README & Windows-Only Release Pipeline**: aligned `README.md` with ArtCraft sibling apps (`docs/images/` visual tour gallery, centered hero, `flat-square` badges) and streamlined `.github/workflows/release.yml` strictly to Windows x64 MSI + Portable ZIP + `SHA256SUMS.txt`.
+
 ## [1.0.0] - 2026-11-30
 
 ### General Availability
