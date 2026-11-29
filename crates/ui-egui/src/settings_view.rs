@@ -1,14 +1,15 @@
 //! First-class Settings tab (`Ctrl+,`) featuring a two-column navigation layout,
 //! left-aligned labels with right-aligned native `craft-ui` controls (`Select`, `Switch`, `Button`, `Badge`).
 
+use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, ThemeId, Variant, builtins};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Switch;
-use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Badge, Divider, Shade, Text};
 use craft_ui::layout_components::Row;
-use craft_ui::pickers::Select;
+use craft_ui::menu::{Menu, MenuItem};
 use egui::{Align, CornerRadius, FontId, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 use textcraft_engine::DocumentId;
 use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus};
@@ -243,18 +244,46 @@ fn switch_setting_row(ui: &mut Ui, id: &str, title: &'static str, description: &
     (next != current).then_some(next)
 }
 
+fn dropdown_setting_row(
+    ui: &mut Ui,
+    menu_title: &'static str,
+    title: &str,
+    description: &str,
+    options: &[String],
+    current_idx: usize,
+    room_for: &'static str,
+) -> Option<usize> {
+    let current_label = options.get(current_idx).cloned().unwrap_or_default();
+    let mut picked = None;
+    setting_row(ui, title, description, |ui| {
+        let trigger = Button::new(current_label).trailing_icon(IconId::new("chevron_down")).variant(Variant::SECONDARY).room_for(room_for).show(ui);
+        let _ = Menu::new(menu_title).values().opened_by(&trigger.response, Trigger::Press).show(ui, |ui, _| {
+            for (idx, label) in options.iter().enumerate() {
+                if MenuItem::new(label.clone()).radio_mark(idx == current_idx).show(ui).ran && idx != current_idx {
+                    picked = Some(idx);
+                }
+            }
+        });
+    });
+    picked
+}
+
 fn render_appearance_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec<SettingsAction>) {
-    let mode_entries = [Entry::new(0u8, "System"), Entry::new(1u8, "Light"), Entry::new(2u8, "Dark")];
-    let current_mode: u8 = match snap.mode {
+    let mode_labels = vec![String::from("System"), String::from("Light"), String::from("Dark")];
+    let current_mode: usize = match snap.mode {
         ModeChoice::System => 0,
         ModeChoice::Light => 1,
         ModeChoice::Dark => 2,
     };
-    let mut picked_mode = current_mode;
-    setting_row(ui, "Color Mode", "Choose Light, Dark, or follow the operating system.", |ui| {
-        let _ = Select::new("Color Mode", Bind::bound(&mut picked_mode), &mode_entries).id_salt("settings_color_mode").show(ui);
-    });
-    if picked_mode != current_mode {
+    if let Some(picked_mode) = dropdown_setting_row(
+        ui,
+        "Color Mode",
+        "Color Mode",
+        "Choose Light, Dark, or follow the operating system.",
+        &mode_labels,
+        current_mode,
+        "System",
+    ) {
         let mode = match picked_mode {
             1 => ModeChoice::Light,
             2 => ModeChoice::Dark,
@@ -264,13 +293,17 @@ fn render_appearance_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut
     }
 
     let all_themes = builtins();
-    let theme_entries: Vec<Entry<usize>> = all_themes.iter().enumerate().map(|(idx, t)| Entry::new(idx, t.name.clone())).collect();
+    let theme_labels: Vec<String> = all_themes.iter().map(|t| t.name.clone()).collect();
     let current_theme = all_themes.iter().position(|t| t.id == snap.theme_id).unwrap_or(0);
-    let mut picked_theme = current_theme;
-    setting_row(ui, "ArtCraft Suite Theme", "Shared palette synced live with other ArtCraft applications.", |ui| {
-        let _ = Select::new("Suite Theme", Bind::bound(&mut picked_theme), &theme_entries).id_salt("settings_suite_theme").show(ui);
-    });
-    if picked_theme != current_theme {
+    if let Some(picked_theme) = dropdown_setting_row(
+        ui,
+        "Suite Theme",
+        "ArtCraft Suite Theme",
+        "Shared palette synced live with other ArtCraft applications.",
+        &theme_labels,
+        current_theme,
+        "VectorCraft Modern",
+    ) {
         actions.push(SettingsAction::PickTheme(picked_theme));
     }
 
@@ -301,14 +334,19 @@ fn render_editor_section(ui: &mut Ui, snap: &SettingsSnapshot, actions: &mut Vec
         });
     });
 
-    let tab_entries = [Entry::new(2usize, "2 spaces"), Entry::new(4usize, "4 spaces"), Entry::new(8usize, "8 spaces")];
-    let current_tab = snap.editor.tab_width;
-    let mut picked_tab = current_tab;
-    setting_row(ui, "Tab Width", "Number of spaces displayed per indentation stop.", |ui| {
-        let _ = Select::new("Tab Width", Bind::bound(&mut picked_tab), &tab_entries).id_salt("settings_tab_width").show(ui);
-    });
-    if picked_tab != current_tab {
-        actions.push(SettingsAction::SetTabWidth(picked_tab));
+    let tab_values = [2usize, 4, 8];
+    let tab_labels = vec![String::from("2 spaces"), String::from("4 spaces"), String::from("8 spaces")];
+    let current_tab_idx = tab_values.iter().position(|&w| w == snap.editor.tab_width).unwrap_or(1);
+    if let Some(picked) = dropdown_setting_row(
+        ui,
+        "Tab Width",
+        "Tab Width",
+        "Number of spaces displayed per indentation stop.",
+        &tab_labels,
+        current_tab_idx,
+        "4 spaces",
+    ) {
+        actions.push(SettingsAction::SetTabWidth(tab_values[picked]));
     }
 
     if let Some(wrap) =
