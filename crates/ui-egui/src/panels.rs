@@ -21,6 +21,7 @@ use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighligh
 use crate::i18n::{tr, tr_fmt};
 use crate::palette::EditorPalette;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip, show_codex_tooltip_placed};
+use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 
 /// State for the floating Find & Replace overlay.
 #[derive(Default)]
@@ -228,7 +229,7 @@ fn find_chevron_toggle(ui: &mut Ui, height: f32, glyph: FindGlyph, palette: &Edi
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Toggle Replace"));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        ui.painter().rect_filled(rect, CornerRadius::same(5), palette.hover_bg);
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
     }
     paint_find_glyph(ui.painter(), rect.center(), glyph, palette.text_muted);
     show_codex_tooltip_placed(ui, &resp, tr("Toggle Replace"), Some("Ctrl+H"), TooltipPlacement::Below, palette);
@@ -264,6 +265,9 @@ fn show_find_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32, pa
                         .desired_width(text_w)
                         .font(FontId::proportional(13.5)),
                 );
+                ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    node.set_label(tr("Find"));
+                });
                 if state.focus_query {
                     resp.request_focus();
                     state.focus_query = false;
@@ -314,6 +318,9 @@ fn show_replace_input_box(ui: &mut Ui, state: &mut FindReplaceState, width: f32,
                         .desired_width(ui.available_width())
                         .font(FontId::proportional(13.5)),
                 );
+                ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    node.set_label(tr("Replace"));
+                });
                 if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     submitted = true;
                 }
@@ -354,11 +361,10 @@ fn inline_option_chrome(ui: &mut Ui, active: bool, label: &str, palette: &Editor
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     if active {
-        ui.painter().rect_filled(rect, CornerRadius::same(4), palette.accent_soft);
         let edge = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 150);
-        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, edge), StrokeKind::Inside);
+        paint_smooth_rounded_rect(ui.painter(), rect, 4.0, palette.accent_soft, Stroke::new(1.0, edge));
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(4), palette.hover_bg);
+        paint_smooth_rounded_rect(ui.painter(), rect, 4.0, palette.hover_bg, Stroke::NONE);
     }
     let ink = if active { palette.accent_text } else { palette.text_muted };
     (rect, resp, ink)
@@ -422,7 +428,7 @@ fn find_icon_button(ui: &mut Ui, glyph: FindGlyph, tooltip: &str, shortcut: Opti
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        ui.painter().rect_filled(rect, CornerRadius::same(6), palette.hover_bg);
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
     }
     let ink = if enabled {
         if resp.hovered() { palette.text_normal } else { palette.text_muted }
@@ -526,11 +532,13 @@ fn soft_toggle_button(ui: &mut Ui, label: &str, active: &mut bool, tooltip: &str
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), fill);
-    if *active {
+    let stroke = if *active {
         let edge = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 140);
-        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-    }
+        Stroke::new(1.0, edge)
+    } else {
+        Stroke::NONE
+    };
+    paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, fill, stroke);
     let text_pos = Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
     painter.galley(text_pos, galley, text_color);
 

@@ -239,6 +239,7 @@ fn render_nav_group_label(ui: &mut Ui, label: &str, palette: &EditorPalette) {
 fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsSection, palette: &EditorPalette) {
     let is_active = *active == section;
     let (item_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_HEIGHT), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, is_active, section.title()));
     let hovered = resp.hovered();
 
     let active_fill = if palette.is_dark {
@@ -363,9 +364,9 @@ fn card_setting_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, titl
     ui.allocate_ui_with_layout(Vec2::new(row_w, 0.0), Layout::left_to_right(Align::Center), |ui| {
         let label_w = (row_w * 0.58).clamp(180.0, 420.0);
         ui.allocate_ui_with_layout(Vec2::new(label_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(title_owned).size(13.5).color(palette.text_normal)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(title_owned).size(13.5).color(palette.text_normal)).wrap().selectable(false));
             ui.add_space(3.0);
-            ui.add(egui::Label::new(egui::RichText::new(desc_owned).size(12.5).color(palette.text_muted)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(desc_owned).size(12.5).color(palette.text_muted)).wrap().selectable(false));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
@@ -412,12 +413,11 @@ fn render_soft_switch(ui: &mut Ui, id: &str, label: &str, checked: bool, palette
     };
     let on_track = palette.caret;
     let track_fill = blend_rgb(off_track, on_track, t);
-    let radius = CornerRadius::same(11);
 
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, track_fill);
+    paint_smooth_rounded_rect(painter, rect, 11.0, track_fill, Stroke::NONE);
     if resp.has_focus() {
-        painter.rect_stroke(rect.expand(1.5), CornerRadius::same(12), Stroke::new(1.5, palette.caret), egui::StrokeKind::Outside);
+        paint_smooth_rounded_rect(painter, rect.expand(1.5), 12.0, Color32::TRANSPARENT, Stroke::new(1.5, palette.caret));
     }
 
     let thumb_radius = 8.5f32;

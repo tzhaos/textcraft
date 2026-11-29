@@ -34,7 +34,7 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Built-in Side-by-Side & Unified Diff View**: 1-click compare against another tab, file on disk (unsaved changes), or split panes; synchronized scrolling, inline character-level highlights, next/prev hunk jump (`F7`/`Shift+F7`)
 - [x] **Multi-Threaded Background Find-in-Files**: non-blocking parallel directory search with glob include/exclude filters (`*.rs, !target/**`) and live streaming results
 - [x] **Log & Line Filtering Tools**: Bookmark All Matches, Filter Matching Lines, and Extract Matching Lines to a new tab
-- [x] **Command Palette (`Ctrl+Shift+P`) & Collapsible Workspace File Tree**
+- [x] **Command Palette (`Ctrl+Shift+P`)** *(pure-editor focus — zero workspace file tree clutter)*
 
 ## P1.5 (v0.5 — Stage C) — Windows Native Integration & ArtCraft Identity (Complete)
 > *True drop-in Windows Notepad replacement with zero background tray residency.*

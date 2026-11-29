@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority, EditEvent, SelectionChange, keyed};
 use craft_ui::contract::{CollectionEvent, ReorderRule, RowPreview, ShowCollection as _};
 use craft_ui::tabs::{Tab, TabStrip};
-use egui::{Align2, Area, Color32, CornerRadius, FontId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
+use egui::{Align2, Area, Color32, FontId, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use textcraft_engine::{Document, DocumentId};
 use textcraft_search::MatchSpan;
 
@@ -21,6 +21,7 @@ use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed, show_codex_tooltip_rect};
+use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
 const TAB_BAR_HEIGHT: f32 = 32.0;
@@ -678,12 +679,10 @@ fn paint_drop_zone_preview(ctx: &egui::Context, zone: DropZone, palette: &Editor
         .show(ctx, |ui| {
             let painter = ui.painter();
             let inset = rect.shrink(3.0);
-            painter.rect_filled(inset, CornerRadius::same(6), fill);
-            painter.rect_stroke(inset, CornerRadius::same(6), Stroke::new(2.0, palette.caret), StrokeKind::Inside);
+            paint_smooth_rounded_rect(painter, inset, UiRadius::SM, fill, Stroke::new(2.0, palette.caret));
 
             let badge_rect = Rect::from_center_size(inset.center(), Vec2::new(116.0, 28.0));
-            painter.rect_filled(badge_rect, CornerRadius::same(6), badge_bg);
-            painter.rect_stroke(badge_rect, CornerRadius::same(6), Stroke::new(1.0, palette.caret), StrokeKind::Inside);
+            paint_smooth_rounded_rect(painter, badge_rect, UiRadius::SM, badge_bg, Stroke::new(1.0, palette.caret));
             painter.text(badge_rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), palette.text_normal);
         });
     ctx.move_to_top(overlay.response.layer_id);
@@ -941,7 +940,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         plus_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("New Tab")));
         if plus_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(plus_rect, CornerRadius::same(6), palette.hover_bg);
+            paint_smooth_rounded_rect(ui.painter(), plus_rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
         }
         let ink = if plus_resp.hovered() { palette.text_normal } else { palette.text_muted };
         let c = plus_rect.center();

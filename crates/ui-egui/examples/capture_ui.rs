@@ -136,7 +136,7 @@ fn main() -> ExitCode {
     // 7. Stage B: Fuzzy Command Palette overlay over pure editor workspace.
     driver.app_mut().close_diff_for_automation();
     driver.app_mut().open_command_palette_for_automation("split");
-    let palette_report = match driver.capture_png(&out_dir.join("07_tree_and_palette.png")) {
+    let palette_report = match driver.capture_png(&out_dir.join("07_command_palette.png")) {
         Ok(r) => r,
         Err(err) => {
             eprintln!("capture palette failed: {err}");
@@ -177,10 +177,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _ = settings_zh_report;
+
+    // 11. Popup regression check: open TitleBar `文件` dropdown menu in Light Chinese UI.
+    driver.click_at(34.0, 17.0);
+    let menu_popup_report = match driver.capture_png(&out_dir.join("11_menu_popup_zh_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture menu popup failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     println!(
-        "Captured 8 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, tree_palette={}, settings={}",
+        "Captured 11 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}",
         out_dir.display(),
         dark_report.violations.len(),
         light_report.violations.len(),
@@ -189,11 +198,26 @@ fn main() -> ExitCode {
         split_report.violations.len(),
         diff_report.violations.len(),
         palette_report.violations.len(),
-        settings_report.violations.len()
+        settings_report.violations.len(),
+        settings_editor_report.violations.len(),
+        settings_zh_report.violations.len(),
+        menu_popup_report.violations.len()
     );
 
     let combined = serde_json::json!({
-        "scenarios": [dark_report, light_report, hc_report, edit_report, split_report, diff_report, palette_report, settings_report],
+        "scenarios": [
+            dark_report,
+            light_report,
+            hc_report,
+            edit_report,
+            split_report,
+            diff_report,
+            palette_report,
+            settings_report,
+            settings_editor_report,
+            settings_zh_report,
+            menu_popup_report
+        ],
     });
     if let Ok(json_text) = serde_json::to_string_pretty(&combined) {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);
