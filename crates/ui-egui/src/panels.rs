@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use craft_behavior::IconId;
 use craft_theme::{Variant, variant::Tone};
-use craft_ui::buttons::{Button, FILLED, IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Elide, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -121,10 +121,9 @@ pub fn show_find_replace_overlay(
                         if Button::new("Next").variant(Variant::GHOST).tooltip("Next Match (Enter)").show(ui).clicked() {
                             event = Some(FindReplaceEvent::Next);
                         }
-                        let _ = ToggleButton::new("Replace", Bind::bound(&mut state.show_replace))
-                            .variant(FILLED)
-                            .tooltip("Show Replace controls")
-                            .show(ui);
+                        if soft_toggle_button(ui, "Replace", &mut state.show_replace, "Show Replace controls", palette) {
+                            // Toggled Replace row visibility.
+                        }
 
                         if IconButton::new(IconId::new("close")).label("Close Find").tooltip("Close (Esc)").show(ui).clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape))
@@ -134,22 +133,10 @@ pub fn show_find_replace_overlay(
                     });
 
                     let _ = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        if !ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive))
-                            .variant(FILLED)
-                            .tooltip("Match case")
-                            .show(ui)
-                            .events
-                            .is_empty()
-                        {
+                        if soft_toggle_button(ui, "Aa", &mut state.options.case_sensitive, "Match case", palette) {
                             event = Some(FindReplaceEvent::Recompute);
                         }
-                        if !ToggleButton::new("Word", Bind::bound(&mut state.options.whole_word))
-                            .variant(FILLED)
-                            .tooltip("Match whole word")
-                            .show(ui)
-                            .events
-                            .is_empty()
-                        {
+                        if soft_toggle_button(ui, "Word", &mut state.options.whole_word, "Match whole word", palette) {
                             event = Some(FindReplaceEvent::Recompute);
                         }
                         let mode_label = match state.options.mode {
@@ -233,6 +220,47 @@ pub fn show_find_replace_overlay(
     ctx.move_to_top(modal.response.layer_id);
 
     event
+}
+
+/// Renders a clean soft-filled rounded-rectangle toggle button matching TextCraft's `PushButtonLook::Filled`
+/// buttons with zero harsh dark border at rest and a soft accent-blue highlight when active.
+fn soft_toggle_button(ui: &mut Ui, label: &str, active: &mut bool, tooltip: &str, palette: &EditorPalette) -> bool {
+    let font = egui::FontId::proportional(13.0);
+    let text_color = if *active { palette.accent_text } else { palette.text_normal };
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, text_color));
+    let width = (galley.size().x + 20.0).max(36.0);
+    let height = 26.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *active, label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let fill = if *active {
+        palette.accent_soft
+    } else if resp.hovered() {
+        palette.hover_bg
+    } else if palette.is_dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    } else {
+        Color32::from_rgb(232, 234, 239)
+    };
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(8), fill);
+    if *active {
+        let edge = Color32::from_rgba_unmultiplied(palette.caret.r(), palette.caret.g(), palette.caret.b(), 140);
+        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    }
+    let text_pos = Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
+    painter.galley(text_pos, galley, text_color);
+
+    let clicked = resp.clicked();
+    let _ = resp.on_hover_text(tooltip);
+    if clicked {
+        *active = !*active;
+    }
+    clicked
 }
 
 /// State for the quick Go-to-Line popup (`Ctrl+G`).
@@ -384,8 +412,9 @@ pub fn show_find_in_files_panel(ui: &mut Ui, state: &mut FindInFilesState) -> Op
             if glob_resp.submitted && !state.searching {
                 event = Some(FindInFilesEvent::RunSearch);
             }
-            let _ = ToggleButton::new("Aa", Bind::bound(&mut state.options.case_sensitive)).tooltip("Match case").show(ui);
-            let _ = ToggleButton::new("Word", Bind::bound(&mut state.options.whole_word)).tooltip("Match whole word").show(ui);
+            let fif_palette = EditorPalette::resolve_from_ui(ui);
+            let _ = soft_toggle_button(ui, "Aa", &mut state.options.case_sensitive, "Match case", &fif_palette);
+            let _ = soft_toggle_button(ui, "Word", &mut state.options.whole_word, "Match whole word", &fif_palette);
             let mode_label = match state.options.mode {
                 SearchMode::Literal => "Literal",
                 SearchMode::Extended => r"Extended (\n)",

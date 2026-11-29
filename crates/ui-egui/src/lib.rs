@@ -10,6 +10,7 @@ pub mod command_palette;
 pub mod context_menus;
 pub mod diagnostics;
 pub mod diff_view;
+pub mod dropdown;
 pub mod editor_view;
 pub mod file_tree;
 pub mod fonts;
@@ -36,7 +37,7 @@ use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId, Variant, builtins};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton, PushButtonLook};
-use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{BodyCx, Gap, MoveBandCursor, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::list::CommandHighlight;
@@ -66,6 +67,7 @@ use crate::command_palette::{CommandPaletteState, PaletteCommand, show_command_p
 use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextAction, reveal_in_file_explorer};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
+use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::file_tree::{FileTreeEvent, FileTreeState, show_file_tree_sidebar};
 use crate::palette::EditorPalette;
@@ -1881,6 +1883,7 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     };
     let stats_label = format!("{lines} lines · {chars} chars");
     let zoom_label = format!("{zoom}%");
+    let palette = EditorPalette::resolve_from_ui(ui);
 
     let _ = Bar::new("Status", BarKind::Status)
         .trailing(move |ui, _| {
@@ -1893,53 +1896,114 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
                 let _ = Divider::vertical().show(ui);
 
                 let enc_btn = Button::new(enc.label()).variant(Variant::GHOST).tooltip("File Encoding").show(ui);
-                let _ = Menu::new("Encoding").values().opened_by(&enc_btn.response, Trigger::Press).show(ui, |ui, _| {
-                    let _ = MenuItem::heading("Save with Encoding").show(ui);
+                if enc_btn.clicked() {
+                    toggle_dropdown(ui.ctx(), "status_encoding");
+                }
+                if is_dropdown_open(ui.ctx(), "status_encoding") {
+                    let mut entries = Vec::new();
+                    entries.push(DropdownEntry::Heading(String::from("Save with Encoding")));
                     for &candidate in TextEncoding::ALL {
-                        if MenuItem::new(candidate.label()).radio_mark(candidate == enc).show(ui).ran {
-                            *cmd_trailing.borrow_mut() = Some(Command::SetEncoding { encoding: candidate });
-                        }
+                        entries.push(DropdownEntry::Item {
+                            label: candidate.label().to_owned(),
+                            value: Command::SetEncoding { encoding: candidate },
+                            checked: candidate == enc,
+                        });
                     }
                     if has_path {
-                        let _ = Divider::horizontal().show(ui);
-                        let _ = MenuItem::heading("Reopen with Encoding").show(ui);
+                        entries.push(DropdownEntry::Divider);
+                        entries.push(DropdownEntry::Heading(String::from("Reopen with Encoding")));
                         for &candidate in REOPEN_ENCODINGS {
-                            if MenuItem::new(format!("Reopen as {}", candidate.label())).show(ui).ran {
-                                *cmd_trailing.borrow_mut() = Some(Command::ReopenWithEncoding { encoding: candidate });
-                            }
+                            entries.push(DropdownEntry::Item {
+                                label: format!("Reopen as {}", candidate.label()),
+                                value: Command::ReopenWithEncoding { encoding: candidate },
+                                checked: false,
+                            });
                         }
                     }
-                });
+                    let cfg = DropdownConfig {
+                        id_salt: "status_encoding",
+                        anchor_rect: enc_btn.response.rect,
+                        placement: PopupPlacement::Above,
+                        highlight: RowHighlight::Soft,
+                        min_width: 210.0,
+                        searchable: false,
+                        search_placeholder: "",
+                    };
+                    if let Some(cmd) = show_dropdown_popup(ui.ctx(), &cfg, &entries, &palette) {
+                        *cmd_trailing.borrow_mut() = Some(cmd);
+                    }
+                }
 
                 let _ = Divider::vertical().show(ui);
 
                 let eol_btn = Button::new(eol.label()).variant(Variant::GHOST).tooltip("Line Ending").show(ui);
-                let _ = Menu::new("Line Ending").values().opened_by(&eol_btn.response, Trigger::Press).show(ui, |ui, _| {
-                    for target in [LineEnding::Lf, LineEnding::CrLf, LineEnding::Cr] {
-                        if MenuItem::new(target.label()).radio_mark(target == eol).show(ui).ran {
-                            *cmd_trailing.borrow_mut() = Some(Command::ConvertLineEnding { line_ending: target });
-                        }
+                if eol_btn.clicked() {
+                    toggle_dropdown(ui.ctx(), "status_line_ending");
+                }
+                if is_dropdown_open(ui.ctx(), "status_line_ending") {
+                    let entries: Vec<DropdownEntry<Command>> = [LineEnding::Lf, LineEnding::CrLf, LineEnding::Cr]
+                        .into_iter()
+                        .map(|target| DropdownEntry::Item {
+                            label: target.label().to_owned(),
+                            value: Command::ConvertLineEnding { line_ending: target },
+                            checked: target == eol,
+                        })
+                        .collect();
+                    let cfg = DropdownConfig {
+                        id_salt: "status_line_ending",
+                        anchor_rect: eol_btn.response.rect,
+                        placement: PopupPlacement::Above,
+                        highlight: RowHighlight::Soft,
+                        min_width: 150.0,
+                        searchable: false,
+                        search_placeholder: "",
+                    };
+                    if let Some(cmd) = show_dropdown_popup(ui.ctx(), &cfg, &entries, &palette) {
+                        *cmd_trailing.borrow_mut() = Some(cmd);
                     }
-                });
+                }
 
                 let _ = Divider::vertical().show(ui);
 
                 let lang_btn = Button::new(lang.clone()).variant(Variant::GHOST).tooltip("Syntax Language").show(ui);
-                let _ = Menu::new("Syntax Language").values().opened_by(&lang_btn.response, Trigger::Press).show(ui, |ui, _| {
+                if lang_btn.clicked() {
+                    toggle_dropdown(ui.ctx(), "status_syntax_language");
+                }
+                if is_dropdown_open(ui.ctx(), "status_syntax_language") {
+                    let mut entries = Vec::new();
+                    entries.push(DropdownEntry::Heading(String::from("Popular Languages")));
                     for &popular in POPULAR_LANGUAGES {
-                        if MenuItem::new(popular).radio_mark(lang == popular).show(ui).ran {
-                            *cmd_trailing.borrow_mut() = Some(Command::SetLanguage { language: popular.to_owned() });
-                        }
+                        entries.push(DropdownEntry::Item {
+                            label: popular.to_owned(),
+                            value: Command::SetLanguage { language: popular.to_owned() },
+                            checked: lang == popular,
+                        });
                     }
-                    let _ = Divider::horizontal().show(ui);
-                    let _ = Menu::submenu_row(ui, "All Languages", |ui, _| {
-                        for name in available_languages() {
-                            if MenuItem::new(name).radio_mark(lang == name).show(ui).ran {
-                                *cmd_trailing.borrow_mut() = Some(Command::SetLanguage { language: name.to_owned() });
-                            }
+                    entries.push(DropdownEntry::Divider);
+                    entries.push(DropdownEntry::Heading(String::from("All Languages")));
+                    for name in available_languages() {
+                        if POPULAR_LANGUAGES.contains(&name) {
+                            continue;
                         }
-                    });
-                });
+                        entries.push(DropdownEntry::Item {
+                            label: name.to_owned(),
+                            value: Command::SetLanguage { language: name.to_owned() },
+                            checked: lang == name,
+                        });
+                    }
+                    let cfg = DropdownConfig {
+                        id_salt: "status_syntax_language",
+                        anchor_rect: lang_btn.response.rect,
+                        placement: PopupPlacement::Above,
+                        highlight: RowHighlight::Accent,
+                        min_width: 248.0,
+                        searchable: true,
+                        search_placeholder: "Search languages…",
+                    };
+                    if let Some(cmd) = show_dropdown_popup(ui.ctx(), &cfg, &entries, &palette) {
+                        *cmd_trailing.borrow_mut() = Some(cmd);
+                    }
+                }
 
                 let _ = Divider::vertical().show(ui);
 

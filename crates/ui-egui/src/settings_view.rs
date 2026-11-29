@@ -2,19 +2,18 @@
 //! searchable left navigation sidebar with monochrome icons, bold page headings, and 12px grouped
 //! rounded cards with left-aligned labels and right-aligned native `craft-ui` controls.
 
-use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, Rgba, Size, ThemeId, Variant, builtins};
 use craft_ui::buttons::{Button, FILLED};
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Shade, Text};
 use craft_ui::layout_components::Row;
-use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::text::TextField;
 use egui::{Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 use textcraft_engine::DocumentId;
 use textcraft_engine::shell_integration::{COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus};
 
+use crate::dropdown::show_select_dropdown;
 use crate::editor_view::EditorConfig;
 use crate::fonts::available_mono_fonts;
 use crate::palette::EditorPalette;
@@ -446,17 +445,14 @@ struct DropdownSpec<'a> {
 }
 
 fn card_dropdown_row(ui: &mut Ui, first: &mut bool, palette: &EditorPalette, spec: &DropdownSpec<'_>) -> Option<usize> {
-    let current_label = spec.options.get(spec.current_idx).cloned().unwrap_or_default();
     let mut picked = None;
+    let searchable = spec.options.len() > 10;
     card_setting_row(ui, first, palette, spec.title, spec.description, |ui| {
-        let trigger = Button::new(current_label).trailing_icon(IconId::new("chevron_down")).variant(FILLED).show(ui);
-        let _ = Menu::new(spec.menu_title).values().opened_by(&trigger.response, Trigger::Press).show(ui, |ui, _| {
-            for (idx, label) in spec.options.iter().enumerate() {
-                if MenuItem::new(label.clone()).radio_mark(idx == spec.current_idx).show(ui).ran && idx != spec.current_idx {
-                    picked = Some(idx);
-                }
-            }
-        });
+        if let Some(idx) = show_select_dropdown(ui, spec.menu_title, spec.options, spec.current_idx, palette, searchable)
+            && idx != spec.current_idx
+        {
+            picked = Some(idx);
+        }
     });
     picked
 }

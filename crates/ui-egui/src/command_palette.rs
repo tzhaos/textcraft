@@ -3,7 +3,7 @@
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::text::TextField;
-use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Key, Margin, Order, Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
+use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Key, Margin, Order, Pos2, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
 
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
@@ -259,7 +259,7 @@ pub fn show_command_palette(ctx: &egui::Context, state: &mut CommandPaletteState
             let frame = Frame::NONE
                 .fill(opaque_bg)
                 .stroke(Stroke::new(1.0, palette.border))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(12))
                 .shadow(Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
                 .inner_margin(Margin::same(10));
             frame.show(ui, |ui| {
@@ -319,24 +319,24 @@ fn render_palette_list(
 
             let painter = ui.painter_at(rect);
             if is_sel {
-                painter.rect_filled(rect, 4.0, palette.accent_soft);
-                painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(2.5, rect.height())), 1.0, palette.caret);
+                painter.rect_filled(rect, CornerRadius::same(8), palette.caret);
             } else if resp.hovered() {
-                painter.rect_filled(rect, 4.0, palette.hover_bg);
+                painter.rect_filled(rect, CornerRadius::same(8), palette.hover_bg);
             }
 
             let mid_y = rect.center().y;
+            let cat_color = if is_sel { Color32::from_rgba_unmultiplied(255, 255, 255, 210) } else { palette.text_muted };
             let cat_text = format!("{}: ", entry.category);
-            let cat_galley = ui.fonts_mut(|f| f.layout_no_wrap(cat_text, row_font.clone(), palette.text_muted));
+            let cat_galley = ui.fonts_mut(|f| f.layout_no_wrap(cat_text, row_font.clone(), cat_color));
             let cat_w = cat_galley.size().x;
-            painter.galley(Pos2::new(rect.min.x + 10.0, mid_y - cat_galley.size().y * 0.5), cat_galley, palette.text_muted);
+            painter.galley(Pos2::new(rect.min.x + 12.0, mid_y - cat_galley.size().y * 0.5), cat_galley, cat_color);
 
-            let title_color = if is_sel { palette.accent_text } else { palette.text_normal };
+            let title_color = if is_sel { Color32::WHITE } else { palette.text_normal };
             let title_galley = ui.fonts_mut(|f| f.layout_no_wrap(entry.title.to_owned(), row_font.clone(), title_color));
-            painter.galley(Pos2::new(rect.min.x + 10.0 + cat_w, mid_y - title_galley.size().y * 0.5), title_galley, title_color);
+            painter.galley(Pos2::new(rect.min.x + 12.0 + cat_w, mid_y - title_galley.size().y * 0.5), title_galley, title_color);
 
             if !entry.shortcut.is_empty() {
-                painter.text(Pos2::new(rect.max.x - 10.0, mid_y), Align2::RIGHT_CENTER, entry.shortcut, key_font.clone(), palette.text_muted);
+                painter.text(Pos2::new(rect.max.x - 12.0, mid_y), Align2::RIGHT_CENTER, entry.shortcut, key_font.clone(), cat_color);
             }
 
             if is_sel {
