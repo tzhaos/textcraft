@@ -1,420 +1,21 @@
-//! Visual Studio-grade 4-Edge Dock, Auto-Hide Flyout, and Floating Multi-Tab Tool Window System.
-//!
-//! Supports:
-//! - **4 Dock Edges**: Left & Right vertical icon rails (`36px`) and Top & Bottom horizontal tab bars (`28px`).
-//! - **3 Presentation Modes per Panel**:
-//!   - **Docked (Pinned)**: Expands inside its edge dock with a draggable splitter resizing its extent.
-//!   - **Auto-Hide (Unpinned)**: Collapses onto its edge rail; clicking its rail tab opens an overlay flyout
-//!     over the editor without pushing editor text, automatically hiding on outside click or `Esc`.
-//!   - **Floating**: Detached movable & resizable floating tool window over the workspace.
-//! - **Free Drag-and-Drop**: Drag any rail button, panel header tab, or floating window header to swap/move
-//!   panels freely across Left, Right, Top, Bottom, or center Floating with Visual Studio compass drop guides.
+//! Interactive 4-edge rail bars, multi-tab panel containers, edge splitters, Auto-Hide flyouts,
+//! Floating tool windows, and Visual Studio 4-edge compass drop guides.
 
-use std::path::PathBuf;
-
-use egui::{
-    Align, Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense,
-    Shadow, Stroke, TextEdit, Ui, Vec2,
-};
-use textcraft_engine::Document;
+use egui::{Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Order, Pos2, Rect, Sense, Shadow, Stroke, Ui, Vec2};
 
 use crate::i18n::tr;
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
-use crate::panels::{FindInFilesEvent, FindInFilesState};
 use crate::split::TAB_BAR_HEIGHT;
 use crate::storage::{DockEdge, DockLayoutConfig, DockPanelId, DockPanelMode};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 
-/// Width of Left and Right vertical activity rails in logical points.
-pub const RAIL_WIDTH: f32 = 36.0;
-/// Height of Top and Bottom horizontal tool-window tab strips in logical points.
-pub const HORIZ_RAIL_HEIGHT: f32 = 28.0;
-const DRAG_ACTIVATION_PX: f32 = 6.0;
-
-/// Metadata helpers for built-in dockable tool windows.
-impl DockPanelId {
-    /// Localized display title for headers, tabs, and tooltips.
-    #[must_use]
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Explorer => tr("Explorer"),
-            Self::Search => tr("Search"),
-            Self::Outline => tr("Outline"),
-            Self::Bookmarks => tr("Bookmarks"),
-        }
-    }
-
-    /// Official Lucide 24×24 SVG icon representing this tool window.
-    #[must_use]
-    pub const fn icon(self) -> LucideIcon {
-        match self {
-            Self::Explorer => LucideIcon::FolderTree,
-            Self::Search => LucideIcon::Search,
-            Self::Outline => LucideIcon::List,
-            Self::Bookmarks => LucideIcon::Bookmark,
-        }
-    }
-}
-
-/// Ephemeral runtime interaction state for the Visual Studio docking system (not persisted).
-#[derive(Default)]
-pub struct DockRuntimeState {
-    /// Currently open Auto-Hide flyout overlay `(edge, panel)`.
-    pub flyout: Option<(DockEdge, DockPanelId)>,
-    /// Active drag of a rail button, panel header tab, or floating window header.
-    drag: Option<DockDrag>,
-    /// Active resize drag on a floating window's bottom-right corner grip.
-    float_resize: Option<FloatResize>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DockDrag {
-    panel: DockPanelId,
-    origin: Pos2,
-    pointer: Pos2,
-    grab_offset: Vec2,
-    active: bool,
-    from_floating: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct FloatResize {
-    panel: DockPanelId,
-    origin: Pos2,
-    start_size: Vec2,
-}
-
-/// Resolved destination when dropping a dragged tool window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockDropTarget {
-    Edge(DockEdge),
-    Float,
-}
-
-/// Computed workspace geometry after reserving active 4-edge rails and pinned docked panels.
-#[derive(Clone, Copy, Debug)]
-pub struct DockWorkspaceRects {
-    pub total_rect: Rect,
-    pub center_rect: Rect,
-    pub left_rail: Option<Rect>,
-    pub right_rail: Option<Rect>,
-    pub top_bar: Option<Rect>,
-    pub bottom_bar: Option<Rect>,
-    pub left_panel: Option<(Rect, DockPanelId)>,
-    pub right_panel: Option<(Rect, DockPanelId)>,
-    pub top_panel: Option<(Rect, DockPanelId)>,
-    pub bottom_panel: Option<(Rect, DockPanelId)>,
-}
-
-/// High-level action emitted by built-in dockable tool window bodies or layout mutations.
-#[derive(Clone, Debug)]
-pub enum DockAction {
-    LayoutChanged,
-    JumpToLine(usize),
-    ClearAllBookmarks,
-    ToggleBookmarkAtCaret,
-    FindInFiles(FindInFilesEvent),
-    OpenFileAtLine { path: PathBuf, line: usize },
-}
-
-/// Ordered panels belonging to `edge` (excluding detached `Floating` windows).
-#[must_use]
-pub fn panels_on_edge(layout: &DockLayoutConfig, edge: DockEdge) -> Vec<DockPanelId> {
-    let mut entries: Vec<(u8, DockPanelId)> =
-        layout.panels.iter().filter(|p| p.mode != DockPanelMode::Floating && p.edge == edge).map(|p| (p.order, p.id)).collect();
-    entries.sort_by_key(|(ord, _)| *ord);
-    entries.into_iter().map(|(_, id)| id).collect()
-}
-
-/// Returns the persisted mode of `panel` inside `layout`.
-#[must_use]
-pub fn panel_mode(layout: &DockLayoutConfig, panel: DockPanelId) -> DockPanelMode {
-    layout.panels.iter().find(|p| p.id == panel).map_or(DockPanelMode::Docked, |p| p.mode)
-}
-
-/// Opens or toggles a specific tool window (used by keyboard shortcuts / TitleBar / Menu actions).
-pub fn toggle_panel(layout: &mut DockLayoutConfig, runtime: &mut DockRuntimeState, panel: DockPanelId) {
-    layout.ensure_all_panels();
-    let Some(st) = layout.panels.iter_mut().find(|p| p.id == panel) else {
-        return;
-    };
-    let edge = st.edge;
-    match st.mode {
-        DockPanelMode::Floating => {
-            st.float_open = !st.float_open;
-        }
-        DockPanelMode::AutoHide => {
-            if runtime.flyout == Some((edge, panel)) {
-                runtime.flyout = None;
-            } else {
-                runtime.flyout = Some((edge, panel));
-            }
-        }
-        DockPanelMode::Docked => {
-            let slot = layout.active_on_mut(edge);
-            if *slot == Some(panel) {
-                *slot = None;
-            } else {
-                *slot = Some(panel);
-                if runtime.flyout.is_some_and(|(e, _)| e == edge) {
-                    runtime.flyout = None;
-                }
-            }
-        }
-    }
-}
-
-/// Ensures `panel` is visible (expanding its dock, opening its auto-hide flyout, or showing its floating window).
-pub fn reveal_panel(layout: &mut DockLayoutConfig, runtime: &mut DockRuntimeState, panel: DockPanelId) {
-    layout.ensure_all_panels();
-    let Some(st) = layout.panels.iter_mut().find(|p| p.id == panel) else {
-        return;
-    };
-    let edge = st.edge;
-    match st.mode {
-        DockPanelMode::Floating => st.float_open = true,
-        DockPanelMode::AutoHide => runtime.flyout = Some((edge, panel)),
-        DockPanelMode::Docked => *layout.active_on_mut(edge) = Some(panel),
-    }
-}
-
-/// Toggles `panel` between `Docked` (pinned) and `AutoHide` (unpinned flyout), matching Visual Studio's pin button.
-pub fn toggle_panel_pin(layout: &mut DockLayoutConfig, runtime: &mut DockRuntimeState, panel: DockPanelId) {
-    layout.ensure_all_panels();
-    let Some(st) = layout.panels.iter_mut().find(|p| p.id == panel) else {
-        return;
-    };
-    let edge = st.edge;
-    match st.mode {
-        DockPanelMode::Docked => {
-            st.mode = DockPanelMode::AutoHide;
-            if layout.active_on(edge) == Some(panel) {
-                *layout.active_on_mut(edge) = None;
-            }
-            runtime.flyout = Some((edge, panel));
-        }
-        DockPanelMode::AutoHide | DockPanelMode::Floating => {
-            st.mode = DockPanelMode::Docked;
-            st.float_open = false;
-            *layout.active_on_mut(edge) = Some(panel);
-            if runtime.flyout.is_some_and(|(_, p)| p == panel) {
-                runtime.flyout = None;
-            }
-        }
-    }
-}
-
-/// Toggles `panel` between `Floating` and `Docked` on its remembered edge.
-pub fn toggle_panel_float(layout: &mut DockLayoutConfig, runtime: &mut DockRuntimeState, panel: DockPanelId, total_rect: Rect) {
-    layout.ensure_all_panels();
-    let Some(st) = layout.panels.iter_mut().find(|p| p.id == panel) else {
-        return;
-    };
-    let edge = st.edge;
-    if st.mode == DockPanelMode::Floating {
-        st.mode = DockPanelMode::Docked;
-        st.float_open = false;
-        *layout.active_on_mut(edge) = Some(panel);
-    } else {
-        st.mode = DockPanelMode::Floating;
-        st.float_open = true;
-        let w = f32::from(st.float_rect[2]).clamp(240.0, 520.0);
-        let h = f32::from(st.float_rect[3]).clamp(220.0, 560.0);
-        let cx = (total_rect.center().x - w * 0.5).clamp(total_rect.min.x + 24.0, (total_rect.max.x - w - 24.0).max(total_rect.min.x + 24.0));
-        let cy = (total_rect.center().y - h * 0.5).clamp(total_rect.min.y + 24.0, (total_rect.max.y - h - 24.0).max(total_rect.min.y + 24.0));
-        st.float_rect = [cx.round() as i16, cy.round() as i16, w.round() as i16, h.round() as i16];
-        if layout.active_on(edge) == Some(panel) {
-            *layout.active_on_mut(edge) =
-                panels_on_edge(layout, edge).into_iter().find(|&id| id != panel && panel_mode(layout, id) == DockPanelMode::Docked);
-        }
-        if runtime.flyout.is_some_and(|(_, p)| p == panel) {
-            runtime.flyout = None;
-        }
-    }
-}
-
-/// Moves `panel` cleanly onto `target_edge` as a pinned docked panel, updating active edge tabs.
-pub fn move_panel_to_edge(layout: &mut DockLayoutConfig, runtime: &mut DockRuntimeState, panel: DockPanelId, target_edge: DockEdge) {
-    layout.ensure_all_panels();
-    let old_edge = layout.panels.iter().find(|p| p.id == panel).map(|p| p.edge);
-    let next_order = layout.panels.iter().filter(|p| p.edge == target_edge && p.id != panel).count() as u8;
-    if let Some(st) = layout.panels.iter_mut().find(|p| p.id == panel) {
-        st.edge = target_edge;
-        st.order = next_order;
-        st.mode = DockPanelMode::Docked;
-        st.float_open = false;
-    }
-    if let Some(prev) = old_edge
-        && prev != target_edge
-        && layout.active_on(prev) == Some(panel)
-    {
-        let fallback = panels_on_edge(layout, prev).into_iter().find(|&id| panel_mode(layout, id) == DockPanelMode::Docked);
-        *layout.active_on_mut(prev) = fallback;
-    }
-    *layout.active_on_mut(target_edge) = Some(panel);
-    if runtime.flyout.is_some_and(|(_, p)| p == panel) {
-        runtime.flyout = None;
-    }
-}
-
-/// Detaches `panel` into a Floating window centered around `drop_pos` inside `total_rect`.
-pub fn detach_panel_floating(layout: &mut DockLayoutConfig, runtime: &mut DockRuntimeState, panel: DockPanelId, drop_pos: Pos2, total_rect: Rect) {
-    layout.ensure_all_panels();
-    let old_edge = layout.panels.iter().find(|p| p.id == panel).map(|p| p.edge);
-    if let Some(st) = layout.panels.iter_mut().find(|p| p.id == panel) {
-        let w = f32::from(st.float_rect[2]).clamp(260.0, 520.0);
-        let h = f32::from(st.float_rect[3]).clamp(240.0, 560.0);
-        let x = (drop_pos.x - w * 0.5).clamp(total_rect.min.x + 12.0, (total_rect.max.x - w - 12.0).max(total_rect.min.x + 12.0));
-        let y = (drop_pos.y - 16.0).clamp(total_rect.min.y + 12.0, (total_rect.max.y - h - 12.0).max(total_rect.min.y + 12.0));
-        st.mode = DockPanelMode::Floating;
-        st.float_open = true;
-        st.float_rect = [x.round() as i16, y.round() as i16, w.round() as i16, h.round() as i16];
-    }
-    if let Some(prev) = old_edge
-        && layout.active_on(prev) == Some(panel)
-    {
-        let fallback = panels_on_edge(layout, prev).into_iter().find(|&id| panel_mode(layout, id) == DockPanelMode::Docked);
-        *layout.active_on_mut(prev) = fallback;
-    }
-    if runtime.flyout.is_some_and(|(_, p)| p == panel) {
-        runtime.flyout = None;
-    }
-}
-
-/// Detects whether dragging a panel to `pointer` inside `total_rect` snaps to Left/Right/Top/Bottom or Floats.
-#[must_use]
-pub fn detect_drop_target(pointer: Pos2, total_rect: Rect) -> DockDropTarget {
-    let w = total_rect.width().max(1.0);
-    let h = total_rect.height().max(1.0);
-    let edge_x = (w * 0.14).clamp(56.0, 128.0);
-    let edge_y = (h * 0.15).clamp(48.0, 112.0);
-
-    let d_left = (pointer.x - total_rect.min.x).max(0.0);
-    let d_right = (total_rect.max.x - pointer.x).max(0.0);
-    let d_top = (pointer.y - total_rect.min.y).max(0.0);
-    let d_bottom = (total_rect.max.y - pointer.y).max(0.0);
-
-    // Check compass badge direct hit zones first so users can aim directly at Visual Studio dock icons.
-    for edge in DockEdge::ALL {
-        if compass_badge_rect(*edge, total_rect).expand(8.0).contains(pointer) {
-            return DockDropTarget::Edge(*edge);
-        }
-    }
-
-    let mut best: Option<(f32, DockEdge)> = None;
-    for (dist, limit, edge) in
-        [(d_left, edge_x, DockEdge::Left), (d_right, edge_x, DockEdge::Right), (d_top, edge_y, DockEdge::Top), (d_bottom, edge_y, DockEdge::Bottom)]
-    {
-        if dist <= limit {
-            let norm = dist / limit;
-            if best.is_none_or(|(b, _)| norm < b) {
-                best = Some((norm, edge));
-            }
-        }
-    }
-    best.map_or(DockDropTarget::Float, |(_, edge)| DockDropTarget::Edge(edge))
-}
-
-fn compass_badge_rect(edge: DockEdge, total_rect: Rect) -> Rect {
-    let c = total_rect.center();
-    let center = match edge {
-        DockEdge::Left => Pos2::new(total_rect.min.x + 56.0, c.y),
-        DockEdge::Right => Pos2::new(total_rect.max.x - 56.0, c.y),
-        DockEdge::Top => Pos2::new(c.x, total_rect.min.y + 44.0),
-        DockEdge::Bottom => Pos2::new(c.x, total_rect.max.y - 44.0),
-    };
-    Rect::from_center_size(center, Vec2::splat(36.0))
-}
-
-/// Computes exact screen rectangles for all 4 edge rails, expanded docked panels, and the center editor area.
-#[must_use]
-pub fn compute_dock_rects(total_rect: Rect, layout: &DockLayoutConfig, rails_visible: bool) -> DockWorkspaceRects {
-    if !rails_visible {
-        return DockWorkspaceRects {
-            total_rect,
-            center_rect: total_rect,
-            left_rail: None,
-            right_rail: None,
-            top_bar: None,
-            bottom_bar: None,
-            left_panel: None,
-            right_panel: None,
-            top_panel: None,
-            bottom_panel: None,
-        };
-    }
-
-    let left_ids = panels_on_edge(layout, DockEdge::Left);
-    let right_ids = panels_on_edge(layout, DockEdge::Right);
-    let top_ids = panels_on_edge(layout, DockEdge::Top);
-    let bottom_ids = panels_on_edge(layout, DockEdge::Bottom);
-
-    let mut min_x = total_rect.min.x;
-    let mut max_x = total_rect.max.x;
-    let mut min_y = total_rect.min.y;
-    let mut max_y = total_rect.max.y;
-
-    let left_rail = (!left_ids.is_empty()).then(|| {
-        let r = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new((min_x + RAIL_WIDTH).min(max_x), max_y));
-        min_x = r.max.x;
-        r
-    });
-    let right_rail = (!right_ids.is_empty()).then(|| {
-        let r = Rect::from_min_max(Pos2::new((max_x - RAIL_WIDTH).max(min_x), min_y), Pos2::new(max_x, max_y));
-        max_x = r.min.x;
-        r
-    });
-
-    let top_bar = (!top_ids.is_empty()).then(|| {
-        let r = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, (min_y + HORIZ_RAIL_HEIGHT).min(max_y)));
-        min_y = r.max.y;
-        r
-    });
-    let bottom_bar = (!bottom_ids.is_empty()).then(|| {
-        let r = Rect::from_min_max(Pos2::new(min_x, (max_y - HORIZ_RAIL_HEIGHT).max(min_y)), Pos2::new(max_x, max_y));
-        max_y = r.min.y;
-        r
-    });
-
-    let max_side_w = ((max_x - min_x) * 0.36).max(160.0);
-    let active_left_docked = layout.active_left.filter(|&id| left_ids.contains(&id) && panel_mode(layout, id) == DockPanelMode::Docked);
-    let left_panel = active_left_docked.map(|id| {
-        let w = layout.extent_of(DockEdge::Left).clamp(160.0, max_side_w).min((max_x - min_x - 200.0).max(0.0));
-        let r = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(min_x + w, max_y));
-        min_x = r.max.x;
-        (r, id)
-    });
-
-    let active_right_docked = layout.active_right.filter(|&id| right_ids.contains(&id) && panel_mode(layout, id) == DockPanelMode::Docked);
-    let right_panel = active_right_docked.map(|id| {
-        let w = layout.extent_of(DockEdge::Right).clamp(160.0, max_side_w).min((max_x - min_x - 200.0).max(0.0));
-        let r = Rect::from_min_max(Pos2::new(max_x - w, min_y), Pos2::new(max_x, max_y));
-        max_x = r.min.x;
-        (r, id)
-    });
-
-    let max_vert_h = ((max_y - min_y) * 0.42).max(110.0);
-    let active_top_docked = layout.active_top.filter(|&id| top_ids.contains(&id) && panel_mode(layout, id) == DockPanelMode::Docked);
-    let top_panel = active_top_docked.map(|id| {
-        let h = layout.extent_of(DockEdge::Top).clamp(110.0, max_vert_h).min((max_y - min_y - 140.0).max(0.0));
-        let r = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, min_y + h));
-        min_y = r.max.y;
-        (r, id)
-    });
-
-    let active_bottom_docked = layout.active_bottom.filter(|&id| bottom_ids.contains(&id) && panel_mode(layout, id) == DockPanelMode::Docked);
-    let bottom_panel = active_bottom_docked.map(|id| {
-        let h = layout.extent_of(DockEdge::Bottom).clamp(110.0, max_vert_h).min((max_y - min_y - 140.0).max(0.0));
-        let r = Rect::from_min_max(Pos2::new(min_x, max_y - h), Pos2::new(max_x, max_y));
-        max_y = r.min.y;
-        (r, id)
-    });
-
-    let center_rect = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x.max(min_x), max_y.max(min_y)));
-    DockWorkspaceRects { total_rect, center_rect, left_rail, right_rail, top_bar, bottom_bar, left_panel, right_panel, top_panel, bottom_panel }
-}
+use super::layout::{
+    compass_badge_rect, detach_panel_floating, detect_drop_target, move_panel_to_edge, panel_mode, panels_on_edge, reorder_panel_on_edge,
+    toggle_panel, toggle_panel_float, toggle_panel_pin,
+};
+use super::{DRAG_ACTIVATION_PX, DockDrag, DockDropTarget, DockPanelContainerSpec, DockRuntimeState, DockWorkspaceRects, FloatResize};
 
 /// Renders all visible edge rails (Left, Right, Top, Bottom), handling click-to-toggle & drag-to-move.
 pub fn render_dock_rails(
@@ -427,6 +28,7 @@ pub fn render_dock_rails(
     if ui.is_sizing_pass() {
         return false;
     }
+    runtime.reorder_target = None;
     let mut changed = false;
     for (edge, maybe_rect) in
         [(DockEdge::Left, rects.left_rail), (DockEdge::Right, rects.right_rail), (DockEdge::Top, rects.top_bar), (DockEdge::Bottom, rects.bottom_bar)]
@@ -543,6 +145,16 @@ fn render_single_rail(
             toggle_panel(layout, runtime, panel);
             changed = true;
         }
+        if let Some(drag) = runtime.drag
+            && drag.active
+            && !drag.from_floating
+            && drag.panel != panel
+            && btn_rect.expand(4.0).contains(drag.pointer)
+            && layout.panels.iter().any(|p| p.id == drag.panel && p.edge == edge)
+        {
+            runtime.reorder_target = Some((edge, panel));
+            paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, Color32::TRANSPARENT, Stroke::new(1.5, palette.accent_solid));
+        }
         if resp.drag_started()
             && let Some(ptr) = ui.ctx().pointer_interact_pos()
         {
@@ -550,14 +162,6 @@ fn render_single_rail(
         }
     }
     changed
-}
-
-/// Parameters describing one Visual Studio multi-tab panel container instance.
-#[derive(Clone, Copy, Debug)]
-pub struct DockPanelContainerSpec {
-    pub rect: Rect,
-    pub edge: Option<DockEdge>,
-    pub active_panel: DockPanelId,
 }
 
 /// Renders one Visual Studio multi-tab panel container (used for Docked, Auto-Hide Flyout, and Floating panels),
@@ -695,6 +299,17 @@ pub fn show_dock_panel_container(
                 }
             }
             layout_changed = true;
+        }
+        if let Some(edge) = edge_or_floating
+            && let Some(drag) = runtime.drag
+            && drag.active
+            && !drag.from_floating
+            && drag.panel != tab_id
+            && tab_rect.expand(3.0).contains(drag.pointer)
+            && layout.panels.iter().any(|p| p.id == drag.panel && p.edge == edge)
+        {
+            runtime.reorder_target = Some((edge, tab_id));
+            paint_smooth_rounded_rect(ui.painter(), tab_rect, UiRadius::SM, Color32::TRANSPARENT, Stroke::new(1.5, palette.accent_solid));
         }
         if tab_resp.drag_started()
             && let Some(ptr) = ui.ctx().pointer_interact_pos()
@@ -1028,8 +643,14 @@ pub fn update_and_paint_dock_drag(
     }
 
     if !primary_down {
+        let reorder_target = runtime.reorder_target.take();
         runtime.drag = None;
         if drag.active {
+            if let Some((_, target_panel)) = reorder_target
+                && reorder_panel_on_edge(layout, drag.panel, target_panel)
+            {
+                return true;
+            }
             match detect_drop_target(drag.pointer, total_rect) {
                 DockDropTarget::Edge(edge) => move_panel_to_edge(layout, runtime, drag.panel, edge),
                 DockDropTarget::Float => {
@@ -1151,193 +772,4 @@ fn paint_vs_dock_overlay(
                 palette.text_normal,
             );
         });
-}
-
-/// Renders the built-in Bookmarks tool window body inside any dock edge or floating window.
-pub fn show_bookmarks_panel_body(ui: &mut Ui, doc: &Document, palette: &EditorPalette) -> Option<DockAction> {
-    let mut action = None;
-    let mut lines: Vec<usize> = doc.bookmarks.iter().copied().collect();
-    lines.sort_unstable();
-
-    Frame::NONE.inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let toggle_resp = ui.add(
-                egui::Button::new(RichText::new(tr("Toggle Here")).size(11.5).color(palette.text_normal))
-                    .fill(palette.control_fill)
-                    .stroke(Stroke::new(1.0, palette.control_border))
-                    .corner_radius(CornerRadius::same(UiRadius::SM as u8))
-                    .min_size(Vec2::new(0.0, 24.0)),
-            );
-            if toggle_resp.clicked() {
-                action = Some(DockAction::ToggleBookmarkAtCaret);
-            }
-            if !lines.is_empty() {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let clear_resp = ui.add(
-                        egui::Button::new(RichText::new(tr("Clear")).size(11.5).color(palette.text_muted))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .min_size(Vec2::new(0.0, 24.0)),
-                    );
-                    if clear_resp.clicked() {
-                        action = Some(DockAction::ClearAllBookmarks);
-                    }
-                });
-            }
-        });
-    });
-
-    if lines.is_empty() {
-        Frame::NONE.inner_margin(Margin::symmetric(12, 16)).show(ui, |ui| {
-            ui.label(RichText::new(tr("No bookmarks in this document. Press Ctrl+F2 to add one.")).size(12.0).color(palette.text_muted));
-        });
-        return action;
-    }
-
-    ScrollArea::vertical().id_salt(("textcraft_dock_bookmarks_scroll", doc.id)).auto_shrink([false, false]).show(ui, |ui| {
-        Frame::NONE.inner_margin(Margin::symmetric(6, 2)).show(ui, |ui| {
-            for line in lines {
-                let preview = doc.buffer.line_without_eol(line).unwrap_or_default();
-                let trimmed = preview.trim();
-                let display = if trimmed.is_empty() { tr("(blank line)") } else { trimmed };
-                let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    paint_smooth_rounded_rect(ui.painter(), row_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
-                }
-                let ln_label = format!("L{}", line + 1);
-                ui.painter().text(
-                    Pos2::new(row_rect.min.x + 8.0, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    ln_label,
-                    FontId::monospace(11.0),
-                    palette.accent_text,
-                );
-                let clipped: String = display.chars().take(48).collect();
-                ui.painter().text(
-                    Pos2::new(row_rect.min.x + 48.0, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    clipped,
-                    FontId::proportional(12.0),
-                    palette.text_normal,
-                );
-                if resp.clicked() {
-                    action = Some(DockAction::JumpToLine(line));
-                }
-            }
-        });
-    });
-    action
-}
-
-/// Renders the built-in Search (Find in Files) tool window body inside any dock edge or floating window.
-pub fn show_dock_search_panel_body(ui: &mut Ui, fif: &mut FindInFilesState, palette: &EditorPalette) -> Option<DockAction> {
-    let mut action = None;
-    Frame::NONE.inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let q_resp = ui.add(TextEdit::singleline(&mut fif.query).desired_width(ui.available_width()).hint_text(tr("Search in folder…")));
-            let dir_resp = ui.add(TextEdit::singleline(&mut fif.directory).desired_width(ui.available_width()).hint_text(tr("Folder path…")));
-            ui.horizontal(|ui| {
-                let run_label = if fif.searching { tr("Cancel") } else { tr("Search") };
-                let run_btn = ui.add(
-                    egui::Button::new(RichText::new(run_label).size(11.5).color(palette.accent_on_solid))
-                        .fill(palette.accent_solid)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(UiRadius::SM as u8))
-                        .min_size(Vec2::new(64.0, 24.0)),
-                );
-                if run_btn.clicked() || ((q_resp.lost_focus() || dir_resp.lost_focus()) && ui.ctx().input(|i| i.key_pressed(Key::Enter))) {
-                    action = Some(DockAction::FindInFiles(if fif.searching { FindInFilesEvent::CancelSearch } else { FindInFilesEvent::RunSearch }));
-                }
-                if !fif.matches.is_empty() {
-                    ui.label(RichText::new(format!("{} matches", fif.matches.len())).size(11.0).color(palette.text_muted));
-                }
-            });
-            if let Some(err) = &fif.error {
-                ui.label(RichText::new(err).size(11.0).color(palette.diff_del_fg));
-            }
-        });
-    });
-
-    ScrollArea::vertical().id_salt("textcraft_dock_search_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        Frame::NONE.inner_margin(Margin::symmetric(6, 2)).show(ui, |ui| {
-            for m in fif.matches.iter().take(300) {
-                let file_name = m.path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    paint_smooth_rounded_rect(ui.painter(), row_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
-                }
-                let loc = format!("{file_name}:{}", m.line_number);
-                let snippet: String = m.line_text.trim().chars().take(40).collect();
-                ui.painter().text(
-                    Pos2::new(row_rect.min.x + 6.0, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    format!("{loc}  {snippet}"),
-                    FontId::proportional(11.5),
-                    palette.text_normal,
-                );
-                if resp.clicked() {
-                    action = Some(DockAction::OpenFileAtLine { path: m.path.clone(), line: m.line_number.saturating_sub(1) });
-                }
-            }
-        });
-    });
-    action
-}
-
-#[cfg(test)]
-mod tests {
-    use egui::{Pos2, Rect};
-
-    use crate::storage::{DockEdge, DockLayoutConfig, DockPanelId, DockPanelMode};
-
-    use super::{
-        DockDropTarget, DockRuntimeState, compute_dock_rects, detach_panel_floating, detect_drop_target, move_panel_to_edge, panel_mode,
-        panels_on_edge, toggle_panel_pin,
-    };
-
-    #[test]
-    fn dock_panels_swap_across_all_four_edges_float_and_auto_hide() {
-        let total = Rect::from_min_max(Pos2::new(0.0, 34.0), Pos2::new(1280.0, 800.0));
-        let mut layout = DockLayoutConfig::default();
-        let mut runtime = DockRuntimeState::default();
-
-        // Default Left has Explorer + Search; Right has Outline + Bookmarks.
-        assert_eq!(panels_on_edge(&layout, DockEdge::Left), vec![DockPanelId::Explorer, DockPanelId::Search]);
-        assert_eq!(panels_on_edge(&layout, DockEdge::Right), vec![DockPanelId::Outline, DockPanelId::Bookmarks]);
-
-        // Drag Outline from Right to Bottom -> forms Bottom dock bar and opens Outline there.
-        move_panel_to_edge(&mut layout, &mut runtime, DockPanelId::Outline, DockEdge::Bottom);
-        assert_eq!(panels_on_edge(&layout, DockEdge::Bottom), vec![DockPanelId::Outline]);
-        assert_eq!(layout.active_bottom, Some(DockPanelId::Outline));
-        let rects = compute_dock_rects(total, &layout, true);
-        assert!(rects.bottom_bar.is_some());
-        assert!(rects.bottom_panel.is_some());
-        assert!(rects.center_rect.height() < total.height());
-
-        // Drag Explorer from Left to Top -> forms Top dock bar.
-        move_panel_to_edge(&mut layout, &mut runtime, DockPanelId::Explorer, DockEdge::Top);
-        assert_eq!(panels_on_edge(&layout, DockEdge::Top), vec![DockPanelId::Explorer]);
-        let rects2 = compute_dock_rects(total, &layout, true);
-        assert!(rects2.top_bar.is_some());
-        assert!(rects2.top_panel.is_some());
-
-        // Toggle pin -> switches Outline to AutoHide and opens its overlay flyout without pushing editor.
-        toggle_panel_pin(&mut layout, &mut runtime, DockPanelId::Outline);
-        assert_eq!(panel_mode(&layout, DockPanelId::Outline), DockPanelMode::AutoHide);
-        assert_eq!(runtime.flyout, Some((DockEdge::Bottom, DockPanelId::Outline)));
-
-        // Detach Search into Floating window.
-        detach_panel_floating(&mut layout, &mut runtime, DockPanelId::Search, Pos2::new(640.0, 400.0), total);
-        assert_eq!(panel_mode(&layout, DockPanelId::Search), DockPanelMode::Floating);
-
-        // Verify 4-edge drop detection + center Float detection.
-        assert_eq!(detect_drop_target(Pos2::new(30.0, 400.0), total), DockDropTarget::Edge(DockEdge::Left));
-        assert_eq!(detect_drop_target(Pos2::new(1250.0, 400.0), total), DockDropTarget::Edge(DockEdge::Right));
-        assert_eq!(detect_drop_target(Pos2::new(640.0, 60.0), total), DockDropTarget::Edge(DockEdge::Top));
-        assert_eq!(detect_drop_target(Pos2::new(640.0, 770.0), total), DockDropTarget::Edge(DockEdge::Bottom));
-        assert_eq!(detect_drop_target(Pos2::new(640.0, 400.0), total), DockDropTarget::Float);
-    }
 }

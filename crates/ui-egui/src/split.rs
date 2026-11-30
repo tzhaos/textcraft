@@ -19,6 +19,7 @@ use crate::context_menus::{TabBarContextAction, TabContextAction, TabContextInfo
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
 use crate::i18n::tr;
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 use crate::toolbar::ToolbarEvent;
@@ -502,8 +503,8 @@ pub struct SplitRenderContext<'a> {
     pub live_filter: Option<(DocumentId, &'a [usize])>,
     /// Whether Rainbow CSV/TSV column highlighting is enabled globally (auto-applies to `.csv`/`.tsv`).
     pub rainbow_csv_enabled: bool,
-    /// Live settings snapshot for rendering any open Settings tab.
-    pub settings: SettingsSnapshot,
+    /// Live settings snapshot for rendering any open Settings tab (`None` when no Settings tab is open).
+    pub settings: Option<SettingsSnapshot>,
 }
 
 struct LeafGeometry {
@@ -839,17 +840,6 @@ struct GroupTabEntry {
     shortcut: Option<&'static str>,
 }
 
-fn paint_tab_lock_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let st = Stroke::new(1.15, color);
-    let body = Rect::from_min_max(Pos2::new(c.x - 3.2, c.y - 0.8), Pos2::new(c.x + 3.2, c.y + 4.0));
-    painter.rect_stroke(body, egui::CornerRadius::same(1), st, egui::StrokeKind::Inside);
-    let shackle = Rect::from_min_max(Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x + 2.0, c.y - 0.6));
-    painter.line_segment([Pos2::new(shackle.min.x, shackle.max.y), Pos2::new(shackle.min.x, shackle.min.y + 1.2)], st);
-    painter.line_segment([Pos2::new(shackle.min.x, shackle.min.y + 1.2), Pos2::new(c.x, shackle.min.y)], st);
-    painter.line_segment([Pos2::new(c.x, shackle.min.y), Pos2::new(shackle.max.x, shackle.min.y + 1.2)], st);
-    painter.line_segment([Pos2::new(shackle.max.x, shackle.min.y + 1.2), Pos2::new(shackle.max.x, shackle.max.y)], st);
-}
-
 fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
     let tab_bar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + TAB_BAR_HEIGHT).min(rect.max.y)));
     let editor_rect = Rect::from_min_max(Pos2::new(rect.min.x, tab_bar_rect.max.y), rect.max);
@@ -870,14 +860,16 @@ fn render_leaf_body(ui: &mut Ui, editor_rect: Rect, pane_id: PaneId, pass: &mut 
     let is_active = pane_id == pass.active_pane;
     let doc_id = pane.active_doc;
     if doc_id == SETTINGS_DOC_ID {
-        let settings_actions = ui
-            .scope_builder(UiBuilder::new().max_rect(editor_rect).id_salt(("textcraft_pane_settings", pane_id.0)), |ui| {
-                ui.set_clip_rect(editor_rect);
-                show_settings_view(ui, &pass.ctx.settings, pass.ctx.palette)
-            })
-            .inner;
-        for action in settings_actions {
-            pass.events.push(SplitUiEvent::Settings(action));
+        if let Some(settings_snap) = pass.ctx.settings.as_ref() {
+            let settings_actions = ui
+                .scope_builder(UiBuilder::new().max_rect(editor_rect).id_salt(("textcraft_pane_settings", pane_id.0)), |ui| {
+                    ui.set_clip_rect(editor_rect);
+                    show_settings_view(ui, settings_snap, pass.ctx.palette)
+                })
+                .inner;
+            for action in settings_actions {
+                pass.events.push(SplitUiEvent::Settings(action));
+            }
         }
         return;
     }
@@ -1078,7 +1070,7 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
             if entries.iter().any(|e| e.id == *doc_id && e.read_only) {
                 let lock_center = Pos2::new(tab_rect.min.x + 8.5, tab_rect.center().y + 0.5);
                 let lock_color = if *doc_id == active_doc { palette.accent_text } else { palette.text_muted };
-                paint_tab_lock_icon(ui.painter(), lock_center, lock_color);
+                paint_lucide_icon(ui.ctx(), ui.painter(), lock_center, 11.5, LucideIcon::Lock, lock_color);
             }
         }
 

@@ -4,20 +4,26 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::text::LayoutJob;
 use egui::{
-    Align, Color32, ColorImage, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, TextureHandle,
+    Align, Color32, ColorImage, CornerRadius, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, TextureHandle,
     TextureOptions, Ui, Vec2,
 };
+use resvg::usvg;
+use textcraft_engine::DocumentId;
 use textcraft_syntax::LineHighlighter;
+use tiny_skia::{Pixmap, Transform};
 use web_time::Instant;
 
-use crate::fonts::{md_bold_font, md_italic_font};
+use crate::fonts::{font_atlas_epoch, md_bold_font, md_italic_font};
 use crate::i18n::tr;
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::storage::MarkdownStylePreset;
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
 use super::parser::{AlertKind, HtmlAlign, InlineSpan, ListEntry, MdBlockKind, MdNode, TableAlign, beautify_math, parse_inlines};
@@ -39,10 +45,25 @@ pub enum RenderEvent {
     ActivateBlock { start_line: usize, end_line: usize, click_ratio_pct: u8 },
 }
 
-/// Bounded LRU cache of decoded local PNG textures (allocated lazily inside `MarkdownWorkbench`).
+enum ImageSlot {
+    Loading,
+    Ready(CachedTexture),
+    Failed,
+}
+
+enum ImageLookup {
+    Ready(egui::TextureId, [usize; 2]),
+    Loading,
+    Unavailable,
+}
+
+/// Non-blocking, bounded-LRU cache of decoded local Markdown images backed by a single lazy
+/// background worker thread so disk I/O and image decoding never stall the UI thread.
 #[derive(Default)]
 pub struct MarkdownImageCache {
-    textures: HashMap<PathBuf, Option<CachedTexture>>,
+    slots: HashMap<PathBuf, ImageSlot>,
+    worker_tx: Option<Sender<(PathBuf, egui::Context)>>,
+    worker_rx: Option<Receiver<(PathBuf, Option<ColorImage>)>>,
     tick: u64,
 }
 
@@ -55,42 +76,107 @@ struct CachedTexture {
 impl MarkdownImageCache {
     /// Clears all GPU textures to reclaim memory when no Markdown documents remain open.
     pub fn clear(&mut self) {
-        self.textures.clear();
+        self.slots.clear();
+        self.worker_tx = None;
+        self.worker_rx = None;
     }
 
-    fn resolve(&mut self, ctx: &egui::Context, base_dir: Option<&Path>, raw_src: &str) -> Option<(egui::TextureId, [usize; 2])> {
+    fn drain_ready(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.worker_rx.as_ref() else {
+            return;
+        };
+        let mut completed = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            completed.push(item);
+        }
+        for (path, decoded) in completed {
+            self.tick = self.tick.saturating_add(1);
+            let now_tick = self.tick;
+            if self.slots.len() >= MAX_CACHED_IMAGES && !self.slots.contains_key(&path) {
+                self.evict_oldest();
+            }
+            let slot = match decoded {
+                Some(img) => {
+                    let size = img.size;
+                    let handle = ctx.load_texture(format!("md_img:{}", path.display()), img, TextureOptions::LINEAR);
+                    ImageSlot::Ready(CachedTexture { handle, size, last_used: now_tick })
+                }
+                None => ImageSlot::Failed,
+            };
+            self.slots.insert(path, slot);
+        }
+    }
+
+    fn ensure_worker(&mut self) -> Option<&Sender<(PathBuf, egui::Context)>> {
+        if self.worker_tx.is_none() {
+            let (req_tx, req_rx) = mpsc::channel::<(PathBuf, egui::Context)>();
+            let (resp_tx, resp_rx) = mpsc::channel::<(PathBuf, Option<ColorImage>)>();
+            let spawn_ok = std::thread::Builder::new().name("textcraft-md-image".to_owned()).spawn(move || {
+                while let Ok((path, repaint_ctx)) = req_rx.recv() {
+                    let decoded = decode_image_file(&path);
+                    if resp_tx.send((path, decoded)).is_err() {
+                        break;
+                    }
+                    repaint_ctx.request_repaint();
+                }
+            });
+            if spawn_ok.is_ok() {
+                self.worker_tx = Some(req_tx);
+                self.worker_rx = Some(resp_rx);
+            }
+        }
+        self.worker_tx.as_ref()
+    }
+
+    fn resolve(&mut self, ctx: &egui::Context, base_dir: Option<&Path>, raw_src: &str) -> ImageLookup {
+        self.drain_ready(ctx);
         let trimmed = raw_src.trim();
         if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            return None;
+            return ImageLookup::Unavailable;
         }
-        let path = resolve_local_image_path(base_dir, trimmed)?;
+        let Some(path) = resolve_local_image_path(base_dir, trimmed) else {
+            return ImageLookup::Unavailable;
+        };
         self.tick = self.tick.saturating_add(1);
         let now_tick = self.tick;
 
-        if let Some(slot) = self.textures.get_mut(&path) {
-            if let Some(tex) = slot.as_mut() {
-                tex.last_used = now_tick;
-                return Some((tex.handle.id(), tex.size));
-            }
-            return None;
+        if let Some(slot) = self.slots.get_mut(&path) {
+            return match slot {
+                ImageSlot::Ready(tex) => {
+                    tex.last_used = now_tick;
+                    ImageLookup::Ready(tex.handle.id(), tex.size)
+                }
+                ImageSlot::Loading => ImageLookup::Loading,
+                ImageSlot::Failed => ImageLookup::Unavailable,
+            };
         }
 
-        if self.textures.len() >= MAX_CACHED_IMAGES {
+        if self.slots.len() >= MAX_CACHED_IMAGES {
             self.evict_oldest();
         }
-        let decoded = decode_png_file(&path).map(|img| {
-            let size = img.size;
-            let handle = ctx.load_texture(format!("md_img:{}", path.display()), img, TextureOptions::LINEAR);
-            CachedTexture { handle, size, last_used: now_tick }
-        });
-        let result = decoded.as_ref().map(|t| (t.handle.id(), t.size));
-        self.textures.insert(path, decoded);
-        result
+        if let Some(tx) = self.ensure_worker()
+            && tx.send((path.clone(), ctx.clone())).is_ok()
+        {
+            self.slots.insert(path, ImageSlot::Loading);
+            return ImageLookup::Loading;
+        }
+        self.slots.insert(path, ImageSlot::Failed);
+        ImageLookup::Unavailable
     }
 
     fn evict_oldest(&mut self) {
-        if let Some(oldest_key) = self.textures.iter().min_by_key(|(_, v)| v.as_ref().map_or(0, |t| t.last_used)).map(|(k, _)| k.clone()) {
-            let _ = self.textures.remove(&oldest_key);
+        let oldest_key = self
+            .slots
+            .iter()
+            .filter_map(|(k, v)| match v {
+                ImageSlot::Ready(t) => Some((k, t.last_used)),
+                ImageSlot::Failed => Some((k, 0)),
+                ImageSlot::Loading => None,
+            })
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k.clone());
+        if let Some(key) = oldest_key {
+            let _ = self.slots.remove(&key);
         }
     }
 }
@@ -112,43 +198,210 @@ fn resolve_local_image_path(base_dir: Option<&Path>, raw_src: &str) -> Option<Pa
     None
 }
 
-fn decode_png_file(path: &Path) -> Option<ColorImage> {
+fn decode_image_file(path: &Path) -> Option<ColorImage> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > MAX_IMAGE_BYTES {
         return None;
     }
-    let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
-    if ext != "png" {
-        return None;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "svg" {
+        return decode_svg_file(path);
     }
-    let file = std::fs::File::open(path).ok()?;
-    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().ok()?;
-    let buf_size = reader.output_buffer_size()?;
-    let mut bytes = vec![0u8; buf_size];
-    let info = reader.next_frame(&mut bytes).ok()?;
-    let w = usize::try_from(info.width).ok()?;
-    let h = usize::try_from(info.height).ok()?;
-    let raw = &bytes[..info.buffer_size()];
-    match info.color_type {
-        png::ColorType::Rgba => Some(ColorImage::from_rgba_unmultiplied([w, h], raw)),
-        png::ColorType::Rgb => Some(ColorImage::from_rgb([w, h], raw)),
-        png::ColorType::GrayscaleAlpha => {
-            let mut rgba = Vec::with_capacity(w * h * 4);
-            for &[g, a] in raw.as_chunks::<2>().0 {
-                rgba.extend_from_slice(&[g, g, g, a]);
-            }
-            Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let dyn_img = reader.decode().ok()?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let size = [usize::try_from(w).ok()?, usize::try_from(h).ok()?];
+    Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+fn decode_svg_file(path: &Path) -> Option<ColorImage> {
+    let bytes = std::fs::read(path).ok()?;
+    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+    let raw_size = tree.size();
+    let src_w = raw_size.width().max(1.0);
+    let src_h = raw_size.height().max(1.0);
+    let max_dim = 1440.0_f32;
+    let scale = if src_w.max(src_h) > max_dim { max_dim / src_w.max(src_h) } else { 1.0 };
+    let out_w = (src_w * scale).round().clamp(1.0, max_dim) as u32;
+    let out_h = (src_h * scale).round().clamp(1.0, max_dim) as u32;
+    let mut pixmap = Pixmap::new(out_w, out_h)?;
+    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+
+    // Convert premultiplied tiny-skia RGBA to straight RGBA expected by egui::ColorImage.
+    let mut rgba = Vec::with_capacity(pixmap.data().len());
+    for &[r, g, b, a] in pixmap.data().as_chunks::<4>().0 {
+        if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        } else {
+            let af = f32::from(a) / 255.0;
+            let ur = (f32::from(r) / af).round().clamp(0.0, 255.0) as u8;
+            let ug = (f32::from(g) / af).round().clamp(0.0, 255.0) as u8;
+            let ub = (f32::from(b) / af).round().clamp(0.0, 255.0) as u8;
+            rgba.extend_from_slice(&[ur, ug, ub, a]);
         }
-        png::ColorType::Grayscale => {
-            let mut rgba = Vec::with_capacity(w * h * 4);
-            for &g in raw {
-                rgba.extend_from_slice(&[g, g, g, 255]);
-            }
-            Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+    }
+    Some(ColorImage::from_rgba_unmultiplied([usize::try_from(out_w).ok()?, usize::try_from(out_h).ok()?], &rgba))
+}
+
+/// Invalidator key for [`MarkdownRenderCache`] ensuring exact visual fidelity across
+/// document edits, theme/accent switches, font atlas updates, DPI changes, and resize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderCacheKey {
+    pub doc_id: DocumentId,
+    pub revision: u64,
+    pub style: MarkdownStylePreset,
+    pub font_size_q: u16,
+    pub content_w_q: u16,
+    pub palette_sig: u64,
+    pub font_epoch: u64,
+    pub ppp_bits: u32,
+}
+
+impl RenderCacheKey {
+    /// Constructs a compact cache key for the current Markdown frame.
+    #[must_use]
+    pub fn for_frame(
+        ctx: &egui::Context,
+        doc_id: DocumentId,
+        revision: u64,
+        style: MarkdownStylePreset,
+        base_font_size: f32,
+        content_w: f32,
+        palette: &EditorPalette,
+    ) -> Self {
+        Self {
+            doc_id,
+            revision,
+            style,
+            font_size_q: (base_font_size * 4.0).round().clamp(0.0, f32::from(u16::MAX)) as u16,
+            content_w_q: content_w.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+            palette_sig: palette_signature(palette),
+            font_epoch: font_atlas_epoch(ctx),
+            ppp_bits: ctx.pixels_per_point().to_bits(),
         }
-        png::ColorType::Indexed => None,
+    }
+}
+
+fn palette_signature(p: &EditorPalette) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mix = |acc: &mut u64, c: Color32| {
+        let [r, g, b, a] = c.to_array();
+        let v = u64::from(u32::from_le_bytes([r, g, b, a]));
+        *acc ^= v;
+        *acc = acc.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&mut h, p.editor_bg);
+    mix(&mut h, p.text_normal);
+    mix(&mut h, p.text_muted);
+    mix(&mut h, p.accent_solid);
+    mix(&mut h, p.accent_text);
+    mix(&mut h, p.gutter_bg);
+    h ^ u64::from(p.is_dark)
+}
+
+type InlineCacheKey = (usize, u32, bool);
+type CachedInlineEntry = (Arc<Galley>, Vec<(String, String)>);
+
+/// Clice-inspired unified derived render cache for Markdown preview & Live WYSIWYG.
+///
+/// Caches `syntect`-highlighted code block [`Galley`]s, pre-shaped inline text [`Galley`]s with
+/// extracted link lists (eliminating duplicate `parse_inlines` per frame), and measured block
+/// heights enabling O(visible) viewport culling.
+#[derive(Default)]
+pub struct MarkdownRenderCache {
+    key: Option<RenderCacheKey>,
+    code_galleys: HashMap<(usize, bool), Arc<Galley>>,
+    inline_galleys: HashMap<InlineCacheKey, CachedInlineEntry>,
+    block_heights: Vec<f32>,
+}
+
+impl MarkdownRenderCache {
+    /// Synchronizes cache validity with `key` and `node_count`, clearing derived artifacts only on change.
+    pub fn sync(&mut self, key: RenderCacheKey, node_count: usize) {
+        if self.key != Some(key) {
+            self.code_galleys.clear();
+            self.inline_galleys.clear();
+            self.block_heights.clear();
+            self.block_heights.resize(node_count, 0.0);
+            self.key = Some(key);
+        } else if self.block_heights.len() != node_count {
+            self.block_heights.resize(node_count, 0.0);
+        }
+    }
+
+    /// Invalidates cached galleys and measured height for a single modified block (`block_idx`)
+    /// while preserving all other blocks' cached galleys and heights (Live WYSIWYG fast path).
+    pub fn invalidate_block(&mut self, block_idx: usize, new_revision: u64) {
+        self.code_galleys.retain(|&(b, _), _| b != block_idx);
+        self.inline_galleys.retain(|&(b, _, _), _| b != block_idx);
+        if let Some(h) = self.block_heights.get_mut(block_idx) {
+            *h = 0.0;
+        }
+        if let Some(k) = self.key.as_mut() {
+            k.revision = new_revision;
+        }
+    }
+
+    /// Clears all derived render caches to reclaim memory when no Markdown documents remain open.
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.code_galleys.clear();
+        self.inline_galleys.clear();
+        self.block_heights.clear();
+    }
+
+    /// Returns the last measured vertical height (`> 0.0`) for top-level block `idx`, if known.
+    #[must_use]
+    pub fn block_height(&self, idx: usize) -> Option<f32> {
+        self.block_heights.get(idx).copied().filter(|&h| h > 0.0)
+    }
+
+    /// Records the measured vertical height for top-level block `idx`.
+    pub fn set_block_height(&mut self, idx: usize, height: f32) {
+        if idx >= self.block_heights.len() {
+            self.block_heights.resize(idx + 1, 0.0);
+        }
+        self.block_heights[idx] = height.max(0.0);
+    }
+
+    fn get_or_build_code(&mut self, ui: &Ui, block_idx: usize, lang: &str, code: &str, spec: &CodeGalleySpec<'_>) -> Arc<Galley> {
+        if let Some(existing) = self.code_galleys.get(&(block_idx, spec.dimmed)) {
+            return Arc::clone(existing);
+        }
+        let job = build_highlighted_code_job(lang, code, spec.max_w, spec.font_sz, spec.palette, spec.dimmed);
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        self.code_galleys.insert((block_idx, spec.dimmed), Arc::clone(&galley));
+        galley
+    }
+
+    fn get_or_build_inline(
+        &mut self,
+        ui: &Ui,
+        cache_key: InlineCacheKey,
+        text: &str,
+        spec: &InlineJobSpec,
+        palette: &EditorPalette,
+    ) -> CachedInlineEntry {
+        if let Some((galley, links)) = self.inline_galleys.get(&cache_key) {
+            return (Arc::clone(galley), links.clone());
+        }
+        let spans = parse_inlines(text);
+        let links: Vec<(String, String)> = spans
+            .iter()
+            .filter_map(|s| match s {
+                InlineSpan::Link { label, url } if !url.is_empty() => Some((label.clone(), url.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = spec.max_width.max(60.0);
+        append_inline_spans(&mut job, ui.ctx(), &spans, spec, palette);
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        self.inline_galleys.insert(cache_key, (Arc::clone(&galley), links.clone()));
+        (galley, links)
     }
 }
 
@@ -162,6 +415,7 @@ pub struct BlockRenderCtx<'a> {
     pub style: MarkdownStylePreset,
     pub base_dir: Option<&'a Path>,
     pub images: &'a mut MarkdownImageCache,
+    pub cache: &'a mut MarkdownRenderCache,
     pub copied_block: Option<(usize, Instant)>,
     pub click_to_edit: bool,
     pub dimmed: bool,
@@ -175,17 +429,17 @@ pub fn render_md_node(ui: &mut Ui, block_idx: usize, node: &MdNode, rctx: &mut B
     let start_pos = ui.cursor().min;
     match &node.kind {
         MdBlockKind::Frontmatter(fields) => render_frontmatter(ui, fields, rctx),
-        MdBlockKind::Heading { level, text } => render_heading(ui, *level, text, rctx, events),
-        MdBlockKind::Paragraph(text) => render_paragraph(ui, text, rctx, events),
+        MdBlockKind::Heading { level, text } => render_heading(ui, block_idx, *level, text, rctx, events),
+        MdBlockKind::Paragraph(text) => render_paragraph(ui, block_idx, text, rctx, events),
         MdBlockKind::Image { alt, src, width, height, link } => {
             let spec = ImageSpec { alt, src, width_hint: *width, height_hint: *height, link: link.as_deref() };
             render_image(ui, &spec, rctx, events);
         }
         MdBlockKind::CodeBlock { lang, code } => render_code_block(ui, block_idx, lang, code, rctx, events),
         MdBlockKind::MathBlock(formula) => render_math_block(ui, formula, rctx),
-        MdBlockKind::Quote(lines) => render_quote(ui, lines, rctx, events),
-        MdBlockKind::Alert { kind, lines } => render_alert(ui, *kind, lines, rctx, events),
-        MdBlockKind::List(entries) => render_list(ui, entries, rctx, events),
+        MdBlockKind::Quote(lines) => render_quote(ui, block_idx, lines, rctx, events),
+        MdBlockKind::Alert { kind, lines } => render_alert(ui, block_idx, *kind, lines, rctx, events),
+        MdBlockKind::List(entries) => render_list(ui, block_idx, entries, rctx, events),
         MdBlockKind::Table { headers, alignments, rows } => render_table(ui, headers, alignments, rows, rctx),
         MdBlockKind::Details { summary, default_open, children } => {
             let spec = DetailsSpec { block_idx, start_line: node.start_line, summary, default_open: *default_open, children };
@@ -252,12 +506,16 @@ fn render_frontmatter(ui: &mut Ui, fields: &[(String, String)], rctx: &BlockRend
     ui.add_space(12.0);
 }
 
-fn render_heading(ui: &mut Ui, level: u8, text: &str, rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+fn render_heading(ui: &mut Ui, block_idx: usize, level: u8, text: &str, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let scale = (rctx.base_font_size / 14.0).clamp(0.7, 3.5);
     let size = match (rctx.style, level) {
         (MarkdownStylePreset::GitHub, 1) => 28.0 * scale,
         (MarkdownStylePreset::GitHub, 2) => 21.0 * scale,
         (MarkdownStylePreset::GitHub, 3) => 17.5 * scale,
+        (MarkdownStylePreset::Antigravity, 1) => 24.0 * scale,
+        (MarkdownStylePreset::Antigravity, 2) => 19.0 * scale,
+        (MarkdownStylePreset::Antigravity, 3) => 15.5 * scale,
+        (MarkdownStylePreset::Antigravity, 4) => 14.5 * scale,
         (_, 1) => 25.0 * scale,
         (_, 2) => 19.5 * scale,
         (_, 3) => 16.5 * scale,
@@ -265,6 +523,8 @@ fn render_heading(ui: &mut Ui, level: u8, text: &str, rctx: &BlockRenderCtx<'_>,
         _ => 13.8 * scale,
     };
     let top_space = match (rctx.style, level) {
+        (MarkdownStylePreset::Antigravity, 1 | 2) => 18.0,
+        (MarkdownStylePreset::Antigravity, 3) => 14.0,
         (MarkdownStylePreset::MinimalProse, 1) => 18.0,
         (MarkdownStylePreset::MinimalProse, 2) => 16.0,
         (_, 1) => 14.0,
@@ -272,44 +532,51 @@ fn render_heading(ui: &mut Ui, level: u8, text: &str, rctx: &BlockRenderCtx<'_>,
         _ => 10.0,
     };
     ui.add_space(top_space);
-    let heading_ink = if rctx.style == MarkdownStylePreset::Antigravity && level == 1 { rctx.palette.accent_text } else { rctx.palette.text_normal };
-    let base_color = ink(heading_ink, rctx.dimmed);
-    let job =
-        build_inline_layout_job(ui.ctx(), text, &InlineJobSpec::new(size, true, base_color, rctx.content_w, rctx.dimmed, rctx.style), rctx.palette);
-    ui.add(egui::Label::new(job).wrap());
-    emit_inline_link_bar(ui, text, rctx, events);
-    if level <= 2 && rctx.style != MarkdownStylePreset::MinimalProse {
+    let bold_heading = rctx.style != MarkdownStylePreset::Antigravity || level <= 2;
+    let base_color = ink(rctx.palette.text_normal, rctx.dimmed);
+    let spec = InlineJobSpec::new(size, bold_heading, base_color, rctx.content_w, rctx.dimmed, rctx.style);
+    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), text, &spec, rctx.palette);
+    render_inline_label(ui, galley, &links, rctx, events);
+    if level <= 2 && rctx.style == MarkdownStylePreset::GitHub {
         ui.add_space(5.0);
         let r = ui.available_rect_before_wrap();
         ui.painter()
             .line_segment([Pos2::new(r.min.x, r.min.y), Pos2::new(r.min.x + rctx.content_w, r.min.y)], Stroke::new(1.0, rctx.palette.gutter_divider));
         ui.add_space(9.0);
+    } else if level <= 2 {
+        ui.add_space(8.0);
     } else {
         ui.add_space(6.0);
     }
 }
 
-fn render_paragraph(ui: &mut Ui, text: &str, rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+fn render_paragraph(ui: &mut Ui, block_idx: usize, text: &str, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let base_color = ink(rctx.palette.text_normal, rctx.dimmed);
-    let job = build_inline_layout_job(
-        ui.ctx(),
-        text,
-        &InlineJobSpec::new(rctx.base_font_size.max(10.0), false, base_color, rctx.content_w, rctx.dimmed, rctx.style),
-        rctx.palette,
-    );
-    ui.add(egui::Label::new(job).wrap());
-    emit_inline_link_bar(ui, text, rctx, events);
+    let spec = InlineJobSpec::new(rctx.base_font_size.max(10.0), false, base_color, rctx.content_w, rctx.dimmed, rctx.style);
+    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), text, &spec, rctx.palette);
+    render_inline_label(ui, galley, &links, rctx, events);
     ui.add_space(if rctx.style == MarkdownStylePreset::MinimalProse { 13.0 } else { 10.0 });
 }
 
-fn emit_inline_link_bar(ui: &mut Ui, text: &str, rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
-    let links: Vec<(String, String)> = parse_inlines(text)
-        .into_iter()
-        .filter_map(|s| match s {
-            InlineSpan::Link { label, url } if !url.is_empty() => Some((label, url)),
-            _ => None,
-        })
-        .collect();
+fn render_inline_label(ui: &mut Ui, galley: Arc<Galley>, links: &[(String, String)], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+    if !links.is_empty() && !rctx.click_to_edit && rctx.style != MarkdownStylePreset::GitHub {
+        let resp = ui.add(egui::Label::new(galley).sense(Sense::click()));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            show_codex_tooltip_placed(ui, &resp, &links[0].1, None, TooltipPlacement::Above, rctx.palette);
+        }
+        if resp.clicked() {
+            events.push(RenderEvent::OpenLink(links[0].1.clone()));
+        }
+        return;
+    }
+    ui.add(egui::Label::new(galley));
+    if rctx.style == MarkdownStylePreset::GitHub {
+        emit_link_chips(ui, links, rctx, events);
+    }
+}
+
+fn emit_link_chips(ui: &mut Ui, links: &[(String, String)], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     if links.is_empty() || rctx.click_to_edit {
         return;
     }
@@ -326,7 +593,7 @@ fn emit_inline_link_bar(ui: &mut Ui, text: &str, rctx: &BlockRenderCtx<'_>, even
                     .min_size(Vec2::new(0.0, 20.0)),
             );
             if resp.clicked() {
-                events.push(RenderEvent::OpenLink(url));
+                events.push(RenderEvent::OpenLink(url.clone()));
             }
         }
     });
@@ -342,63 +609,77 @@ struct ImageSpec<'a> {
 
 fn render_image(ui: &mut Ui, spec: &ImageSpec<'_>, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let p = rctx.palette;
-    if let Some((tex_id, [w, h])) = rctx.images.resolve(ui.ctx(), rctx.base_dir, spec.src) {
-        let nat_w = w.max(1) as f32;
-        let nat_h = h.max(1) as f32;
-        let max_w = rctx.content_w.min(720.0);
-        let (disp_w, disp_h) = match (spec.width_hint, spec.height_hint) {
-            (Some(wh), Some(hh)) => ((wh as f32).min(max_w), (hh as f32).min(max_w)),
-            (Some(wh), None) => {
-                let target_w = (wh as f32).min(max_w);
-                (target_w, target_w * (nat_h / nat_w))
+    match rctx.images.resolve(ui.ctx(), rctx.base_dir, spec.src) {
+        ImageLookup::Ready(tex_id, [w, h]) => {
+            let nat_w = w.max(1) as f32;
+            let nat_h = h.max(1) as f32;
+            let max_w = rctx.content_w.min(720.0);
+            let (disp_w, disp_h) = match (spec.width_hint, spec.height_hint) {
+                (Some(wh), Some(hh)) => ((wh as f32).min(max_w), (hh as f32).min(max_w)),
+                (Some(wh), None) => {
+                    let target_w = (wh as f32).min(max_w);
+                    (target_w, target_w * (nat_h / nat_w))
+                }
+                (None, Some(hh)) => {
+                    let target_h = (hh as f32).min(520.0);
+                    let target_w = (target_h * (nat_w / nat_h)).min(max_w);
+                    (target_w, target_h)
+                }
+                (None, None) => {
+                    let scale = (max_w / nat_w).min(1.0);
+                    (nat_w * scale, nat_h * scale)
+                }
+            };
+            let disp = Vec2::new(disp_w.round().max(16.0), disp_h.round().max(16.0));
+            let sense = if spec.link.is_some() { Sense::click() } else { Sense::hover() };
+            let (rect, resp) = ui.allocate_exact_size(disp, sense);
+            if spec.link.is_some() && resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            (None, Some(hh)) => {
-                let target_h = (hh as f32).min(520.0);
-                let target_w = (target_h * (nat_w / nat_h)).min(max_w);
-                (target_w, target_h)
+            ui.painter().image(tex_id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            ui.painter().rect_stroke(rect, CornerRadius::same(UiRadius::CONTROL as u8), Stroke::new(1.0, p.card_border), egui::StrokeKind::Inside);
+            if let Some(url) = spec.link
+                && resp.clicked()
+            {
+                events.push(RenderEvent::OpenLink(url.to_owned()));
             }
-            (None, None) => {
-                let scale = (max_w / nat_w).min(1.0);
-                (nat_w * scale, nat_h * scale)
+            if !spec.alt.is_empty() {
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(Vec2::new(disp.x, 0.0), Layout::top_down(Align::Center), |ui| {
+                    ui.label(RichText::new(spec.alt).font(md_italic_font(ui.ctx(), 12.0)).color(ink(p.text_muted, rctx.dimmed)));
+                });
             }
-        };
-        let disp = Vec2::new(disp_w.round().max(16.0), disp_h.round().max(16.0));
-        let sense = if spec.link.is_some() { Sense::click() } else { Sense::hover() };
-        let (rect, resp) = ui.allocate_exact_size(disp, sense);
-        if spec.link.is_some() && resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.add_space(12.0);
         }
-        ui.painter().image(tex_id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, p.card_border), egui::StrokeKind::Inside);
-        if let Some(url) = spec.link
-            && resp.clicked()
-        {
-            events.push(RenderEvent::OpenLink(url.to_owned()));
+        ImageLookup::Loading => {
+            let max_w = rctx.content_w.min(720.0);
+            let disp_w = spec.width_hint.map_or(max_w.min(280.0), |wh| (wh as f32).min(max_w)).max(64.0);
+            let disp_h = spec.height_hint.map_or(96.0, |hh| (hh as f32).min(360.0)).max(40.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(disp_w, disp_h), Sense::hover());
+            paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, p.gutter_bg, Stroke::new(1.0, p.card_border));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, tr("Loading…"), FontId::proportional(11.5), ink(p.text_muted, rctx.dimmed));
+            ui.add_space(10.0);
         }
-        if !spec.alt.is_empty() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(spec.alt).font(md_italic_font(ui.ctx(), 11.5)).color(ink(p.text_muted, rctx.dimmed)));
+        ImageLookup::Unavailable => {
+            let frame = Frame::NONE
+                .fill(p.gutter_bg)
+                .stroke(Stroke::new(1.0, p.card_border))
+                .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+                .inner_margin(Margin::symmetric(10, 6));
+            let resp = frame
+                .show(ui, |ui| {
+                    let label = if spec.alt.is_empty() { format!("Image: {}", spec.src) } else { spec.alt.to_owned() };
+                    let color = if spec.link.is_some() { markdown_link_color(rctx.style, p) } else { p.text_muted };
+                    ui.label(RichText::new(label).size(12.0).color(ink(color, rctx.dimmed)))
+                })
+                .inner;
+            if let Some(url) = spec.link
+                && resp.interact(Sense::click()).clicked()
+            {
+                events.push(RenderEvent::OpenLink(url.to_owned()));
+            }
+            ui.add_space(8.0);
         }
-        ui.add_space(10.0);
-    } else {
-        let frame = Frame::NONE
-            .fill(p.gutter_bg)
-            .stroke(Stroke::new(1.0, p.card_border))
-            .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
-            .inner_margin(Margin::symmetric(10, 6));
-        let resp = frame
-            .show(ui, |ui| {
-                let label = if spec.alt.is_empty() { format!("Image: {}", spec.src) } else { spec.alt.to_owned() };
-                let color = if spec.link.is_some() { markdown_link_color(rctx.style, p) } else { p.text_muted };
-                ui.label(RichText::new(label).size(12.0).color(ink(color, rctx.dimmed)))
-            })
-            .inner;
-        if let Some(url) = spec.link
-            && resp.interact(Sense::click()).clicked()
-        {
-            events.push(RenderEvent::OpenLink(url.to_owned()));
-        }
-        ui.add_space(8.0);
     }
 }
 
@@ -416,10 +697,35 @@ fn render_details(ui: &mut Ui, spec: &DetailsSpec<'_>, rctx: &mut BlockRenderCtx
     let mut is_open = ui.ctx().data(|d| d.get_temp::<bool>(state_id)).unwrap_or(spec.default_open);
     let box_w = rctx.content_w.max(160.0);
 
+    if rctx.style != MarkdownStylePreset::GitHub {
+        let hdr_resp = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (tri_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                paint_disclosure_triangle(ui.painter(), tri_rect.center(), is_open, ink(p.text_normal, rctx.dimmed));
+                ui.label(RichText::new(spec.summary).size(rctx.base_font_size.max(11.0)).color(ink(p.text_normal, rctx.dimmed)));
+            })
+            .response
+            .interact(Sense::click());
+        if hdr_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if hdr_resp.clicked() {
+            is_open = !is_open;
+            ui.ctx().data_mut(|d| d.insert_temp(state_id, is_open));
+        }
+        if is_open && !spec.children.is_empty() {
+            ui.add_space(6.0);
+            render_details_children(ui, spec, box_w, rctx, events);
+        }
+        ui.add_space(6.0);
+        return;
+    }
+
     let frame = Frame::NONE
-        .fill(if rctx.style == MarkdownStylePreset::Antigravity { p.card_bg } else { p.gutter_bg })
+        .fill(p.gutter_bg)
         .stroke(Stroke::new(1.0, p.card_border))
-        .corner_radius(CornerRadius::same(if rctx.style == MarkdownStylePreset::GitHub { 6 } else { UiRadius::CONTROL as u8 }))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(12, 8));
     frame.show(ui, |ui| {
         ui.set_min_width((box_w - 24.0).max(120.0));
@@ -444,19 +750,31 @@ fn render_details(ui: &mut Ui, spec: &DetailsSpec<'_>, rctx: &mut BlockRenderCtx
         }
         if is_open && !spec.children.is_empty() {
             ui.add_space(6.0);
-            let inner_w = (box_w - 30.0).max(120.0);
-            let old_w = rctx.content_w;
-            let old_click = rctx.click_to_edit;
-            rctx.content_w = inner_w;
-            rctx.click_to_edit = false;
-            for (c_idx, child) in spec.children.iter().enumerate() {
-                render_md_node(ui, spec.block_idx * 100 + c_idx + 1, child, rctx, events);
-            }
-            rctx.content_w = old_w;
-            rctx.click_to_edit = old_click;
+            render_details_children(ui, spec, (box_w - 30.0).max(120.0), rctx, events);
         }
     });
     ui.add_space(10.0);
+}
+
+fn render_details_children(ui: &mut Ui, spec: &DetailsSpec<'_>, inner_w: f32, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+    let old_w = rctx.content_w;
+    let old_click = rctx.click_to_edit;
+    rctx.content_w = inner_w;
+    rctx.click_to_edit = false;
+    for (c_idx, child) in spec.children.iter().enumerate() {
+        render_md_node(ui, spec.block_idx * 100 + c_idx + 1, child, rctx, events);
+    }
+    rctx.content_w = old_w;
+    rctx.click_to_edit = old_click;
+}
+
+fn paint_disclosure_triangle(painter: &egui::Painter, center: Pos2, open: bool, color: Color32) {
+    let pts = if open {
+        vec![Pos2::new(center.x - 4.0, center.y - 2.2), Pos2::new(center.x + 4.0, center.y - 2.2), Pos2::new(center.x, center.y + 3.2)]
+    } else {
+        vec![Pos2::new(center.x - 2.2, center.y - 4.0), Pos2::new(center.x + 3.2, center.y), Pos2::new(center.x - 2.2, center.y + 4.0)]
+    };
+    painter.add(egui::epaint::PathShape::convex_polygon(pts, color, Stroke::NONE));
 }
 
 fn render_aligned(
@@ -493,10 +811,21 @@ fn render_aligned(
     rctx.click_to_edit = old_click;
 }
 
-fn render_code_block(ui: &mut Ui, block_idx: usize, lang: &str, code: &str, rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+struct CodeGalleySpec<'a> {
+    max_w: f32,
+    font_sz: f32,
+    palette: &'a EditorPalette,
+    dimmed: bool,
+}
+
+fn render_code_block(ui: &mut Ui, block_idx: usize, lang: &str, code: &str, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let p = rctx.palette;
     let box_w = rctx.content_w.max(140.0);
+    let is_github = rctx.style == MarkdownStylePreset::GitHub;
     let recently_copied = rctx.copied_block.is_some_and(|(idx, at)| idx == block_idx && at.elapsed().as_secs() < 2);
+    let code_spec =
+        CodeGalleySpec { max_w: (box_w - 28.0).max(100.0), font_sz: (rctx.base_font_size - 1.5).max(10.5), palette: p, dimmed: rctx.dimmed };
+    let code_galley = rctx.cache.get_or_build_code(ui, block_idx, lang, code, &code_spec);
 
     let card = Frame::NONE
         .fill(p.gutter_bg)
@@ -507,53 +836,72 @@ fn render_code_block(ui: &mut Ui, block_idx: usize, lang: &str, code: &str, rctx
         ui.set_min_width(box_w);
         ui.set_max_width(box_w);
 
-        // AGY-style subtle code card header bar with language tag and Copy button.
-        let header_h = 28.0;
+        let header_h = if is_github { 28.0 } else { 30.0 };
         let (header_rect, _) = ui.allocate_exact_size(Vec2::new(box_w, header_h), Sense::hover());
-        ui.painter().rect_filled(header_rect, CornerRadius { nw: UiRadius::CONTROL as u8, ne: UiRadius::CONTROL as u8, sw: 0, se: 0 }, p.chrome_bg);
+        let header_bg = if is_github { p.chrome_bg } else { p.gutter_bg };
+        ui.painter().rect_filled(header_rect, CornerRadius { nw: UiRadius::CONTROL as u8, ne: UiRadius::CONTROL as u8, sw: 0, se: 0 }, header_bg);
+        let divider_col = if is_github { p.card_border } else { p.card_divider };
         ui.painter().line_segment(
             [Pos2::new(header_rect.min.x, header_rect.max.y), Pos2::new(header_rect.max.x, header_rect.max.y)],
-            Stroke::new(1.0, p.card_border),
+            Stroke::new(1.0, divider_col),
         );
 
-        let inner_hdr = header_rect.shrink2(Vec2::new(10.0, 2.0));
+        let inner_hdr = header_rect.shrink2(Vec2::new(12.0, 2.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner_hdr), |ui| {
             ui.horizontal_centered(|ui| {
                 let lang_label = if lang.is_empty() { "text" } else { lang };
-                ui.label(RichText::new(lang_label).font(FontId::monospace(11.0)).color(ink(p.text_muted, rctx.dimmed)));
+                let lang_font = if is_github { FontId::monospace(11.0) } else { UiType::proportional(11.5) };
+                ui.label(RichText::new(lang_label).font(lang_font).color(ink(p.text_muted, rctx.dimmed)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let copy_label = if recently_copied { tr("Copied") } else { tr("Copy") };
-                    let copy_color = if recently_copied { p.accent_text } else { p.text_muted };
-                    let (btn_rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 20.0), Sense::click());
-                    if resp.hovered() {
-                        paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, p.card_row_hover_bg, Stroke::NONE);
-                    }
-                    let icon_c = Pos2::new(btn_rect.min.x + 10.0, btn_rect.center().y);
-                    let copy_icon = if recently_copied { LucideIcon::Check } else { LucideIcon::Copy };
-                    paint_lucide_icon(ui.ctx(), ui.painter(), icon_c, 12.5, copy_icon, copy_color);
-                    ui.painter().text(
-                        Pos2::new(btn_rect.min.x + 19.0, btn_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        copy_label,
-                        FontId::proportional(11.0),
-                        copy_color,
-                    );
-                    if resp.clicked() {
-                        events.push(RenderEvent::CopyCode { block_idx, code: code.to_owned() });
-                    }
+                    render_code_copy_button(ui, block_idx, code, recently_copied, is_github, p, events);
                 });
             });
         });
 
-        // Syntax-highlighted code body powered by `textcraft-syntax` (`syntect`).
-        Frame::NONE.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-            let code_w = (box_w - 24.0).max(100.0);
-            let code_sz = (rctx.base_font_size - 1.5).max(10.5);
-            let job = build_highlighted_code_job(lang, code, code_w, code_sz, p, rctx.dimmed);
-            ui.add(egui::Label::new(job).wrap());
+        // Syntax-highlighted code body powered by `textcraft-syntax` (`syntect`), served O(1) from `MarkdownRenderCache`.
+        let body_margin = if is_github { Margin::symmetric(12, 10) } else { Margin::symmetric(14, 12) };
+        Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
+            ui.add(egui::Label::new(code_galley));
         });
     });
-    ui.add_space(10.0);
+    ui.add_space(12.0);
+}
+
+fn render_code_copy_button(
+    ui: &mut Ui,
+    block_idx: usize,
+    code: &str,
+    recently_copied: bool,
+    with_label: bool,
+    p: &EditorPalette,
+    events: &mut Vec<RenderEvent>,
+) {
+    let copy_label = if recently_copied { tr("Copied") } else { tr("Copy") };
+    let copy_color = if recently_copied { p.accent_text } else { p.text_muted };
+    let copy_icon = if recently_copied { LucideIcon::Check } else { LucideIcon::Copy };
+    let btn_size = if with_label { Vec2::new(56.0, 20.0) } else { Vec2::new(24.0, 22.0) };
+    let (btn_rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, p.card_row_hover_bg, Stroke::NONE);
+    }
+    if with_label {
+        let icon_c = Pos2::new(btn_rect.min.x + 10.0, btn_rect.center().y);
+        paint_lucide_icon(ui.ctx(), ui.painter(), icon_c, 12.5, copy_icon, copy_color);
+        ui.painter().text(
+            Pos2::new(btn_rect.min.x + 19.0, btn_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            copy_label,
+            FontId::proportional(11.0),
+            copy_color,
+        );
+    } else {
+        paint_lucide_icon(ui.ctx(), ui.painter(), btn_rect.center(), 13.5, copy_icon, copy_color);
+        show_codex_tooltip_placed(ui, &resp, copy_label, None, TooltipPlacement::Above, p);
+    }
+    if resp.clicked() {
+        events.push(RenderEvent::CopyCode { block_idx, code: code.to_owned() });
+    }
 }
 
 fn build_highlighted_code_job(lang: &str, code: &str, max_w: f32, font_sz: f32, palette: &EditorPalette, dimmed: bool) -> LayoutJob {
@@ -616,6 +964,15 @@ fn render_math_block(ui: &mut Ui, formula: &str, rctx: &BlockRenderCtx<'_>) {
     let p = rctx.palette;
     let pretty = beautify_math(formula);
     let box_w = rctx.content_w.max(140.0);
+    if rctx.style != MarkdownStylePreset::GitHub {
+        ui.add_space(12.0);
+        ui.allocate_ui_with_layout(Vec2::new(box_w, 0.0), Layout::top_down(Align::Center), |ui| {
+            let math_sz = (rctx.base_font_size + 4.0).clamp(16.0, 28.0);
+            ui.label(RichText::new(pretty).font(md_italic_font(ui.ctx(), math_sz)).color(ink(p.text_normal, rctx.dimmed)));
+        });
+        ui.add_space(16.0);
+        return;
+    }
     let frame = Frame::NONE
         .fill(p.gutter_bg)
         .stroke(Stroke::new(1.0, p.card_border))
@@ -630,42 +987,59 @@ fn render_math_block(ui: &mut Ui, formula: &str, rctx: &BlockRenderCtx<'_>) {
     ui.add_space(10.0);
 }
 
-fn render_quote(ui: &mut Ui, lines: &[String], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+fn render_quote(ui: &mut Ui, block_idx: usize, lines: &[String], rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let p = rctx.palette;
     let text = lines.join("\n");
     let box_w = (rctx.content_w - 22.0).max(120.0);
-    let fill = match rctx.style {
-        MarkdownStylePreset::Antigravity => p.gutter_bg,
-        MarkdownStylePreset::GitHub | MarkdownStylePreset::MinimalProse => Color32::TRANSPARENT,
-    };
+    let is_agy = rctx.style == MarkdownStylePreset::Antigravity;
     let bar_color = match rctx.style {
-        MarkdownStylePreset::Antigravity => p.accent_solid,
-        MarkdownStylePreset::GitHub => p.card_border,
+        MarkdownStylePreset::Antigravity | MarkdownStylePreset::GitHub => p.card_border,
         MarkdownStylePreset::MinimalProse => p.gutter_text,
     };
-    let frame =
-        Frame::NONE.fill(fill).corner_radius(CornerRadius::same(UiRadius::SM as u8)).inner_margin(Margin { left: 14, right: 12, top: 6, bottom: 6 });
-    let resp = frame.show(ui, |ui| {
+    let text_ink = if is_agy { ink(p.text_normal, rctx.dimmed) } else { ink(p.text_muted, rctx.dimmed) };
+    let font_sz = if is_agy { rctx.base_font_size.max(10.5) } else { (rctx.base_font_size - 0.5).max(10.5) };
+    let spec = InlineJobSpec::new(font_sz, false, text_ink, box_w, rctx.dimmed, rctx.style);
+    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), &text, &spec, p);
+    let margin = if is_agy { Margin { left: 14, right: 8, top: 3, bottom: 3 } } else { Margin { left: 14, right: 12, top: 6, bottom: 6 } };
+    let resp = Frame::NONE.inner_margin(margin).show(ui, |ui| {
         ui.set_min_width(box_w);
         ui.set_max_width(box_w);
-        let job = build_inline_layout_job(
-            ui.ctx(),
-            &text,
-            &InlineJobSpec::new((rctx.base_font_size - 0.5).max(10.5), false, ink(p.text_muted, rctx.dimmed), box_w, rctx.dimmed, rctx.style),
-            p,
-        );
-        ui.add(egui::Label::new(job).wrap());
-        emit_inline_link_bar(ui, &text, rctx, events);
+        render_inline_label(ui, galley, &links, rctx, events);
     });
-    let bar = Rect::from_min_size(resp.response.rect.min, Vec2::new(3.5, resp.response.rect.height()));
-    ui.painter().rect_filled(bar, 1.5, ink(bar_color, rctx.dimmed));
+    let bar_w = if is_agy { 2.5 } else { 3.5 };
+    let bar = Rect::from_min_size(resp.response.rect.min, Vec2::new(bar_w, resp.response.rect.height()));
+    ui.painter().rect_filled(bar, 1.0, ink(bar_color, rctx.dimmed));
     ui.add_space(10.0);
 }
 
-fn render_alert(ui: &mut Ui, kind: AlertKind, lines: &[String], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+fn render_alert(ui: &mut Ui, block_idx: usize, kind: AlertKind, lines: &[String], rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let p = rctx.palette;
     let (accent, bg) = alert_colors(kind, p);
     let box_w = (rctx.content_w - 24.0).max(120.0);
+    let body_font_sz = if rctx.style == MarkdownStylePreset::GitHub { (rctx.base_font_size - 0.5).max(10.5) } else { rctx.base_font_size.max(10.5) };
+    let body_cached = (!lines.is_empty()).then(|| {
+        let body = lines.join(" ");
+        let spec = InlineJobSpec::new(body_font_sz, false, ink(p.text_normal, rctx.dimmed), box_w, rctx.dimmed, rctx.style);
+        rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), &body, &spec, p)
+    });
+
+    if rctx.style != MarkdownStylePreset::GitHub {
+        let frame = Frame::NONE.inner_margin(Margin { left: 14, right: 8, top: 2, bottom: 2 });
+        let resp = frame.show(ui, |ui| {
+            ui.set_min_width(box_w);
+            ui.set_max_width(box_w);
+            ui.label(RichText::new(kind.title().to_ascii_uppercase()).size(12.5).color(ink(accent, rctx.dimmed)));
+            if let Some((galley, links)) = body_cached {
+                ui.add_space(3.0);
+                render_inline_label(ui, galley, &links, rctx, events);
+            }
+        });
+        let bar = Rect::from_min_size(resp.response.rect.min, Vec2::new(3.0, resp.response.rect.height()));
+        ui.painter().rect_filled(bar, 1.0, ink(accent, rctx.dimmed));
+        ui.add_space(14.0);
+        return;
+    }
+
     let frame = Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 48)))
@@ -680,17 +1054,9 @@ fn render_alert(ui: &mut Ui, kind: AlertKind, lines: &[String], rctx: &BlockRend
             paint_alert_vector_icon(ui.ctx(), ui.painter(), icon_rect, kind, ink(accent, rctx.dimmed));
             ui.label(RichText::new(kind.title()).font(md_bold_font(ui.ctx(), 12.0)).color(ink(accent, rctx.dimmed)));
         });
-        if !lines.is_empty() {
+        if let Some((galley, links)) = body_cached {
             ui.add_space(4.0);
-            let body = lines.join(" ");
-            let job = build_inline_layout_job(
-                ui.ctx(),
-                &body,
-                &InlineJobSpec::new((rctx.base_font_size - 0.5).max(10.5), false, ink(p.text_normal, rctx.dimmed), box_w, rctx.dimmed, rctx.style),
-                p,
-            );
-            ui.add(egui::Label::new(job).wrap());
-            emit_inline_link_bar(ui, &body, rctx, events);
+            render_inline_label(ui, galley, &links, rctx, events);
         }
     });
     let bar = Rect::from_min_size(resp.response.rect.min, Vec2::new(3.5, resp.response.rect.height()));
@@ -723,43 +1089,68 @@ fn alert_colors(kind: AlertKind, p: &EditorPalette) -> (Color32, Color32) {
     }
 }
 
-fn render_list(ui: &mut Ui, entries: &[ListEntry], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+fn render_list(ui: &mut Ui, block_idx: usize, entries: &[ListEntry], rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let p = rctx.palette;
-    for entry in entries {
-        let indent_px = f32::from(entry.indent) * 18.0;
+    let is_github = rctx.style == MarkdownStylePreset::GitHub;
+    let indent_step = if is_github { 18.0 } else { 20.0 };
+    for (item_idx, entry) in entries.iter().enumerate() {
+        let indent_px = f32::from(entry.indent) * indent_step;
+        let marker_w = if entry.checked.is_some() || entry.ordered_prefix.is_some() { 24.0 } else { 14.0 };
+        let item_w = (rctx.content_w - indent_px - marker_w - 8.0).max(100.0);
+        let text_color = if entry.checked == Some(true) { ink(p.text_muted, rctx.dimmed) } else { ink(p.text_normal, rctx.dimmed) };
+        let spec = InlineJobSpec::new(rctx.base_font_size.max(10.0), false, text_color, item_w, rctx.dimmed, rctx.style);
+        let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, item_idx as u32 + 1, rctx.dimmed), &entry.text, &spec, p);
         ui.horizontal_top(|ui| {
             ui.add_space(indent_px);
-            let marker_w = if let Some(is_checked) = entry.checked {
+            if let Some(is_checked) = entry.checked {
                 let (box_rect, resp) = ui.allocate_exact_size(Vec2::new(16.0, 18.0), Sense::click());
-                paint_task_checkbox(ui.painter(), box_rect, is_checked, p, rctx.dimmed);
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                paint_task_checkbox(ui.painter(), box_rect, is_checked, resp.hovered(), rctx.style, p, rctx.dimmed);
                 if resp.clicked() {
                     events.push(RenderEvent::ToggleCheckbox { line: entry.line });
                 }
-                24.0
             } else if let Some(prefix) = &entry.ordered_prefix {
-                ui.label(RichText::new(prefix).size(13.5).color(ink(p.text_muted, rctx.dimmed)));
-                24.0
+                let prefix_col = if is_github { p.text_muted } else { p.text_normal };
+                ui.label(RichText::new(prefix).size(rctx.base_font_size.max(10.0)).color(ink(prefix_col, rctx.dimmed)));
             } else {
-                ui.label(RichText::new("•").size(14.5).color(ink(p.accent_text, rctx.dimmed)));
-                14.0
-            };
-            let item_w = (rctx.content_w - indent_px - marker_w - 8.0).max(100.0);
-            let text_color = if entry.checked == Some(true) { ink(p.text_muted, rctx.dimmed) } else { ink(p.text_normal, rctx.dimmed) };
-            let job = build_inline_layout_job(
-                ui.ctx(),
-                &entry.text,
-                &InlineJobSpec::new(rctx.base_font_size.max(10.0), false, text_color, item_w, rctx.dimmed, rctx.style),
-                p,
-            );
-            ui.add(egui::Label::new(job).wrap());
+                let bullet_col = if is_github { p.accent_text } else { p.text_normal };
+                ui.label(RichText::new("•").size(14.5).color(ink(bullet_col, rctx.dimmed)));
+            }
+            render_inline_label(ui, galley, &links, rctx, events);
         });
         ui.add_space(4.0);
     }
     ui.add_space(6.0);
 }
 
-fn paint_task_checkbox(painter: &egui::Painter, slot: Rect, checked: bool, p: &EditorPalette, dimmed: bool) {
-    let sq = Rect::from_center_size(Pos2::new(slot.center().x, slot.min.y + 9.5), Vec2::splat(14.0));
+fn paint_task_checkbox(
+    painter: &egui::Painter,
+    slot: Rect,
+    checked: bool,
+    hovered: bool,
+    style: MarkdownStylePreset,
+    p: &EditorPalette,
+    dimmed: bool,
+) {
+    let center = Pos2::new(slot.center().x, slot.min.y + 9.5);
+    if style != MarkdownStylePreset::GitHub {
+        if checked {
+            let stroke = Stroke::new(1.5, ink(if hovered { p.text_normal } else { p.text_muted }, dimmed));
+            let p0 = Pos2::new(center.x - 4.0, center.y + 0.2);
+            let p1 = Pos2::new(center.x - 1.2, center.y + 3.0);
+            let p2 = Pos2::new(center.x + 4.0, center.y - 3.0);
+            painter.line_segment([p0, p1], stroke);
+            painter.line_segment([p1, p2], stroke);
+        } else {
+            let border = if hovered { p.text_muted } else { p.card_border };
+            painter.circle_stroke(center, 5.5, Stroke::new(1.1, ink(border, dimmed)));
+        }
+        return;
+    }
+
+    let sq = Rect::from_center_size(center, Vec2::splat(14.0));
     if checked {
         let fill = ink(p.accent_solid, dimmed);
         paint_smooth_rounded_rect(painter, sq, 3.5, fill, Stroke::NONE);
@@ -776,12 +1167,14 @@ fn paint_task_checkbox(painter: &egui::Painter, slot: Rect, checked: bool, p: &E
 
 fn render_table(ui: &mut Ui, headers: &[String], alignments: &[TableAlign], rows: &[Vec<String>], rctx: &BlockRenderCtx<'_>) {
     let p = rctx.palette;
+    let is_github = rctx.style == MarkdownStylePreset::GitHub;
     let cols = headers.len().max(1);
     let table_w = rctx.content_w.max(180.0);
     let col_widths = compute_table_column_widths(headers, rows, cols, table_w - 2.0);
+    let row_pad_y = if is_github { 6 } else { 9 };
 
     let outer = Frame::NONE
-        .fill(p.card_bg)
+        .fill(if is_github { p.card_bg } else { p.editor_bg })
         .stroke(Stroke::new(1.0, p.card_border))
         .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
         .inner_margin(Margin::ZERO);
@@ -789,8 +1182,11 @@ fn render_table(ui: &mut Ui, headers: &[String], alignments: &[TableAlign], rows
         ui.set_min_width(table_w);
         ui.set_max_width(table_w);
 
-        // Header row with full-width subtle tinted background.
-        let hdr_frame = Frame::NONE.fill(p.gutter_bg).inner_margin(Margin::symmetric(0, 6));
+        // Header row with subtle top-rounded tinted background.
+        let hdr_frame = Frame::NONE
+            .fill(p.gutter_bg)
+            .corner_radius(CornerRadius { nw: UiRadius::CONTROL as u8, ne: UiRadius::CONTROL as u8, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(0, row_pad_y));
         hdr_frame.show(ui, |ui| {
             ui.set_min_width(table_w);
             render_table_row_cells(ui, headers, alignments, &col_widths, true, rctx);
@@ -802,42 +1198,44 @@ fn render_table(ui: &mut Ui, headers: &[String], alignments: &[TableAlign], rows
                 [Pos2::new(line_r.min.x, line_r.min.y), Pos2::new(line_r.min.x + table_w, line_r.min.y)],
                 Stroke::new(1.0, p.card_divider),
             );
-            let row_bg = if r_idx % 2 == 1 {
+            let row_bg = if is_github && r_idx % 2 == 1 {
                 Color32::from_rgba_unmultiplied(p.gutter_bg.r(), p.gutter_bg.g(), p.gutter_bg.b(), 110)
             } else {
                 Color32::TRANSPARENT
             };
-            Frame::NONE.fill(row_bg).inner_margin(Margin::symmetric(0, 6)).show(ui, |ui| {
+            Frame::NONE.fill(row_bg).inner_margin(Margin::symmetric(0, row_pad_y)).show(ui, |ui| {
                 ui.set_min_width(table_w);
                 render_table_row_cells(ui, row, alignments, &col_widths, false, rctx);
             });
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(14.0);
 }
 
 fn render_table_row_cells(ui: &mut Ui, cells: &[String], alignments: &[TableAlign], col_widths: &[f32], is_header: bool, rctx: &BlockRenderCtx<'_>) {
     let palette = rctx.palette;
     let dimmed = rctx.dimmed;
     let style = rctx.style;
+    let cell_pad_x = if style == MarkdownStylePreset::GitHub { 8 } else { 12 };
+    let header_bold = is_header && style == MarkdownStylePreset::GitHub;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (col_idx, &w) in col_widths.iter().enumerate() {
             let cell = cells.get(col_idx).map_or("", String::as_str);
             let align = alignments.get(col_idx).copied().unwrap_or(TableAlign::Left);
-            let inner_w = (w - 16.0).max(40.0);
+            let inner_w = (w - f32::from(cell_pad_x) * 2.0).max(40.0);
             let layout = match align {
                 TableAlign::Left => Layout::left_to_right(Align::Min),
                 TableAlign::Center => Layout::centered_and_justified(egui::Direction::LeftToRight),
                 TableAlign::Right => Layout::right_to_left(Align::Min),
             };
             let cell_resp = ui.allocate_ui_with_layout(Vec2::new(w, 0.0), layout, |ui| {
-                Frame::NONE.inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| {
+                Frame::NONE.inner_margin(Margin::symmetric(cell_pad_x, 0)).show(ui, |ui| {
                     ui.set_max_width(inner_w);
                     let job = build_inline_layout_job(
                         ui.ctx(),
                         cell,
-                        &InlineJobSpec::new(13.0, is_header, ink(palette.text_normal, dimmed), inner_w, dimmed, style),
+                        &InlineJobSpec::new(13.0, header_bold, ink(palette.text_normal, dimmed), inner_w, dimmed, style),
                         palette,
                     );
                     ui.add(egui::Label::new(job).wrap());
@@ -939,10 +1337,10 @@ fn append_inline_spans(job: &mut LayoutJob, ctx: &egui::Context, spans: &[Inline
                 job.append(s, 0.0, fmt);
             }
             InlineSpan::Code(s) => {
-                let (fg, bg) = if a.style == MarkdownStylePreset::GitHub {
-                    (ink(p.text_normal, a.dimmed), p.gutter_bg)
-                } else {
+                let (fg, bg) = if a.style == MarkdownStylePreset::MinimalProse {
                     (ink(p.accent_text, a.dimmed), p.accent_soft)
+                } else {
+                    (ink(p.text_normal, a.dimmed), p.gutter_bg)
                 };
                 let mut fmt = TextFormat::simple(code_font.clone(), fg);
                 fmt.background = bg;
@@ -970,8 +1368,12 @@ fn append_inline_spans(job: &mut LayoutJob, ctx: &egui::Context, spans: &[Inline
             }
             InlineSpan::Math(s) => {
                 let mut fmt = TextFormat::simple(md_italic_font(ctx, a.font_size + 0.5), ink(p.text_normal, a.dimmed));
-                fmt.background = p.gutter_bg;
-                job.append(&format!(" {s} "), 0.0, fmt);
+                if a.style == MarkdownStylePreset::GitHub {
+                    fmt.background = p.gutter_bg;
+                    job.append(&format!(" {s} "), 0.0, fmt);
+                } else {
+                    job.append(s, 0.0, fmt);
+                }
             }
             InlineSpan::LineBreak => {
                 job.append("\n", 0.0, TextFormat::simple(base_font.clone(), a.base_color));
@@ -979,7 +1381,9 @@ fn append_inline_spans(job: &mut LayoutJob, ctx: &egui::Context, spans: &[Inline
             InlineSpan::Link { label, .. } => {
                 let color = ink(markdown_link_color(a.style, p), a.dimmed);
                 let mut fmt = TextFormat::simple(base_font.clone(), color);
-                fmt.underline = Stroke::new(1.0, color);
+                if a.style != MarkdownStylePreset::Antigravity {
+                    fmt.underline = Stroke::new(1.0, color);
+                }
                 job.append(label, 0.0, fmt);
             }
         }

@@ -3,6 +3,28 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.6.0] - 2026-11-30
+
+### Added — Visual Studio 4-Edge Docking, Unified Lucide Icons, Antigravity Markdown & Architecture Refactor
+- **Visual Studio-Style 4-Edge Tool Window Docking (`dock/`)**:
+  - Multi-tab dockable sidebars on **Left / Right / Top / Bottom** workspace edges hosting Explorer, Search, Document Outline, and Bookmarks.
+  - Supports **Docked**, **Auto-Hide** (edge rail flyouts without pushing editor content), and **Floating** (draggable & resizable overlay windows), plus drag-to-move across all 4 edges and drag-to-reorder tabs on the same edge.
+- **Unified Lucide Vector Iconography (`icons.rs`)**:
+  - Replaced legacy hand-drawn UI primitives across the workspace tree, notifications, status bar, split tab bar, menus, and settings with 57 DPI-adaptive 24×24 Lucide SVG icons rasterized via `resvg` + `tiny-skia`.
+- **Upgraded Markdown Engine, HTML Support & Default `Antigravity` Visual Style**:
+  - Switched parsing to `pulldown-cmark` + `html-escape` with full support for CommonMark, GFM tables/task lists, HTML containers (`<div align>`, `<details>`/`<summary>`, `<table>`, `<ul>`/`<ol>`, `<kbd>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>`, HTML5 entities), and 5 semantic Alerts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`).
+  - Kept the full multi-style preset architecture (`Antigravity` / `GitHub` / `MinimalProse`) and promoted **`Antigravity`** to the default visual theme: frameless left-bar alerts & blockquotes, borderless-column modern tables, icon-only Copy code cards, frameless centered display math with upgraded Unicode LaTeX formatting (`\frac`, `\sqrt`, `\mathbb`, braced super/subscripts), frameless `<details>` disclosure, centered italic image captions, and persisted Markdown Split Preview ratio (`md_split_ratio_permille`).
+  - Added comprehensive Markdown syntax reference showcase in `docs/markdown-showcase.md`.
+
+### Performance & Architecture
+- **Clice-Style Derived Render Caching & Async Multi-Format Image Decoding**:
+  - Added `MarkdownRenderCache` (`Arc<Galley>` caching for `syntect`-highlighted code blocks and inline text layouts, viewport culling for `O(visible)` scrolling, single-block Live WYSIWYG invalidation fast path, and AST reuse in Document Outline).
+  - Moved Markdown image decoding off the UI thread onto a dedicated background worker supporting **PNG, JPEG, WebP, GIF, and SVG** (`image` + `resvg`).
+- **Zero-Allocation Steady-State UI Frames & Helix-Grade Fuzzy Matching**:
+  - Eliminated per-frame `SettingsSnapshot` / `MenuBar` / `FrameInitCache` allocations and redundant `dock_layout` clones; upgraded Command Palette (`Ctrl+Shift+P`) and Quick Switcher (`Ctrl+P`) to `nucleo-matcher`.
+- **Modular Codebase Decomposition & Manifest Cleanup**:
+  - Decomposed monolithic UI modules into focused submodules (`app_io.rs`, `app_actions.rs`, `app_workspace.rs`, `settings_view/`, `markdown/`, `dock/`), pruned unused workspace crate dependencies, and ensured zero `clippy -D warnings` diagnostics.
+
 ## [1.5.1] - 2026-11-30
 
 ### Changed — Editable-Surface Toolbox Scoping & Tab-Bar View Controls

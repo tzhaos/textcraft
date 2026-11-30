@@ -436,8 +436,7 @@ impl WrapHeightIndex {
         }
         let start = block_idx * WRAP_BLOCK_SIZE;
         let end = (start + WRAP_BLOCK_SIZE).min(self.row_heights.len());
-        for idx in start..end {
-            let h = self.row_heights[idx];
+        for (idx, &h) in self.row_heights.iter().enumerate().take(end).skip(start) {
             if acc + h > y {
                 return (idx, acc);
             }
@@ -454,8 +453,8 @@ impl WrapHeightIndex {
         let full_blocks = clamped / WRAP_BLOCK_SIZE;
         let mut y: f32 = self.block_sums.iter().take(full_blocks).copied().sum();
         let rem_start = full_blocks * WRAP_BLOCK_SIZE;
-        for idx in rem_start..clamped {
-            y += self.row_heights[idx];
+        for &h in self.row_heights.iter().take(clamped).skip(rem_start) {
+            y += h;
         }
         y
     }

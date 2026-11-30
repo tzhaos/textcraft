@@ -156,6 +156,8 @@ pub struct AppPreferences {
     pub toolbar: ToolbarConfig,
     /// Visual typography & card rendering preset for Markdown Preview / Live WYSIWYG.
     pub markdown_style: MarkdownStylePreset,
+    /// Persisted Markdown Split Preview left-pane ratio in permille (`220..=780`, default `500` = 50/50).
+    pub md_split_ratio_permille: u16,
     /// Visual Studio-style 4-edge dockable, auto-hide, and floating tool-window layout.
     pub dock: DockLayoutConfig,
 }
@@ -163,11 +165,12 @@ pub struct AppPreferences {
 /// Visual rendering style preset for Markdown Preview and Live WYSIWYG.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarkdownStylePreset {
-    /// Clean GitHub-style documentation rendering (crisp H1/H2 rules, full grid tables, blue links, GitHub callouts).
+    /// Clean, airy editorial aesthetic inspired by Antigravity (default): frameless left-bar alerts,
+    /// borderless-column tables, icon-only code cards, frameless display math, and understated typography.
     #[default]
-    GitHub,
-    /// Editorial card aesthetic with indigo accents, elevated soft cards, and airy spacing.
     Antigravity,
+    /// GitHub-style documentation rendering (H1/H2 rules, full grid tables, tinted callouts, blue links).
+    GitHub,
     /// Minimal distraction-free prose writing aesthetic with understated borders and generous rhythm.
     MinimalProse,
 }
@@ -527,7 +530,8 @@ impl Default for AppPreferences {
             workbench_tier: WorkbenchTier::Standard,
             last_workspace_root: None,
             toolbar: ToolbarConfig::default(),
-            markdown_style: MarkdownStylePreset::GitHub,
+            markdown_style: MarkdownStylePreset::Antigravity,
+            md_split_ratio_permille: 500,
             dock: DockLayoutConfig::default(),
         }
     }

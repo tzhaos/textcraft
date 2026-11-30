@@ -13,7 +13,7 @@ use textcraft_syntax::available_languages;
 use crate::display::{hairline_stroke_width, snap_to_pixel, snap_to_pixel_center};
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt};
-use crate::notifications::paint_bell_glyph;
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::storage::WorkbenchTier;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
@@ -291,7 +291,7 @@ fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, 
     } else {
         palette.text_muted
     };
-    paint_bell_glyph(ui.painter(), bell_center, 8.0, bell_ink);
+    paint_lucide_icon(ui.ctx(), ui.painter(), bell_center, 14.0, LucideIcon::Bell, bell_ink);
 
     if snap.unread_notifications > 0 && snap.active_task_progress.is_none() {
         ui.painter().circle_filled(egui::Pos2::new(bell_center.x + 4.5, bell_center.y - 4.5), 3.0, palette.accent_solid);

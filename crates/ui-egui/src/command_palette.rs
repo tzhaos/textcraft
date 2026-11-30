@@ -4,6 +4,8 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::text::TextField;
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Key, Margin, Order, Pos2, ScrollArea, Sense, Shadow, Stroke, Ui, Vec2};
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
@@ -250,51 +252,56 @@ impl CommandPaletteState {
     }
 }
 
-/// Scores `query` against `haystack` using case-insensitive fuzzy subsequence matching.
+/// Reusable `nucleo-matcher` (Helix/Smith-Waterman) fuzzy scorer avoiding per-candidate pattern parsing.
+pub struct FuzzyScorer {
+    matcher: Matcher,
+    pattern: Pattern,
+    buf: Vec<char>,
+    empty: bool,
+}
+
+impl FuzzyScorer {
+    /// Compiles a case-insensitive, Unicode-normalized fuzzy query pattern once for batch scoring.
+    #[must_use]
+    pub fn new(query: &str) -> Self {
+        let trimmed = query.trim();
+        let empty = trimmed.is_empty();
+        let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
+        Self { matcher: Matcher::new(Config::DEFAULT), pattern, buf: Vec::with_capacity(128), empty }
+    }
+
+    /// Scores `haystack` against this compiled pattern; higher scores indicate stronger matches.
+    #[must_use]
+    pub fn score(&mut self, haystack: &str) -> Option<i32> {
+        if self.empty {
+            return Some(0);
+        }
+        self.buf.clear();
+        let utf32 = Utf32Str::new(haystack, &mut self.buf);
+        self.pattern.score(utf32, &mut self.matcher).map(|s| s.min(i32::MAX as u32) as i32)
+    }
+}
+
+/// Scores `query` against `haystack` using `nucleo-matcher` Smith-Waterman fuzzy matching.
 /// Higher scores indicate stronger prefix/word-boundary/consecutive matches.
 #[must_use]
 pub fn fuzzy_score(query: &str, haystack: &str) -> Option<i32> {
-    let q_chars: Vec<char> = query.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    if q_chars.is_empty() {
-        return Some(0);
-    }
-    let h_chars: Vec<char> = haystack.to_lowercase().chars().collect();
-    let mut qi = 0usize;
-    let mut score = 0i32;
-    let mut prev_match: Option<usize> = None;
-
-    for (hi, &hc) in h_chars.iter().enumerate() {
-        if qi < q_chars.len() && hc == q_chars[qi] {
-            score += 10;
-            if hi == 0 {
-                score += 18;
-            } else if let Some(&prev) = h_chars.get(hi - 1)
-                && matches!(prev, ' ' | ':' | '/' | '-' | '_')
-            {
-                score += 12;
-            }
-            if prev_match == Some(hi.saturating_sub(1)) {
-                score += 8;
-            }
-            prev_match = Some(hi);
-            qi += 1;
-        }
-    }
-    if qi == q_chars.len() { Some(score - (h_chars.len() as i32 / 8)) } else { None }
+    FuzzyScorer::new(query).score(haystack)
 }
 
 /// Returns catalog entries matching `query` (matching both English and active translated labels),
 /// sorted by descending fuzzy match score.
 #[must_use]
 pub fn filter_catalog(query: &str) -> Vec<&'static PaletteEntry> {
+    let mut scorer = FuzzyScorer::new(query);
     let mut scored: Vec<(i32, usize, &'static PaletteEntry)> = CATALOG
         .iter()
         .enumerate()
         .filter_map(|(idx, entry)| {
             let en_full = format!("{}: {}", entry.category, entry.title);
             let loc_full = format!("{}: {}", tr(entry.category), tr(entry.title));
-            let score_en = fuzzy_score(query, &en_full);
-            let score_loc = fuzzy_score(query, &loc_full);
+            let score_en = scorer.score(&en_full);
+            let score_loc = scorer.score(&loc_full);
             let best = match (score_en, score_loc) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (Some(a), None) | (None, Some(a)) => Some(a),

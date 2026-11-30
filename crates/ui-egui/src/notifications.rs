@@ -14,6 +14,7 @@ use web_time::Instant;
 
 use crate::display::{hairline_stroke_width, snap_rect_to_pixels, snap_to_pixel};
 use crate::i18n::{tr, tr_fmt};
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::{EditorPalette, blend_rgb};
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
@@ -547,7 +548,7 @@ fn render_drawer_body(ui: &mut Ui, items: &[NotificationItem], width: f32, max_h
             ui.set_width(width - 32.0);
             ui.vertical_centered(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                paint_bell_glyph(ui.painter(), icon_rect.center(), 10.0, palette.text_muted);
+                paint_lucide_icon(ui.ctx(), ui.painter(), icon_rect.center(), 18.0, LucideIcon::Bell, palette.text_muted);
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(tr("No notifications yet")).size(13.0).color(palette.text_muted));
             });
@@ -728,27 +729,6 @@ fn paint_tone_icon(ui: &Ui, center: Pos2, tone: NotificationTone, palette: &Edit
             painter.add(egui::Shape::line(pts, Stroke::new(1.8, palette.accent_solid)));
         }
     }
-}
-
-/// Paints a crisp minimalist notification bell glyph (shared by status bar and empty drawer state).
-pub fn paint_bell_glyph(painter: &egui::Painter, c: Pos2, scale: f32, color: Color32) {
-    let s = scale / 8.0;
-    let stroke = Stroke::new(1.35, color);
-    // Bell dome arc approximated by clean geometric polyline.
-    let dome = vec![
-        Pos2::new(c.x - 4.6 * s, c.y + 2.6 * s),
-        Pos2::new(c.x - 3.6 * s, c.y + 1.0 * s),
-        Pos2::new(c.x - 3.4 * s, c.y - 2.2 * s),
-        Pos2::new(c.x - 1.8 * s, c.y - 4.4 * s),
-        Pos2::new(c.x, c.y - 5.0 * s),
-        Pos2::new(c.x + 1.8 * s, c.y - 4.4 * s),
-        Pos2::new(c.x + 3.4 * s, c.y - 2.2 * s),
-        Pos2::new(c.x + 3.6 * s, c.y + 1.0 * s),
-        Pos2::new(c.x + 4.6 * s, c.y + 2.6 * s),
-    ];
-    painter.add(egui::Shape::line(dome, stroke));
-    painter.line_segment([Pos2::new(c.x - 5.0 * s, c.y + 2.8 * s), Pos2::new(c.x + 5.0 * s, c.y + 2.8 * s)], stroke);
-    painter.line_segment([Pos2::new(c.x - 1.3 * s, c.y + 4.8 * s), Pos2::new(c.x + 1.3 * s, c.y + 4.8 * s)], Stroke::new(1.5, color));
 }
 
 fn paint_close_icon_button(ui: &mut Ui, id_salt: impl std::hash::Hash, palette: &EditorPalette) -> bool {

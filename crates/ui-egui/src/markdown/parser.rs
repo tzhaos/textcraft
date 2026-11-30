@@ -1,8 +1,11 @@
-//! Line-range-tracked Pure-Rust Markdown AST parser for MarkCraft-in-TextCraft.
+//! Line-range-tracked CommonMark + GFM + GitHub HTML Markdown AST parser powered by
+//! `pulldown-cmark` and `html-escape`.
 //!
 //! Every [`MdNode`] records its exact inclusive zero-based source line span (`start_line..=end_line`)
-//! so both Antigravity-grade rendering (sync scroll, interactive checkbox writeback) and Typora-style
-//! Live WYSIWYG block editing map cleanly back to the underlying `ropey::Rope` with zero format loss.
+//! so both Antigravity/GitHub-grade rendering (interactive checkbox writeback, viewport culling)
+//! and Live WYSIWYG block editing map cleanly back to the underlying `ropey::Rope` with zero loss.
+
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// GitHub / Antigravity semantic alert callout kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,13 +91,13 @@ pub enum HtmlAlign {
 pub enum MdBlockKind {
     /// YAML frontmatter (`--- ... ---`) at the very top of the document.
     Frontmatter(Vec<(String, String)>),
-    /// ATX or HTML Heading (`#`..`######` or `<h1>`..`<h6>`).
+    /// ATX, Setext, or HTML Heading (`#`..`######` or `<h1>`..`<h6>`).
     Heading { level: u8, text: String },
     /// Normal paragraph text.
     Paragraph(String),
     /// Standalone image block (`![alt](src)` or `<img src="..." width="..." height="...">`).
     Image { alt: String, src: String, width: Option<u32>, height: Option<u32>, link: Option<String> },
-    /// Fenced code block (` ```lang ... ``` ` or `~~~`).
+    /// Fenced or indented code block (` ```lang ... ``` ` or `~~~`).
     CodeBlock { lang: String, code: String },
     /// Display math block (`$$ ... $$`).
     MathBlock(String),
@@ -172,51 +175,81 @@ fn is_cjk(ch: char) -> bool {
     matches!(ch as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF)
 }
 
-/// Parses Markdown source text into line-range-tracked [`MdNode`] blocks.
+/// Parses Markdown source text into line-range-tracked [`MdNode`] blocks using `pulldown-cmark`
+/// for CommonMark + GFM + Math + Alerts, paired with GitHub HTML block container framing.
 #[must_use]
 pub fn parse_markdown(input: &str) -> Vec<MdNode> {
+    parse_markdown_with_offset(input, 0, true)
+}
+
+fn parse_markdown_with_offset(input: &str, base_line: usize, allow_frontmatter: bool) -> Vec<MdNode> {
     let lines: Vec<&str> = input.lines().collect();
     let mut nodes = Vec::new();
     let mut i = 0usize;
 
-    // Optional YAML frontmatter at line 0 (`---` ... `---`).
-    if let Some((fm_node, next_i)) = try_parse_frontmatter(&lines) {
+    if allow_frontmatter && let Some((fm_node, next_i)) = try_parse_frontmatter(&lines, base_line) {
         nodes.push(fm_node);
         i = next_i;
     }
 
+    let mut chunk_start: Option<usize> = None;
+    let mut in_fence: Option<(u8, usize)> = None;
+
     while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if trimmed.is_empty() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if let Some((fc, flen)) = in_fence {
+            let cur = line.trim_start();
+            if cur.bytes().take_while(|&b| b == fc).count() >= flen && cur.trim().bytes().all(|b| b == fc) {
+                in_fence = None;
+            }
             i += 1;
             continue;
         }
-        if let Some((node, next_i)) = try_parse_special_block(&lines, i) {
-            nodes.push(node);
+
+        if let Some((fc, flen)) = detect_fence_open(trimmed) {
+            if chunk_start.is_none() {
+                chunk_start = Some(i);
+            }
+            in_fence = Some((fc, flen));
+            i += 1;
+            continue;
+        }
+
+        if is_github_html_container_start(trimmed)
+            && let Some((html_node, next_i)) = try_parse_html_special(&lines, i, base_line)
+        {
+            if let Some(cs) = chunk_start.take() {
+                flush_cmark_chunk(&lines[cs..i], base_line + cs, &mut nodes);
+            }
+            nodes.push(html_node);
             i = next_i;
             continue;
         }
-        // Accumulate contiguous paragraph lines.
-        let start = i;
-        let mut para = Vec::new();
-        while i < lines.len() {
-            let cur_trimmed = lines[i].trim();
-            if cur_trimmed.is_empty() || starts_special_block(&lines, i) {
-                break;
-            }
-            para.push(cur_trimmed);
-            i += 1;
+
+        if chunk_start.is_none() && !trimmed.is_empty() {
+            chunk_start = Some(i);
         }
-        if !para.is_empty() {
-            nodes.push(MdNode { start_line: start, end_line: i.saturating_sub(1), kind: MdBlockKind::Paragraph(para.join(" ")) });
-        } else {
-            i += 1;
-        }
+        i += 1;
+    }
+
+    if let Some(cs) = chunk_start {
+        flush_cmark_chunk(&lines[cs..], base_line + cs, &mut nodes);
     }
     nodes
 }
 
-fn try_parse_frontmatter(lines: &[&str]) -> Option<(MdNode, usize)> {
+fn detect_fence_open(trimmed: &str) -> Option<(u8, usize)> {
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first).count();
+    (count >= 3).then_some((first, count))
+}
+
+fn try_parse_frontmatter(lines: &[&str], base_line: usize) -> Option<(MdNode, usize)> {
     if lines.first()?.trim() != "---" {
         return None;
     }
@@ -228,7 +261,7 @@ fn try_parse_frontmatter(lines: &[&str]) -> Option<(MdNode, usize)> {
             if fields.is_empty() {
                 return None;
             }
-            return Some((MdNode { start_line: 0, end_line: idx, kind: MdBlockKind::Frontmatter(fields) }, idx + 1));
+            return Some((MdNode { start_line: base_line, end_line: base_line + idx, kind: MdBlockKind::Frontmatter(fields) }, idx + 1));
         }
         if let Some((k, v)) = t.split_once(':') {
             let key = k.trim();
@@ -242,203 +275,630 @@ fn try_parse_frontmatter(lines: &[&str]) -> Option<(MdNode, usize)> {
     None
 }
 
-fn starts_special_block(lines: &[&str], i: usize) -> bool {
-    let line = lines[i];
-    let trimmed = line.trim();
-    parse_fence_open(trimmed).is_some()
-        || trimmed.starts_with("$$")
-        || is_horizontal_rule(trimmed)
-        || parse_heading(trimmed).is_some()
-        || parse_standalone_image(trimmed).is_some()
-        || starts_html_block(trimmed)
-        || trimmed.starts_with('>')
-        || parse_list_entry(line, i).is_some()
-        || (i + 1 < lines.len() && looks_like_table_row(trimmed) && is_table_separator(lines[i + 1].trim()))
+fn cmark_options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH | Options::ENABLE_GFM
 }
 
-fn try_parse_special_block(lines: &[&str], i: usize) -> Option<(MdNode, usize)> {
-    let line = lines[i];
-    let trimmed = line.trim();
-
-    if let Some((fence_char, fence_len, lang)) = parse_fence_open(trimmed) {
-        let start = i;
-        let mut idx = i + 1;
-        let mut code_lines = Vec::new();
-        while idx < lines.len() {
-            let cur = lines[idx].trim_start();
-            if cur.bytes().take_while(|&b| b == fence_char).count() >= fence_len && cur.trim().bytes().all(|b| b == fence_char) {
-                idx += 1;
-                break;
-            }
-            code_lines.push(lines[idx]);
-            idx += 1;
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
         }
-        return Some((
-            MdNode { start_line: start, end_line: idx.saturating_sub(1), kind: MdBlockKind::CodeBlock { lang, code: code_lines.join("\n") } },
-            idx,
-        ));
+    }
+    starts
+}
+
+fn byte_to_line(offset: usize, line_starts: &[usize], base_line: usize) -> usize {
+    let local = line_starts.partition_point(|&s| s <= offset).saturating_sub(1);
+    base_line + local
+}
+
+fn range_to_lines(range: &std::ops::Range<usize>, line_starts: &[usize], base_line: usize) -> (usize, usize) {
+    let start = byte_to_line(range.start, line_starts, base_line);
+    let end_byte = range.end.saturating_sub(1).max(range.start);
+    let end = byte_to_line(end_byte, line_starts, base_line);
+    (start, end.max(start))
+}
+
+fn flush_cmark_chunk(slice: &[&str], base_line: usize, out: &mut Vec<MdNode>) {
+    let chunk = slice.join("\n");
+    if chunk.trim().is_empty() {
+        return;
+    }
+    let line_starts = compute_line_starts(&chunk);
+    let mut state = CmarkCollector::new(&chunk, &line_starts, base_line, out);
+    for (event, range) in Parser::new_ext(&chunk, cmark_options()).into_offset_iter() {
+        state.handle(event, range);
+    }
+}
+
+enum ActiveContainer {
+    Heading {
+        level: u8,
+        start_byte: usize,
+        text: String,
+    },
+    Paragraph {
+        start_byte: usize,
+        raw_text: String,
+        standalone_image: Option<StandaloneImgCandidate>,
+        has_extra_text: bool,
+    },
+    CodeBlock {
+        lang: String,
+        code: String,
+        start_byte: usize,
+    },
+    Quote {
+        alert: Option<AlertKind>,
+        start_byte: usize,
+        lines: Vec<String>,
+        current: String,
+    },
+    List {
+        start_byte: usize,
+        depth: u8,
+        ordered_counters: Vec<Option<u64>>,
+        entries: Vec<ListEntry>,
+        active_item: Option<ActiveListItem>,
+    },
+    Table {
+        start_byte: usize,
+        alignments: Vec<TableAlign>,
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+        current_row: Vec<String>,
+        cell: String,
+        in_head: bool,
+    },
+}
+
+struct ActiveListItem {
+    line: usize,
+    ordered_prefix: Option<String>,
+    checked: Option<bool>,
+    indent: u8,
+    text: String,
+}
+
+struct StandaloneImgCandidate {
+    alt: String,
+    src: String,
+    link: Option<String>,
+}
+
+struct CmarkCollector<'a> {
+    chunk: &'a str,
+    line_starts: &'a [usize],
+    base_line: usize,
+    out: &'a mut Vec<MdNode>,
+    active: Option<ActiveContainer>,
+    active_link_url: Option<String>,
+    active_image_src: Option<(String, String)>,
+    inline_depth_stack: Vec<InlineWrap>,
+    math_block_in_para: Option<(String, std::ops::Range<usize>)>,
+}
+
+#[derive(Clone, Copy)]
+enum InlineWrap {
+    Strong,
+    Emphasis,
+    Strike,
+    Link,
+}
+
+impl<'a> CmarkCollector<'a> {
+    fn new(chunk: &'a str, line_starts: &'a [usize], base_line: usize, out: &'a mut Vec<MdNode>) -> Self {
+        Self {
+            chunk,
+            line_starts,
+            base_line,
+            out,
+            active: None,
+            active_link_url: None,
+            active_image_src: None,
+            inline_depth_stack: Vec::new(),
+            math_block_in_para: None,
+        }
     }
 
-    if let Some(rest) = trimmed.strip_prefix("$$") {
-        let start = i;
-        if let Some(single) = rest.strip_suffix("$$")
-            && !single.trim().is_empty()
-        {
-            return Some((MdNode { start_line: start, end_line: start, kind: MdBlockKind::MathBlock(single.trim().to_owned()) }, i + 1));
-        }
-        let mut idx = i + 1;
-        let mut math_lines = Vec::new();
-        if !rest.trim().is_empty() {
-            math_lines.push(rest.trim());
-        }
-        while idx < lines.len() {
-            let cur = lines[idx].trim();
-            if cur == "$$" || cur.ends_with("$$") {
-                let before = cur.strip_suffix("$$").unwrap_or("").trim();
-                if !before.is_empty() {
-                    math_lines.push(before);
+    fn handle(&mut self, event: Event<'_>, range: std::ops::Range<usize>) {
+        match event {
+            Event::Start(tag) => self.on_start(tag, range),
+            Event::End(tag_end) => self.on_end(tag_end, range),
+            Event::Text(text) => self.on_text(&text),
+            Event::Code(code) => self.on_inline_code(&code),
+            Event::InlineMath(math) => self.on_inline_math(&math),
+            Event::DisplayMath(math) => self.on_display_math(&math, range),
+            Event::SoftBreak => self.on_soft_break(),
+            Event::HardBreak => self.on_hard_break(),
+            Event::Rule => {
+                let (start_line, end_line) = range_to_lines(&range, self.line_starts, self.base_line);
+                self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::Rule });
+            }
+            Event::TaskListMarker(checked) => {
+                if let Some(ActiveContainer::List { active_item: Some(item), .. }) = self.active.as_mut() {
+                    item.checked = Some(checked);
                 }
-                idx += 1;
-                break;
             }
-            math_lines.push(cur);
-            idx += 1;
+            Event::InlineHtml(html) | Event::Html(html) => self.on_raw_html(&html),
+            Event::FootnoteReference(r) => self.on_text(&format!("[^{r}]")),
         }
-        return Some((MdNode { start_line: start, end_line: idx.saturating_sub(1), kind: MdBlockKind::MathBlock(math_lines.join("\n")) }, idx));
     }
 
-    if is_horizontal_rule(trimmed) {
-        return Some((MdNode { start_line: i, end_line: i, kind: MdBlockKind::Rule }, i + 1));
+    fn on_start(&mut self, tag: Tag<'_>, range: std::ops::Range<usize>) {
+        match tag {
+            Tag::Heading { level, .. } => {
+                let lvl = match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                };
+                self.active = Some(ActiveContainer::Heading { level: lvl, start_byte: range.start, text: String::new() });
+            }
+            Tag::Paragraph => {
+                if self.active.is_none() {
+                    self.active = Some(ActiveContainer::Paragraph {
+                        start_byte: range.start,
+                        raw_text: String::new(),
+                        standalone_image: None,
+                        has_extra_text: false,
+                    });
+                }
+            }
+            Tag::CodeBlock(kind) => {
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_owned(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                if self.active.is_none() {
+                    self.active = Some(ActiveContainer::CodeBlock { lang, code: String::new(), start_byte: range.start });
+                }
+            }
+            Tag::BlockQuote(kind) => {
+                if self.active.is_none() {
+                    let alert = kind.map(map_cmark_alert);
+                    self.active = Some(ActiveContainer::Quote { alert, start_byte: range.start, lines: Vec::new(), current: String::new() });
+                }
+            }
+            Tag::List(first_num) => {
+                if let Some(ActiveContainer::List { depth, ordered_counters, active_item, entries, .. }) = self.active.as_mut() {
+                    if let Some(item) = active_item.take() {
+                        entries.push(finish_list_item(item));
+                    }
+                    *depth = depth.saturating_add(1);
+                    ordered_counters.push(first_num);
+                } else {
+                    self.active = Some(ActiveContainer::List {
+                        start_byte: range.start,
+                        depth: 0,
+                        ordered_counters: vec![first_num],
+                        entries: Vec::new(),
+                        active_item: None,
+                    });
+                }
+            }
+            Tag::Item => {
+                if let Some(ActiveContainer::List { depth, ordered_counters, active_item, entries, .. }) = self.active.as_mut() {
+                    if let Some(prev) = active_item.take() {
+                        entries.push(finish_list_item(prev));
+                    }
+                    let line = byte_to_line(range.start, self.line_starts, self.base_line);
+                    let ordered_prefix = ordered_counters.last_mut().and_then(|opt| {
+                        let n = (*opt)?;
+                        *opt = Some(n.saturating_add(1));
+                        Some(format!("{n}."))
+                    });
+                    *active_item = Some(ActiveListItem { line, ordered_prefix, checked: None, indent: (*depth).min(4), text: String::new() });
+                }
+            }
+            Tag::Table(aligns) => {
+                let alignments = aligns
+                    .into_iter()
+                    .map(|a| match a {
+                        Alignment::Center => TableAlign::Center,
+                        Alignment::Right => TableAlign::Right,
+                        Alignment::Left | Alignment::None => TableAlign::Left,
+                    })
+                    .collect();
+                self.active = Some(ActiveContainer::Table {
+                    start_byte: range.start,
+                    alignments,
+                    headers: Vec::new(),
+                    rows: Vec::new(),
+                    current_row: Vec::new(),
+                    cell: String::new(),
+                    in_head: false,
+                });
+            }
+            Tag::TableHead => {
+                if let Some(ActiveContainer::Table { in_head, current_row, .. }) = self.active.as_mut() {
+                    *in_head = true;
+                    current_row.clear();
+                }
+            }
+            Tag::TableRow => {
+                if let Some(ActiveContainer::Table { current_row, .. }) = self.active.as_mut() {
+                    current_row.clear();
+                }
+            }
+            Tag::TableCell => {
+                if let Some(ActiveContainer::Table { cell, .. }) = self.active.as_mut() {
+                    cell.clear();
+                }
+            }
+            Tag::Strong => {
+                self.inline_depth_stack.push(InlineWrap::Strong);
+                self.append_inline_str("**");
+            }
+            Tag::Emphasis => {
+                self.inline_depth_stack.push(InlineWrap::Emphasis);
+                self.append_inline_str("*");
+            }
+            Tag::Strikethrough => {
+                self.inline_depth_stack.push(InlineWrap::Strike);
+                self.append_inline_str("~~");
+            }
+            Tag::Link { dest_url, .. } => {
+                self.inline_depth_stack.push(InlineWrap::Link);
+                self.active_link_url = Some(dest_url.into_string());
+                self.append_inline_str("[");
+            }
+            Tag::Image { dest_url, .. } => {
+                self.active_image_src = Some((dest_url.into_string(), String::new()));
+            }
+            _ => {}
+        }
     }
 
-    if let Some((level, text)) = parse_heading(trimmed) {
-        return Some((MdNode { start_line: i, end_line: i, kind: MdBlockKind::Heading { level, text } }, i + 1));
+    fn on_end(&mut self, tag_end: TagEnd, range: std::ops::Range<usize>) {
+        match tag_end {
+            TagEnd::Heading(_) => {
+                if let Some(ActiveContainer::Heading { level, start_byte, text }) = self.active.take() {
+                    let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
+                    self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::Heading { level, text: text.trim().to_owned() } });
+                }
+            }
+            TagEnd::Paragraph => {
+                if let Some((formula, math_range)) = self.math_block_in_para.take() {
+                    let (start_line, end_line) = range_to_lines(&math_range, self.line_starts, self.base_line);
+                    self.active = None;
+                    self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::MathBlock(formula) });
+                    return;
+                }
+                match self.active.as_mut() {
+                    Some(ActiveContainer::Quote { lines, current, .. }) => {
+                        let line_text = std::mem::take(current);
+                        if !line_text.trim().is_empty() {
+                            lines.push(line_text.trim().to_owned());
+                        }
+                    }
+                    Some(ActiveContainer::Paragraph { .. }) => {
+                        if let Some(ActiveContainer::Paragraph { start_byte, raw_text, standalone_image, has_extra_text }) = self.active.take() {
+                            let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
+                            if !has_extra_text && let Some(img) = standalone_image {
+                                self.out.push(MdNode {
+                                    start_line,
+                                    end_line,
+                                    kind: MdBlockKind::Image { alt: img.alt, src: img.src, width: None, height: None, link: img.link },
+                                });
+                            } else if !raw_text.trim().is_empty() {
+                                self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::Paragraph(raw_text.trim().to_owned()) });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TagEnd::CodeBlock => {
+                if let Some(ActiveContainer::CodeBlock { lang, mut code, start_byte }) = self.active.take() {
+                    if code.ends_with('\n') {
+                        code.pop();
+                    }
+                    let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
+                    self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::CodeBlock { lang, code } });
+                }
+            }
+            TagEnd::BlockQuote(_) => {
+                if let Some(ActiveContainer::Quote { alert, start_byte, mut lines, current }) = self.active.take() {
+                    if !current.trim().is_empty() {
+                        lines.push(current.trim().to_owned());
+                    }
+                    let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
+                    let kind = match alert {
+                        Some(kind) => MdBlockKind::Alert { kind, lines },
+                        None => MdBlockKind::Quote(lines),
+                    };
+                    self.out.push(MdNode { start_line, end_line, kind });
+                }
+            }
+            TagEnd::Item => {
+                if let Some(ActiveContainer::List { entries, active_item, .. }) = self.active.as_mut()
+                    && let Some(item) = active_item.take()
+                {
+                    entries.push(finish_list_item(item));
+                }
+            }
+            TagEnd::List(_) => {
+                let mut finish_list = false;
+                if let Some(ActiveContainer::List { depth, ordered_counters, entries, active_item, .. }) = self.active.as_mut() {
+                    if let Some(item) = active_item.take() {
+                        entries.push(finish_list_item(item));
+                    }
+                    let _ = ordered_counters.pop();
+                    if *depth == 0 {
+                        finish_list = true;
+                    } else {
+                        *depth -= 1;
+                    }
+                }
+                if finish_list && let Some(ActiveContainer::List { start_byte, entries, .. }) = self.active.take() {
+                    let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
+                    if !entries.is_empty() {
+                        self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::List(entries) });
+                    }
+                }
+            }
+            TagEnd::TableCell => {
+                if let Some(ActiveContainer::Table { current_row, cell, .. }) = self.active.as_mut() {
+                    current_row.push(std::mem::take(cell).trim().to_owned());
+                }
+            }
+            TagEnd::TableHead => {
+                if let Some(ActiveContainer::Table { headers, current_row, in_head, .. }) = self.active.as_mut() {
+                    *headers = std::mem::take(current_row);
+                    *in_head = false;
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(ActiveContainer::Table { rows, current_row, in_head, .. }) = self.active.as_mut()
+                    && !*in_head
+                {
+                    rows.push(std::mem::take(current_row));
+                }
+            }
+            TagEnd::Table => {
+                if let Some(ActiveContainer::Table { start_byte, alignments, headers, rows, .. }) = self.active.take() {
+                    let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
+                    self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::Table { headers, alignments, rows } });
+                }
+            }
+            TagEnd::Strong => {
+                let _ = self.inline_depth_stack.pop();
+                self.append_inline_str("**");
+            }
+            TagEnd::Emphasis => {
+                let _ = self.inline_depth_stack.pop();
+                self.append_inline_str("*");
+            }
+            TagEnd::Strikethrough => {
+                let _ = self.inline_depth_stack.pop();
+                self.append_inline_str("~~");
+            }
+            TagEnd::Link => {
+                let _ = self.inline_depth_stack.pop();
+                let url = self.active_link_url.take().unwrap_or_default();
+                self.append_inline_str(&format!("]({url})"));
+            }
+            TagEnd::Image => {
+                if let Some((src, alt)) = self.active_image_src.take() {
+                    let link = self.active_link_url.clone();
+                    if let Some(ActiveContainer::Paragraph { standalone_image, raw_text, has_extra_text, .. }) = self.active.as_mut() {
+                        if standalone_image.is_none() && raw_text.trim().is_empty() && !*has_extra_text {
+                            *standalone_image = Some(StandaloneImgCandidate { alt: alt.clone(), src: src.clone(), link });
+                        } else {
+                            *has_extra_text = true;
+                        }
+                    }
+                    self.append_inline_str(&format!("![{alt}]({src})"));
+                }
+            }
+            _ => {}
+        }
+        let _ = self.chunk;
     }
 
-    if let Some(img) = parse_standalone_image(trimmed) {
+    fn on_text(&mut self, text: &str) {
+        if let Some((_, ref mut alt)) = self.active_image_src {
+            alt.push_str(text);
+            return;
+        }
+        if let Some(ActiveContainer::Paragraph { has_extra_text, .. }) = self.active.as_mut()
+            && !text.trim().is_empty()
+        {
+            *has_extra_text = true;
+        }
+        if let Some(ActiveContainer::CodeBlock { code, .. }) = self.active.as_mut() {
+            code.push_str(text);
+            return;
+        }
+        self.append_inline_str(text);
+    }
+
+    fn on_inline_code(&mut self, code: &str) {
+        if let Some(ActiveContainer::Paragraph { has_extra_text, .. }) = self.active.as_mut() {
+            *has_extra_text = true;
+        }
+        self.append_inline_str(&format!("`{code}`"));
+    }
+
+    fn on_inline_math(&mut self, math: &str) {
+        if let Some(ActiveContainer::Paragraph { has_extra_text, .. }) = self.active.as_mut() {
+            *has_extra_text = true;
+        }
+        self.append_inline_str(&format!("${math}$"));
+    }
+
+    fn on_display_math(&mut self, math: &str, range: std::ops::Range<usize>) {
+        let trimmed = math.trim().to_owned();
+        if matches!(self.active, Some(ActiveContainer::Paragraph { ref raw_text, .. }) if raw_text.trim().is_empty()) {
+            self.math_block_in_para = Some((trimmed, range));
+        } else if self.active.is_none() {
+            let (start_line, end_line) = range_to_lines(&range, self.line_starts, self.base_line);
+            self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::MathBlock(trimmed) });
+        } else {
+            self.append_inline_str(&format!("${trimmed}$"));
+        }
+    }
+
+    fn on_soft_break(&mut self) {
+        match self.active.as_mut() {
+            Some(ActiveContainer::Quote { lines, current, .. }) => {
+                let prev = std::mem::take(current);
+                if !prev.trim().is_empty() {
+                    lines.push(prev.trim().to_owned());
+                }
+            }
+            Some(ActiveContainer::CodeBlock { code, .. }) => code.push('\n'),
+            _ => self.append_inline_str(" "),
+        }
+    }
+
+    fn on_hard_break(&mut self) {
+        self.append_inline_str("<br/>");
+    }
+
+    fn on_raw_html(&mut self, html: &str) {
+        if let Some(ActiveContainer::Paragraph { has_extra_text, .. }) = self.active.as_mut()
+            && !html.trim().is_empty()
+        {
+            *has_extra_text = true;
+        }
+        self.append_inline_str(html);
+    }
+
+    fn append_inline_str(&mut self, s: &str) {
+        match self.active.as_mut() {
+            Some(ActiveContainer::Heading { text, .. }) | Some(ActiveContainer::Paragraph { raw_text: text, .. }) => text.push_str(s),
+            Some(ActiveContainer::Quote { current, .. }) => current.push_str(s),
+            Some(ActiveContainer::List { active_item: Some(item), .. }) => item.text.push_str(s),
+            Some(ActiveContainer::Table { cell, .. }) => cell.push_str(s),
+            _ => {}
+        }
+    }
+}
+
+fn finish_list_item(item: ActiveListItem) -> ListEntry {
+    ListEntry { line: item.line, ordered_prefix: item.ordered_prefix, checked: item.checked, indent: item.indent, text: item.text.trim().to_owned() }
+}
+
+const fn map_cmark_alert(kind: BlockQuoteKind) -> AlertKind {
+    match kind {
+        BlockQuoteKind::Note => AlertKind::Note,
+        BlockQuoteKind::Tip => AlertKind::Tip,
+        BlockQuoteKind::Important => AlertKind::Important,
+        BlockQuoteKind::Warning => AlertKind::Warning,
+        BlockQuoteKind::Caution => AlertKind::Caution,
+    }
+}
+
+fn is_github_html_container_start(trimmed: &str) -> bool {
+    if !trimmed.starts_with('<') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("<!--")
+        || lower.starts_with("<details")
+        || lower.starts_with("<div")
+        || lower.starts_with("<center")
+        || (lower.starts_with("<p ") && lower.contains("align="))
+        || lower.starts_with("<table")
+        || lower.starts_with("<blockquote")
+        || lower.starts_with("<ul")
+        || lower.starts_with("<ol")
+        || lower.starts_with("<img ")
+        || (lower.starts_with("<a ") && lower.contains("<img "))
+        || matches!(lower.as_str(), "<hr>" | "<hr/>" | "<hr />")
+        || (lower.starts_with("<h") && lower.as_bytes().get(2).is_some_and(|b| (b'1'..=b'6').contains(b)))
+}
+
+fn try_parse_html_special(lines: &[&str], i: usize, base_line: usize) -> Option<(MdNode, usize)> {
+    let trimmed = lines[i].trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    if matches!(lower.as_str(), "<hr>" | "<hr/>" | "<hr />") {
+        return Some((MdNode { start_line: base_line + i, end_line: base_line + i, kind: MdBlockKind::Rule }, i + 1));
+    }
+
+    if let Some((level, text)) = parse_html_heading(trimmed) {
+        return Some((MdNode { start_line: base_line + i, end_line: base_line + i, kind: MdBlockKind::Heading { level, text } }, i + 1));
+    }
+
+    if let Some(img) = parse_html_standalone_image(trimmed) {
         return Some((
             MdNode {
-                start_line: i,
-                end_line: i,
+                start_line: base_line + i,
+                end_line: base_line + i,
                 kind: MdBlockKind::Image { alt: img.alt, src: img.src, width: img.width, height: img.height, link: img.link },
             },
             i + 1,
         ));
     }
 
-    if let Some((html_node, next_i)) = try_parse_html_block(lines, i) {
-        return Some((html_node, next_i));
-    }
-
-    if trimmed.starts_with('>') {
-        return Some(parse_quote_or_alert(lines, i));
-    }
-
-    if i + 1 < lines.len() && looks_like_table_row(trimmed) && is_table_separator(lines[i + 1].trim()) {
-        let start = i;
-        let headers = split_table_row(trimmed);
-        let alignments = parse_table_alignments(lines[i + 1].trim(), headers.len());
-        let mut idx = i + 2;
-        let mut rows = Vec::new();
-        while idx < lines.len() && looks_like_table_row(lines[idx].trim()) {
-            rows.push(split_table_row(lines[idx].trim()));
+    if lower.starts_with("<!--") {
+        let mut idx = i;
+        while idx < lines.len() {
+            if lines[idx].contains("-->") {
+                return Some((MdNode { start_line: base_line + i, end_line: base_line + idx, kind: MdBlockKind::HtmlComment }, idx + 1));
+            }
             idx += 1;
         }
-        return Some((MdNode { start_line: start, end_line: idx.saturating_sub(1), kind: MdBlockKind::Table { headers, alignments, rows } }, idx));
+        return Some((
+            MdNode { start_line: base_line + i, end_line: base_line + lines.len().saturating_sub(1), kind: MdBlockKind::HtmlComment },
+            lines.len(),
+        ));
     }
 
-    if parse_list_entry(line, i).is_some() {
-        let start = i;
-        let mut idx = i;
-        let mut entries = Vec::new();
-        while idx < lines.len() {
-            if let Some(entry) = parse_list_entry(lines[idx], idx) {
-                entries.push(entry);
-                idx += 1;
-            } else {
-                break;
-            }
+    if lower.starts_with("<details") {
+        return parse_html_details(lines, i, base_line);
+    }
+
+    if lower.starts_with("<div") || lower.starts_with("<center") || (lower.starts_with("<p ") && lower.contains("align=")) {
+        return parse_html_aligned_container(lines, i, base_line);
+    }
+
+    if lower.starts_with("<table") {
+        return parse_html_table(lines, i, base_line);
+    }
+
+    if lower.starts_with("<blockquote") {
+        let (inner, end_i) = collect_html_tag_block(lines, i, "blockquote");
+        let quote_lines: Vec<String> = inner.lines().map(|l| strip_simple_block_wrappers(l.trim())).filter(|l| !l.is_empty()).collect();
+        return Some((
+            MdNode { start_line: base_line + i, end_line: base_line + end_i.saturating_sub(1), kind: MdBlockKind::Quote(quote_lines) },
+            end_i,
+        ));
+    }
+
+    if lower.starts_with("<ul") || lower.starts_with("<ol") {
+        let ordered = lower.starts_with("<ol");
+        let tag = if ordered { "ol" } else { "ul" };
+        let (inner, end_i) = collect_html_tag_block(lines, i, tag);
+        let items = extract_html_tag_contents(&inner, "li");
+        if !items.is_empty() {
+            let entries: Vec<ListEntry> = items
+                .into_iter()
+                .enumerate()
+                .map(|(idx, text)| ListEntry {
+                    line: base_line + i + idx,
+                    ordered_prefix: ordered.then(|| format!("{}.", idx + 1)),
+                    checked: None,
+                    indent: 0,
+                    text: decode_html_entities(text.trim()),
+                })
+                .collect();
+            return Some((
+                MdNode { start_line: base_line + i, end_line: base_line + end_i.saturating_sub(1), kind: MdBlockKind::List(entries) },
+                end_i,
+            ));
         }
-        return Some((MdNode { start_line: start, end_line: idx.saturating_sub(1), kind: MdBlockKind::List(entries) }, idx));
     }
 
     None
-}
-
-fn parse_quote_or_alert(lines: &[&str], start: usize) -> (MdNode, usize) {
-    let mut idx = start;
-    let mut raw_lines = Vec::new();
-    while idx < lines.len() && lines[idx].trim_start().starts_with('>') {
-        let stripped = lines[idx].trim_start().strip_prefix('>').unwrap_or("").trim_start();
-        raw_lines.push(stripped.to_owned());
-        idx += 1;
-    }
-    let end = idx.saturating_sub(1);
-    if let Some(first) = raw_lines.first()
-        && let Some((kind, remainder)) = parse_alert_marker(first)
-    {
-        let mut body = Vec::new();
-        if !remainder.is_empty() {
-            body.push(remainder.to_owned());
-        }
-        body.extend(raw_lines.into_iter().skip(1).filter(|l| !l.is_empty()));
-        return (MdNode { start_line: start, end_line: end, kind: MdBlockKind::Alert { kind, lines: body } }, idx);
-    }
-    (MdNode { start_line: start, end_line: end, kind: MdBlockKind::Quote(raw_lines) }, idx)
-}
-
-fn parse_alert_marker(first: &str) -> Option<(AlertKind, &str)> {
-    let trimmed = first.trim();
-    for (tag, kind) in [
-        ("[!NOTE]", AlertKind::Note),
-        ("[!TIP]", AlertKind::Tip),
-        ("[!IMPORTANT]", AlertKind::Important),
-        ("[!WARNING]", AlertKind::Warning),
-        ("[!CAUTION]", AlertKind::Caution),
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(tag) {
-            return Some((kind, rest.trim()));
-        }
-    }
-    None
-}
-
-fn parse_fence_open(trimmed: &str) -> Option<(u8, usize, String)> {
-    let first = *trimmed.as_bytes().first()?;
-    if first != b'`' && first != b'~' {
-        return None;
-    }
-    let count = trimmed.bytes().take_while(|&b| b == first).count();
-    if count < 3 {
-        return None;
-    }
-    let lang = trimmed[count..].split_whitespace().next().unwrap_or("").to_owned();
-    Some((first, count, lang))
-}
-
-fn is_horizontal_rule(trimmed: &str) -> bool {
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "<hr>" | "<hr/>" | "<hr />") {
-        return true;
-    }
-    let bytes: Vec<u8> = trimmed.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    bytes.len() >= 3 && (bytes.iter().all(|&b| b == b'-') || bytes.iter().all(|&b| b == b'*') || bytes.iter().all(|&b| b == b'_'))
-}
-
-fn parse_heading(trimmed: &str) -> Option<(u8, String)> {
-    if let Some((lvl, text)) = parse_html_heading(trimmed) {
-        return Some((lvl, text));
-    }
-    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let rest = &trimmed[hashes..];
-    if !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    let text = rest.trim().trim_end_matches('#').trim().to_owned();
-    if text.is_empty() { None } else { Some((hashes as u8, text)) }
 }
 
 fn parse_html_heading(trimmed: &str) -> Option<(u8, String)> {
@@ -470,21 +930,8 @@ struct ParsedImage {
     link: Option<String>,
 }
 
-fn parse_standalone_image(trimmed: &str) -> Option<ParsedImage> {
-    if let Some(rest) = trimmed.strip_prefix("![")
-        && let Some(mid) = rest.find("](")
-    {
-        let alt = &rest[..mid];
-        let after = &rest[mid + 2..];
-        if let Some(src) = after.strip_suffix(')') {
-            let clean_src = src.split_whitespace().next().unwrap_or(src).trim_matches(['<', '>']);
-            if !clean_src.is_empty() {
-                return Some(ParsedImage { alt: alt.to_owned(), src: clean_src.to_owned(), width: None, height: None, link: None });
-            }
-        }
-    }
+fn parse_html_standalone_image(trimmed: &str) -> Option<ParsedImage> {
     let lower = trimmed.to_ascii_lowercase();
-    // Linked HTML image: `<a href="..."><img src="..." alt="..." width="..."/></a>`.
     if lower.starts_with("<a ")
         && lower.ends_with("</a>")
         && let Some(gt) = trimmed.find('>')
@@ -522,82 +969,6 @@ fn extract_html_attr(tag: &str, attr: &str) -> Option<String> {
             }
         }
     }
-    None
-}
-
-fn starts_html_block(trimmed: &str) -> bool {
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("<!--")
-        || lower.starts_with("<details")
-        || lower.starts_with("<div")
-        || lower.starts_with("<center")
-        || (lower.starts_with("<p ") && lower.contains("align="))
-        || lower.starts_with("<table")
-        || lower.starts_with("<blockquote")
-        || lower.starts_with("<ul")
-        || lower.starts_with("<ol")
-}
-
-fn try_parse_html_block(lines: &[&str], i: usize) -> Option<(MdNode, usize)> {
-    let trimmed = lines[i].trim();
-    let lower = trimmed.to_ascii_lowercase();
-
-    // 1. HTML comment `<!-- ... -->` (hidden cleanly in rendered output).
-    if lower.starts_with("<!--") {
-        let mut idx = i;
-        while idx < lines.len() {
-            if lines[idx].contains("-->") {
-                return Some((MdNode { start_line: i, end_line: idx, kind: MdBlockKind::HtmlComment }, idx + 1));
-            }
-            idx += 1;
-        }
-        return Some((MdNode { start_line: i, end_line: lines.len().saturating_sub(1), kind: MdBlockKind::HtmlComment }, lines.len()));
-    }
-
-    // 2. `<details [open]><summary>...</summary> ... </details>` interactive GitHub disclosure card.
-    if lower.starts_with("<details") {
-        return parse_html_details(lines, i);
-    }
-
-    // 3. `<div align="...">`, `<p align="...">`, `<center>` aligned container block.
-    if lower.starts_with("<div") || lower.starts_with("<center") || (lower.starts_with("<p ") && lower.contains("align=")) {
-        return parse_html_aligned_container(lines, i);
-    }
-
-    // 4. HTML `<table> ... </table>`.
-    if lower.starts_with("<table") {
-        return parse_html_table(lines, i);
-    }
-
-    // 5. HTML `<blockquote> ... </blockquote>`.
-    if lower.starts_with("<blockquote") {
-        let (inner, end_i) = collect_html_tag_block(lines, i, "blockquote");
-        let quote_lines: Vec<String> = inner.lines().map(|l| strip_simple_block_wrappers(l.trim())).filter(|l| !l.is_empty()).collect();
-        return Some((MdNode { start_line: i, end_line: end_i.saturating_sub(1), kind: MdBlockKind::Quote(quote_lines) }, end_i));
-    }
-
-    // 6. HTML `<ul>` / `<ol>` list.
-    if lower.starts_with("<ul") || lower.starts_with("<ol") {
-        let ordered = lower.starts_with("<ol");
-        let tag = if ordered { "ol" } else { "ul" };
-        let (inner, end_i) = collect_html_tag_block(lines, i, tag);
-        let items = extract_html_tag_contents(&inner, "li");
-        if !items.is_empty() {
-            let entries: Vec<ListEntry> = items
-                .into_iter()
-                .enumerate()
-                .map(|(idx, text)| ListEntry {
-                    line: i + idx,
-                    ordered_prefix: ordered.then(|| format!("{}.", idx + 1)),
-                    checked: None,
-                    indent: 0,
-                    text: decode_html_entities(text.trim()),
-                })
-                .collect();
-            return Some((MdNode { start_line: i, end_line: end_i.saturating_sub(1), kind: MdBlockKind::List(entries) }, end_i));
-        }
-    }
-
     None
 }
 
@@ -640,7 +1011,7 @@ fn strip_outer_html_tag(raw: &str, tag: &str) -> String {
     stripped.trim().to_owned()
 }
 
-fn parse_html_details(lines: &[&str], start: usize) -> Option<(MdNode, usize)> {
+fn parse_html_details(lines: &[&str], start: usize, base_line: usize) -> Option<(MdNode, usize)> {
     let first_lower = lines[start].to_ascii_lowercase();
     let default_open = first_lower.contains(" open") || first_lower.contains("open>");
     let (inner, end_i) = collect_html_tag_block(lines, start, "details");
@@ -657,11 +1028,18 @@ fn parse_html_details(lines: &[&str], start: usize) -> Option<(MdNode, usize)> {
             body = format!("{}\n{}", inner[..s_start].trim(), inner[after_summary..].trim());
         }
     }
-    let children = parse_markdown(&body);
-    Some((MdNode { start_line: start, end_line: end_i.saturating_sub(1), kind: MdBlockKind::Details { summary, default_open, children } }, end_i))
+    let children = parse_markdown_with_offset(&body, base_line + start, false);
+    Some((
+        MdNode {
+            start_line: base_line + start,
+            end_line: base_line + end_i.saturating_sub(1),
+            kind: MdBlockKind::Details { summary, default_open, children },
+        },
+        end_i,
+    ))
 }
 
-fn parse_html_aligned_container(lines: &[&str], start: usize) -> Option<(MdNode, usize)> {
+fn parse_html_aligned_container(lines: &[&str], start: usize, base_line: usize) -> Option<(MdNode, usize)> {
     let first = lines[start].trim();
     let lower = first.to_ascii_lowercase();
     let tag = if lower.starts_with("<center") {
@@ -681,14 +1059,20 @@ fn parse_html_aligned_container(lines: &[&str], start: usize) -> Option<(MdNode,
         }
     };
     let (inner, end_i) = collect_html_tag_block(lines, start, tag);
-    let children = parse_markdown(&inner);
+    let children = parse_markdown_with_offset(&inner, base_line + start, false);
     if children.is_empty() && align == HtmlAlign::Left {
-        return Some((MdNode { start_line: start, end_line: end_i.saturating_sub(1), kind: MdBlockKind::HtmlComment }, end_i));
+        return Some((
+            MdNode { start_line: base_line + start, end_line: base_line + end_i.saturating_sub(1), kind: MdBlockKind::HtmlComment },
+            end_i,
+        ));
     }
-    Some((MdNode { start_line: start, end_line: end_i.saturating_sub(1), kind: MdBlockKind::Aligned { align, children } }, end_i))
+    Some((
+        MdNode { start_line: base_line + start, end_line: base_line + end_i.saturating_sub(1), kind: MdBlockKind::Aligned { align, children } },
+        end_i,
+    ))
 }
 
-fn parse_html_table(lines: &[&str], start: usize) -> Option<(MdNode, usize)> {
+fn parse_html_table(lines: &[&str], start: usize, base_line: usize) -> Option<(MdNode, usize)> {
     let (inner, end_i) = collect_html_tag_block(lines, start, "table");
     let tr_blocks = extract_html_tag_contents(&inner, "tr");
     if tr_blocks.is_empty() {
@@ -716,7 +1100,14 @@ fn parse_html_table(lines: &[&str], start: usize) -> Option<(MdNode, usize)> {
         return None;
     }
     let alignments = vec![TableAlign::Left; headers.len()];
-    Some((MdNode { start_line: start, end_line: end_i.saturating_sub(1), kind: MdBlockKind::Table { headers, alignments, rows } }, end_i))
+    Some((
+        MdNode {
+            start_line: base_line + start,
+            end_line: base_line + end_i.saturating_sub(1),
+            kind: MdBlockKind::Table { headers, alignments, rows },
+        },
+        end_i,
+    ))
 }
 
 fn extract_html_tag_contents(html: &str, tag: &str) -> Vec<String> {
@@ -749,371 +1140,235 @@ fn strip_simple_block_wrappers(s: &str) -> String {
     decode_html_entities(s.trim_start_matches("<p>").trim_end_matches("</p>").trim())
 }
 
-/// Decodes the common HTML character references encountered in GitHub Markdown documents.
+/// Decodes all standard HTML5 named and numeric character references via `html-escape`.
 #[must_use]
 pub fn decode_html_entities(input: &str) -> String {
     if !input.contains('&') {
         return input.to_owned();
     }
-    input
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-        .replace("&copy;", "©")
-        .replace("&rarr;", "→")
-        .replace("&larr;", "←")
-        .replace("&times;", "×")
+    html_escape::decode_html_entities(input).into_owned()
 }
 
-fn looks_like_table_row(trimmed: &str) -> bool {
-    trimmed.contains('|') && trimmed.len() >= 3
-}
-
-fn is_table_separator(trimmed: &str) -> bool {
-    if !trimmed.contains('|') || !trimmed.contains('-') {
-        return false;
-    }
-    trimmed.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
-}
-
-fn split_table_row(trimmed: &str) -> Vec<String> {
-    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(|c| c.trim().to_owned()).collect()
-}
-
-fn parse_table_alignments(sep_row: &str, cols: usize) -> Vec<TableAlign> {
-    let mut aligns: Vec<TableAlign> = split_table_row(sep_row)
-        .into_iter()
-        .map(|cell| {
-            let left = cell.starts_with(':');
-            let right = cell.ends_with(':');
-            match (left, right) {
-                (true, true) => TableAlign::Center,
-                (false, true) => TableAlign::Right,
-                _ => TableAlign::Left,
-            }
-        })
-        .collect();
-    aligns.resize(cols, TableAlign::Left);
-    aligns
-}
-
-fn parse_list_entry(line: &str, line_idx: usize) -> Option<ListEntry> {
-    let leading_spaces: usize = line.chars().take_while(|&c| c == ' ' || c == '\t').map(|c| if c == '\t' { 2 } else { 1 }).sum();
-    let trimmed = line.trim_start();
-    let indent = ((leading_spaces / 2) as u8).min(4);
-
-    if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("+ ")) {
-        let (checked, text) = if let Some(t) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
-            (Some(true), t)
-        } else if let Some(t) = rest.strip_prefix("[ ] ") {
-            (Some(false), t)
-        } else {
-            (None, rest)
-        };
-        return Some(ListEntry { line: line_idx, ordered_prefix: None, checked, indent, text: text.trim().to_owned() });
-    }
-
-    let digit_len = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    if digit_len > 0 {
-        let after_digits = &trimmed[digit_len..];
-        if let Some(rest) = after_digits.strip_prefix(". ").or_else(|| after_digits.strip_prefix(") ")) {
-            return Some(ListEntry {
-                line: line_idx,
-                ordered_prefix: Some(format!("{}.", &trimmed[..digit_len])),
-                checked: None,
-                indent,
-                text: rest.trim().to_owned(),
-            });
-        }
-    }
-    None
-}
-
-/// Parses inline Markdown spans (`**bold**`, `*italic*`, `***bold italic***`, `~~strike~~`,
-/// `` `code` ``, `$math$`, and `[links](url)`).
+/// Parses inline Markdown & GitHub HTML spans via `pulldown-cmark` (`**bold**`, `*italic*`,
+/// `***bold italic***`, `~~strike~~`, `` `code` ``, `$math$`, `[links](url)`, `<kbd>`, `<u>`,
+/// `<mark>`, `<sup>`, `<sub>`, `<br>`, `[![badge](img)](url)`).
 #[must_use]
 pub fn parse_inlines(text: &str) -> Vec<InlineSpan> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    let mut plain_start = 0usize;
-
-    let flush = |out: &mut Vec<InlineSpan>, start: usize, end: usize| {
-        if end > start {
-            out.push(InlineSpan::Text(decode_html_entities(&text[start..end])));
-        }
-    };
-
-    while i < bytes.len() {
-        if bytes[i] == b'<'
-            && let Some((span_opt, next_i)) = try_parse_inline_html(text, i)
-        {
-            flush(&mut out, plain_start, i);
-            if let Some(span) = span_opt {
-                out.push(span);
-            }
-            i = next_i;
-            plain_start = i;
-            continue;
-        }
-        if bytes[i] == b'`'
-            && let Some(rel_end) = text[i + 1..].find('`')
-        {
-            flush(&mut out, plain_start, i);
-            out.push(InlineSpan::Code(text[i + 1..i + 1 + rel_end].to_owned()));
-            i += 2 + rel_end;
-            plain_start = i;
-            continue;
-        }
-        if bytes[i] == b'$'
-            && !text[i..].starts_with("$$")
-            && let Some(rel_end) = text[i + 1..].find('$')
-            && rel_end > 0
-            && !text[i + 1..i + 1 + rel_end].starts_with(' ')
-        {
-            flush(&mut out, plain_start, i);
-            out.push(InlineSpan::Math(beautify_math(&text[i + 1..i + 1 + rel_end])));
-            i += 2 + rel_end;
-            plain_start = i;
-            continue;
-        }
-        if text[i..].starts_with("***")
-            && let Some(rel_end) = text[i + 3..].find("***")
-            && rel_end > 0
-        {
-            flush(&mut out, plain_start, i);
-            out.push(InlineSpan::BoldItalic(text[i + 3..i + 3 + rel_end].to_owned()));
-            i += 6 + rel_end;
-            plain_start = i;
-            continue;
-        }
-        if (text[i..].starts_with("**") || text[i..].starts_with("__"))
-            && let Some(delim) = text.get(i..i + 2)
-            && let Some(rel_end) = text[i + 2..].find(delim)
-            && rel_end > 0
-        {
-            flush(&mut out, plain_start, i);
-            out.push(InlineSpan::Bold(text[i + 2..i + 2 + rel_end].to_owned()));
-            i += 4 + rel_end;
-            plain_start = i;
-            continue;
-        }
-        if text[i..].starts_with("~~")
-            && let Some(rel_end) = text[i + 2..].find("~~")
-            && rel_end > 0
-        {
-            flush(&mut out, plain_start, i);
-            out.push(InlineSpan::Strike(text[i + 2..i + 2 + rel_end].to_owned()));
-            i += 4 + rel_end;
-            plain_start = i;
-            continue;
-        }
-        if bytes[i] == b'*'
-            && !text[i..].starts_with("**")
-            && let Some(rel_end) = text[i + 1..].find('*')
-            && rel_end > 0
-            && !text[i + 1..i + 1 + rel_end].starts_with(' ')
-        {
-            flush(&mut out, plain_start, i);
-            out.push(InlineSpan::Italic(text[i + 1..i + 1 + rel_end].to_owned()));
-            i += 2 + rel_end;
-            plain_start = i;
-            continue;
-        }
-        // Linked Markdown badge `[![alt](img_url)](link_url)` (common in GitHub READMEs).
-        if text[i..].starts_with("[![")
-            && let Some(img_mid) = text[i + 3..].find("](")
-        {
-            let img_url_start = i + 3 + img_mid + 2;
-            if let Some(img_end) = text[img_url_start..].find(")](") {
-                let link_start = img_url_start + img_end + 3;
-                if let Some(link_end) = text[link_start..].find(')') {
-                    flush(&mut out, plain_start, i);
-                    let label = decode_html_entities(&text[i + 3..i + 3 + img_mid]);
-                    let url = text[link_start..link_start + link_end].trim().to_owned();
-                    out.push(InlineSpan::Link { label, url });
-                    i = link_start + link_end + 1;
-                    plain_start = i;
-                    continue;
-                }
-            }
-        }
-        // Inline standalone image `![alt](img_url)` inside a paragraph.
-        if text[i..].starts_with("![")
-            && let Some(close_b) = text[i + 2..].find("](")
-        {
-            let url_start = i + 2 + close_b + 2;
-            if let Some(close_p) = text[url_start..].find(')') {
-                flush(&mut out, plain_start, i);
-                let alt = decode_html_entities(&text[i + 2..i + 2 + close_b]);
-                if !alt.is_empty() {
-                    out.push(InlineSpan::Code(alt));
-                }
-                i = url_start + close_p + 1;
-                plain_start = i;
-                continue;
-            }
-        }
-        if bytes[i] == b'['
-            && let Some(close_b) = text[i + 1..].find("](")
-        {
-            let url_start = i + 1 + close_b + 2;
-            if let Some(close_p) = text[url_start..].find(')') {
-                flush(&mut out, plain_start, i);
-                let label = text[i + 1..i + 1 + close_b].to_owned();
-                let url = text[url_start..url_start + close_p].trim().to_owned();
-                out.push(InlineSpan::Link { label, url });
-                i = url_start + close_p + 1;
-                plain_start = i;
-                continue;
-            }
-        }
-        let step = text[i..].chars().next().map_or(1, char::len_utf8);
-        i += step;
+    if text.is_empty() {
+        return Vec::new();
     }
-    flush(&mut out, plain_start, text.len());
-    out
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
+    let mut state = InlineCollector::default();
+    for event in Parser::new_ext(text, opts) {
+        state.handle(event);
+    }
+    state.finish()
 }
 
-fn try_parse_inline_html(text: &str, start: usize) -> Option<(Option<InlineSpan>, usize)> {
-    let rest = &text[start..];
-    // Inline HTML comment `<!-- ... -->`.
-    if let Some(after_open) = rest.strip_prefix("<!--") {
-        let end_rel = after_open.find("-->")?;
-        return Some((None, start + 4 + end_rel + 3));
-    }
-    let gt_rel = rest.find('>')?;
-    let tag_full = &rest[..=gt_rel];
-    let tag_inner = tag_full[1..tag_full.len() - 1].trim();
-    if tag_inner.is_empty() {
-        return None;
-    }
-    let after_open_idx = start + gt_rel + 1;
-    let is_closing = tag_inner.starts_with('/');
-    let tag_name = tag_inner.trim_start_matches('/').split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
-    if tag_name.is_empty() || !tag_name.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-
-    if is_closing {
-        // Gracefully strip stray closing wrapper tags (`</span>`, `</font>`, etc.).
-        if matches!(
-            tag_name.as_str(),
-            "span"
-                | "font"
-                | "div"
-                | "p"
-                | "center"
-                | "a"
-                | "b"
-                | "strong"
-                | "i"
-                | "em"
-                | "u"
-                | "ins"
-                | "s"
-                | "del"
-                | "strike"
-                | "mark"
-                | "sup"
-                | "sub"
-                | "kbd"
-                | "code"
-        ) {
-            return Some((None, after_open_idx));
-        }
-        return None;
-    }
-
-    if tag_name == "br" {
-        return Some((Some(InlineSpan::LineBreak), after_open_idx));
-    }
-    if tag_name == "img" {
-        let alt = extract_html_attr(tag_full, "alt").unwrap_or_default();
-        let span = if alt.is_empty() { None } else { Some(InlineSpan::Code(decode_html_entities(&alt))) };
-        return Some((span, after_open_idx));
-    }
-
-    // Paired inline HTML tags (`<b>`, `<i>`, `<u>`, `<del>`, `<code>`, `<kbd>`, `<mark>`, `<sup>`, `<sub>`, `<a>`).
-    let close_tok = format!("</{tag_name}>");
-    let rest_after = &text[after_open_idx..];
-    let rest_lower = rest_after.to_ascii_lowercase();
-    if let Some(close_rel) = rest_lower.find(&close_tok) {
-        let inner_raw = &rest_after[..close_rel];
-        let end_idx = after_open_idx + close_rel + close_tok.len();
-        let inner_clean = decode_html_entities(&strip_inline_html_tags(inner_raw));
-        let mapped = match tag_name.as_str() {
-            "b" | "strong" => Some(InlineSpan::Bold(inner_clean)),
-            "i" | "em" => Some(InlineSpan::Italic(inner_clean)),
-            "del" | "s" | "strike" => Some(InlineSpan::Strike(inner_clean)),
-            "u" | "ins" => Some(InlineSpan::Underline(inner_clean)),
-            "code" => Some(InlineSpan::Code(inner_clean)),
-            "kbd" => Some(InlineSpan::Kbd(inner_clean)),
-            "mark" => Some(InlineSpan::Highlight(inner_clean)),
-            "sup" => Some(InlineSpan::Sup(inner_clean)),
-            "sub" => Some(InlineSpan::Sub(inner_clean)),
-            "a" => {
-                let url = extract_html_attr(tag_full, "href").unwrap_or_default();
-                let label =
-                    if inner_clean.trim().is_empty() { extract_html_attr(inner_raw, "alt").unwrap_or_else(|| url.clone()) } else { inner_clean };
-                Some(InlineSpan::Link { label, url })
-            }
-            _ => None,
-        };
-        if mapped.is_some() {
-            return Some((mapped, end_idx));
-        }
-    }
-
-    // Strip benign opening wrapper tags (`<span ...>`, `<font ...>`, etc.) while preserving content.
-    if matches!(tag_name.as_str(), "span" | "font" | "div" | "p" | "center") {
-        return Some((None, after_open_idx));
-    }
-    None
+#[derive(Default)]
+struct InlineCollector {
+    out: Vec<InlineSpan>,
+    bold: u8,
+    italic: u8,
+    strike: u8,
+    underline: u8,
+    kbd: u8,
+    highlight: u8,
+    sup: u8,
+    sub: u8,
+    html_code: u8,
+    link: Option<(String, String)>,
+    image_alt: Option<String>,
 }
 
-fn strip_inline_html_tags(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for ch in s.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
+impl InlineCollector {
+    fn handle(&mut self, event: Event<'_>) {
+        match event {
+            Event::Start(Tag::Strong) => self.bold = self.bold.saturating_add(1),
+            Event::End(TagEnd::Strong) => self.bold = self.bold.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => self.italic = self.italic.saturating_add(1),
+            Event::End(TagEnd::Emphasis) => self.italic = self.italic.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => self.strike = self.strike.saturating_add(1),
+            Event::End(TagEnd::Strikethrough) => self.strike = self.strike.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                self.link = Some((dest_url.into_string(), String::new()));
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some((url, label)) = self.link.take() {
+                    let final_label = if label.trim().is_empty() { url.clone() } else { label };
+                    self.out.push(InlineSpan::Link { label: final_label, url });
+                }
+            }
+            Event::Start(Tag::Image { .. }) => {
+                self.image_alt = Some(String::new());
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some(alt) = self.image_alt.take() {
+                    if let Some((_, ref mut link_label)) = self.link {
+                        link_label.push_str(&alt);
+                    } else if !alt.is_empty() {
+                        self.out.push(InlineSpan::Code(alt));
+                    }
+                }
+            }
+            Event::Text(t) => self.push_text(&t),
+            Event::Code(c) => {
+                if let Some((_, ref mut link_label)) = self.link {
+                    link_label.push_str(&c);
+                } else {
+                    self.out.push(InlineSpan::Code(c.into_string()));
+                }
+            }
+            Event::InlineMath(m) | Event::DisplayMath(m) => {
+                self.out.push(InlineSpan::Math(beautify_math(&m)));
+            }
+            Event::SoftBreak => self.push_text(" "),
+            Event::HardBreak => self.out.push(InlineSpan::LineBreak),
+            Event::InlineHtml(html) | Event::Html(html) => self.handle_inline_html(&html),
+            Event::FootnoteReference(r) => self.push_text(&format!("[^{r}]")),
             _ => {}
         }
     }
-    out
+
+    fn push_text(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        if let Some(ref mut alt) = self.image_alt {
+            alt.push_str(s);
+            return;
+        }
+        if let Some((_, ref mut link_label)) = self.link {
+            link_label.push_str(s);
+            return;
+        }
+        let owned = s.to_owned();
+        let span = if self.kbd > 0 {
+            InlineSpan::Kbd(owned)
+        } else if self.html_code > 0 {
+            InlineSpan::Code(owned)
+        } else if self.highlight > 0 {
+            InlineSpan::Highlight(owned)
+        } else if self.underline > 0 {
+            InlineSpan::Underline(owned)
+        } else if self.sup > 0 {
+            InlineSpan::Sup(owned)
+        } else if self.sub > 0 {
+            InlineSpan::Sub(owned)
+        } else if self.strike > 0 {
+            InlineSpan::Strike(owned)
+        } else if self.bold > 0 && self.italic > 0 {
+            InlineSpan::BoldItalic(owned)
+        } else if self.bold > 0 {
+            InlineSpan::Bold(owned)
+        } else if self.italic > 0 {
+            InlineSpan::Italic(owned)
+        } else {
+            InlineSpan::Text(owned)
+        };
+        self.out.push(span);
+    }
+
+    fn handle_inline_html(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("<!--") {
+            return;
+        }
+        let inner = trimmed.trim_start_matches('<').trim_end_matches('>').trim();
+        if inner.is_empty() {
+            return;
+        }
+        let closing = inner.starts_with('/');
+        let tag_name = inner.trim_start_matches('/').split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
+        match (closing, tag_name.as_str()) {
+            (false, "br") => self.out.push(InlineSpan::LineBreak),
+            (false, "img") => {
+                if let Some(alt) = extract_html_attr(trimmed, "alt").filter(|a| !a.is_empty()) {
+                    let decoded = decode_html_entities(&alt);
+                    if let Some((_, ref mut link_label)) = self.link {
+                        link_label.push_str(&decoded);
+                    } else {
+                        self.out.push(InlineSpan::Code(decoded));
+                    }
+                }
+            }
+            (false, "a") => {
+                let url = extract_html_attr(trimmed, "href").unwrap_or_default();
+                self.link = Some((url, String::new()));
+            }
+            (true, "a") => {
+                if let Some((url, label)) = self.link.take() {
+                    let final_label = if label.trim().is_empty() { url.clone() } else { label };
+                    self.out.push(InlineSpan::Link { label: final_label, url });
+                }
+            }
+            (false, "b" | "strong") => self.bold = self.bold.saturating_add(1),
+            (true, "b" | "strong") => self.bold = self.bold.saturating_sub(1),
+            (false, "i" | "em") => self.italic = self.italic.saturating_add(1),
+            (true, "i" | "em") => self.italic = self.italic.saturating_sub(1),
+            (false, "del" | "s" | "strike") => self.strike = self.strike.saturating_add(1),
+            (true, "del" | "s" | "strike") => self.strike = self.strike.saturating_sub(1),
+            (false, "u" | "ins") => self.underline = self.underline.saturating_add(1),
+            (true, "u" | "ins") => self.underline = self.underline.saturating_sub(1),
+            (false, "kbd") => self.kbd = self.kbd.saturating_add(1),
+            (true, "kbd") => self.kbd = self.kbd.saturating_sub(1),
+            (false, "mark") => self.highlight = self.highlight.saturating_add(1),
+            (true, "mark") => self.highlight = self.highlight.saturating_sub(1),
+            (false, "sup") => self.sup = self.sup.saturating_add(1),
+            (true, "sup") => self.sup = self.sup.saturating_sub(1),
+            (false, "sub") => self.sub = self.sub.saturating_add(1),
+            (true, "sub") => self.sub = self.sub.saturating_sub(1),
+            (false, "code") => self.html_code = self.html_code.saturating_add(1),
+            (true, "code") => self.html_code = self.html_code.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> Vec<InlineSpan> {
+        if let Some((url, label)) = self.link.take() {
+            let final_label = if label.trim().is_empty() { url.clone() } else { label };
+            self.out.push(InlineSpan::Link { label: final_label, url });
+        }
+        self.out
+    }
 }
 
 /// Converts common LaTeX math commands into clean Unicode typography for pure-Rust rendering.
 #[must_use]
 pub fn beautify_math(raw: &str) -> String {
     let mut s = raw.trim().to_owned();
+    s = replace_tex_frac(&s);
+    s = replace_tex_sqrt_braced(&s);
     for (tex, uni) in [
+        (r"\mathbb{R}", "ℝ"),
+        (r"\mathbb{N}", "ℕ"),
+        (r"\mathbb{Z}", "ℤ"),
+        (r"\mathbb{C}", "ℂ"),
+        (r"\qquad", "    "),
+        (r"\quad", "  "),
+        (r"\,", " "),
+        (r"\;", " "),
         (r"\alpha", "α"),
         (r"\beta", "β"),
         (r"\gamma", "γ"),
         (r"\delta", "δ"),
         (r"\Delta", "Δ"),
         (r"\epsilon", "ε"),
+        (r"\varphi", "φ"),
+        (r"\phi", "ϕ"),
         (r"\theta", "θ"),
         (r"\lambda", "λ"),
         (r"\mu", "μ"),
         (r"\pi", "π"),
+        (r"\rho", "ρ"),
         (r"\sigma", "σ"),
         (r"\Sigma", "Σ"),
+        (r"\tau", "τ"),
         (r"\omega", "ω"),
         (r"\Omega", "Ω"),
         (r"\infty", "∞"),
+        (r"\partial", "∂"),
+        (r"\nabla", "∇"),
         (r"\sum", "∑"),
         (r"\prod", "∏"),
         (r"\int", "∫"),
@@ -1122,23 +1377,203 @@ pub fn beautify_math(raw: &str) -> String {
         (r"\times", "×"),
         (r"\cdot", "·"),
         (r"\div", "÷"),
+        (r"\leq", "≤"),
+        (r"\geq", "≥"),
         (r"\le", "≤"),
         (r"\ge", "≥"),
         (r"\neq", "≠"),
         (r"\ne", "≠"),
         (r"\approx", "≈"),
         (r"\equiv", "≡"),
-        (r"\to", "→"),
         (r"\rightarrow", "→"),
         (r"\leftarrow", "←"),
         (r"\Rightarrow", "⇒"),
+        (r"\Leftrightarrow", "⇔"),
+        (r"\iff", "⇔"),
+        (r"\to", "→"),
+        (r"\notin", "∉"),
         (r"\in", "∈"),
+        (r"\subset", "⊂"),
+        (r"\subseteq", "⊆"),
+        (r"\cup", "∪"),
+        (r"\cap", "∩"),
+        (r"\emptyset", "∅"),
         (r"\forall", "∀"),
         (r"\exists", "∃"),
+        (r"\ldots", "…"),
+        (r"\cdots", "⋯"),
+        (r"\dots", "…"),
     ] {
         s = s.replace(tex, uni);
     }
-    s
+    prettify_braced_scripts(&s)
+}
+
+fn read_braced_group(s: &str, start: usize) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.get(start) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (rel, ch) in s[start..].char_indices() {
+        match ch {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let end = start + rel;
+                    return Some((&s[start + 1..end], end + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn replace_tex_frac(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    while let Some(rel) = input[idx..].find(r"\frac{") {
+        let pos = idx + rel;
+        out.push_str(&input[idx..pos]);
+        if let Some((num, after_num)) = read_braced_group(input, pos + 5)
+            && let Some((den, after_den)) = read_braced_group(input, after_num)
+        {
+            out.push_str(num.trim());
+            out.push_str(" / ");
+            out.push_str(den.trim());
+            idx = after_den;
+            continue;
+        }
+        out.push_str(r"\frac");
+        idx = pos + 5;
+    }
+    out.push_str(&input[idx..]);
+    out
+}
+
+fn replace_tex_sqrt_braced(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    while let Some(rel) = input[idx..].find(r"\sqrt{") {
+        let pos = idx + rel;
+        out.push_str(&input[idx..pos]);
+        if let Some((inner, after)) = read_braced_group(input, pos + 5) {
+            out.push('√');
+            out.push('(');
+            out.push_str(inner.trim());
+            out.push(')');
+            idx = after;
+            continue;
+        }
+        out.push_str(r"\sqrt");
+        idx = pos + 5;
+    }
+    out.push_str(&input[idx..]);
+    out
+}
+
+fn to_superscript_char(ch: char) -> Option<char> {
+    match ch {
+        '0' => Some('⁰'),
+        '1' => Some('¹'),
+        '2' => Some('²'),
+        '3' => Some('³'),
+        '4' => Some('⁴'),
+        '5' => Some('⁵'),
+        '6' => Some('⁶'),
+        '7' => Some('⁷'),
+        '8' => Some('⁸'),
+        '9' => Some('⁹'),
+        '+' => Some('⁺'),
+        '-' => Some('⁻'),
+        '=' => Some('⁼'),
+        '(' => Some('⁽'),
+        ')' => Some('⁾'),
+        'n' => Some('ⁿ'),
+        'i' => Some('ⁱ'),
+        ' ' => Some(' '),
+        _ => None,
+    }
+}
+
+fn to_subscript_char(ch: char) -> Option<char> {
+    match ch {
+        '0' => Some('₀'),
+        '1' => Some('₁'),
+        '2' => Some('₂'),
+        '3' => Some('₃'),
+        '4' => Some('₄'),
+        '5' => Some('₅'),
+        '6' => Some('₆'),
+        '7' => Some('₇'),
+        '8' => Some('₈'),
+        '9' => Some('₉'),
+        '+' => Some('₊'),
+        '-' => Some('₋'),
+        '=' => Some('₌'),
+        '(' => Some('₍'),
+        ')' => Some('₎'),
+        'a' => Some('ₐ'),
+        'e' => Some('ₑ'),
+        'h' => Some('ₕ'),
+        'i' => Some('ᵢ'),
+        'j' => Some('ⱼ'),
+        'k' => Some('ₖ'),
+        'l' => Some('ₗ'),
+        'm' => Some('ₘ'),
+        'n' => Some('ₙ'),
+        'o' => Some('ₒ'),
+        'p' => Some('ₚ'),
+        'r' => Some('ᵣ'),
+        's' => Some('ₛ'),
+        't' => Some('ₜ'),
+        'u' => Some('ᵤ'),
+        'v' => Some('ᵥ'),
+        'x' => Some('ₓ'),
+        ' ' => Some(' '),
+        _ => None,
+    }
+}
+
+fn prettify_braced_scripts(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+    while idx < input.len() {
+        let marker = bytes[idx];
+        if (marker == b'^' || marker == b'_')
+            && let Some((inner, after)) = read_braced_group(input, idx + 1)
+        {
+            let trimmed = inner.trim();
+            let mapped: Option<String> =
+                if marker == b'^' { trimmed.chars().map(to_superscript_char).collect() } else { trimmed.chars().map(to_subscript_char).collect() };
+            if let Some(pretty) = mapped
+                && !pretty.is_empty()
+            {
+                out.push_str(&pretty);
+            } else {
+                out.push(char::from(marker));
+                if trimmed.chars().count() == 1 {
+                    out.push_str(trimmed);
+                } else {
+                    out.push('(');
+                    out.push_str(trimmed);
+                    out.push(')');
+                }
+            }
+            idx = after;
+            continue;
+        }
+        if let Some(ch) = input[idx..].chars().next() {
+            out.push(ch);
+            idx += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// Toggles `- [ ]` ↔ `- [x]` on a single Markdown source line, returning the updated line text.
@@ -1164,7 +1599,7 @@ pub fn toggle_task_checkbox_in_line(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AlertKind, InlineSpan, MdBlockKind, TableAlign, beautify_math, compute_markdown_stats, parse_inlines, parse_markdown,
+        AlertKind, InlineSpan, MdBlockKind, TableAlign, beautify_math, compute_markdown_stats, decode_html_entities, parse_inlines, parse_markdown,
         toggle_task_checkbox_in_line,
     };
 
@@ -1200,6 +1635,7 @@ mod tests {
         assert!(spans.contains(&InlineSpan::Highlight("fast".to_owned())));
         assert!(spans.contains(&InlineSpan::LineBreak));
         assert!(spans.contains(&InlineSpan::Sup("2".to_owned())));
+        assert_eq!(decode_html_entities("A &mdash; B &#x2713;"), "A — B ✓");
     }
 
     #[test]
@@ -1212,6 +1648,8 @@ mod tests {
         assert!(spans.contains(&InlineSpan::Math("α + β".to_owned())));
         assert!(spans.contains(&InlineSpan::Link { label: "site".to_owned(), url: "https://example.com".to_owned() }));
         assert_eq!(beautify_math(r"\int_0^\infty"), "∫_0^∞");
+        assert_eq!(beautify_math(r"10^{-6}"), "10⁻⁶");
+        assert_eq!(beautify_math(r"\sum_{i=1}^{n} \frac{1}{\lambda} \in \mathbb{R}"), "∑ᵢ₌₁ⁿ 1 / λ ∈ ℝ");
 
         let stats = compute_markdown_stats("Hello world 中文测试");
         assert_eq!(stats.words, 6);

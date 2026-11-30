@@ -214,7 +214,8 @@ pub fn font_atlas_epoch(ctx: &Context) -> u64 {
 
 /// Ensures the requested OS monospace font is installed immediately (<2ms) and loads the large CJK
 /// fallback font asynchronously on a background thread so cold startup never stalls.
-pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
+/// Returns `true` once both the requested monospace font and CJK fallback have settled.
+pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) -> bool {
     let mono_key = Id::NULL.with("textcraft_installed_mono_label");
     let current_mono = ctx.data(|d| d.get_temp::<String>(mono_key));
     if current_mono.as_deref() != Some(preferred_mono) {
@@ -233,7 +234,7 @@ pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
     let cjk_flag = Id::NULL.with("textcraft_os_cjk_installed");
     let cjk_installed = ctx.data(|d| d.get_temp::<bool>(cjk_flag).unwrap_or(false));
     if cjk_installed {
-        return;
+        return true;
     }
 
     // If background loader has finished, attach the CJK fallback now.
@@ -250,7 +251,7 @@ pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
             ));
             record_font_mutation(ctx);
         }
-        return;
+        return true;
     }
 
     // Kick off background CJK font read once without blocking the UI thread.
@@ -261,6 +262,7 @@ pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
             repaint_ctx.request_repaint();
         });
     }
+    false
 }
 
 /// Synchronously preloads the CJK fallback font into the static cache (used only by headless

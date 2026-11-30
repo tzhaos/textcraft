@@ -240,16 +240,209 @@ pub struct TopMenu<T> {
     pub items: Vec<MenuRow<T>>,
 }
 
+/// Static translation keys for TextCraft's four top-level MenuBar titles.
+pub const TOP_MENU_TITLES: [&str; 4] = ["&File", "&Edit", "&Search", "&View"];
+
+/// Builds only the items for the single top-level menu `idx` (`0 = File`, `1 = Edit`, `2 = Search`, `3 = View`),
+/// avoiding ~80 heap allocations per frame when no dropdown menu is open.
+#[must_use]
+pub fn build_top_menu_items(idx: usize, snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>> {
+    match idx {
+        0 => build_file_menu_items(snap),
+        1 => build_edit_menu_items(snap),
+        2 => build_search_menu_items(snap),
+        3 => build_view_menu_items(snap),
+        _ => Vec::new(),
+    }
+}
+
 /// Builds the localized TextCraft top MenuBar tree from a read-only [`MenuBarSnapshot`].
 #[must_use]
 pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
+    TOP_MENU_TITLES.iter().enumerate().map(|(idx, &key)| TopMenu { title: tr(key).to_owned(), items: build_top_menu_items(idx, snap) }).collect()
+}
+
+fn build_file_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>> {
     let mut recent_children: Vec<MenuRow<MenuAction>> =
         snap.recent_files.iter().map(|path| MenuRow::action(path.display().to_string(), "", MenuAction::OpenRecent(path.clone()))).collect();
     if !recent_children.is_empty() {
         recent_children.push(MenuRow::Divider);
         recent_children.push(MenuRow::action(tr("Clear Recent Files"), "", MenuAction::ClearRecent));
     }
+    vec![
+        MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
+        MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
+        MenuRow::action(tr("Open Folder…"), "", MenuAction::OpenFolderDialog),
+        MenuRow::submenu(tr("Recent Files"), !snap.recent_files.is_empty(), recent_children),
+        MenuRow::Divider,
+        MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
+        MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
+        MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
+        MenuRow::action(tr("Export as PDF…"), "", MenuAction::ExportPdfDialog),
+        MenuRow::Divider,
+        MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
+        MenuRow::action(tr("Check for Updates…"), "", MenuAction::CheckForUpdates),
+        MenuRow::Divider,
+        MenuRow::action(tr("&Close Tab"), "Ctrl+W", MenuAction::CloseActiveTab),
+    ]
+}
 
+fn build_edit_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>> {
+    vec![
+        MenuRow::action(tr("&Undo"), "Ctrl+Z", MenuAction::Command(Command::Undo)),
+        MenuRow::action(tr("&Redo"), "Ctrl+Y", MenuAction::Command(Command::Redo)),
+        MenuRow::Divider,
+        MenuRow::action(tr("&Duplicate Line / Selection"), "Ctrl+D", MenuAction::Command(Command::DuplicateLines)),
+        MenuRow::action(tr("Move Line &Up"), "Alt+Up", MenuAction::Command(Command::MoveLines { up: true })),
+        MenuRow::action(tr("Move Line Do&wn"), "Alt+Down", MenuAction::Command(Command::MoveLines { up: false })),
+        MenuRow::action(tr("Delete &Line"), "Ctrl+Shift+K", MenuAction::Command(Command::DeleteLines)),
+        MenuRow::action(tr("Toggle Line &Comment"), "Ctrl+/", MenuAction::Command(Command::ToggleLineComment)),
+        MenuRow::Divider,
+        MenuRow::submenu(
+            tr("Line Operations"),
+            true,
+            vec![
+                MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
+                MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
+                MenuRow::action(tr("Sort Lines Numerically (Asc)"), "", MenuAction::Command(Command::SortLinesNumeric { descending: false })),
+                MenuRow::action(tr("Sort Lines Numerically (Desc)"), "", MenuAction::Command(Command::SortLinesNumeric { descending: true })),
+                MenuRow::Divider,
+                MenuRow::action(tr("Remove Duplicate Lines"), "", MenuAction::Command(Command::DeduplicateLines)),
+                MenuRow::action(tr("Reverse Line Order"), "", MenuAction::Command(Command::ReverseLines)),
+                MenuRow::action(tr("Join Lines"), "Ctrl+J", MenuAction::Command(Command::JoinLines { separator: " ".to_owned() })),
+                MenuRow::action(
+                    tr("Number Lines (1. )"),
+                    "",
+                    MenuAction::Command(Command::NumberLines { start: 1, step: 1, pad_width: 0, separator: ". ".to_owned() }),
+                ),
+                MenuRow::Divider,
+                MenuRow::action(tr("Trim Leading Whitespace"), "", MenuAction::Command(Command::TrimLeadingWhitespace)),
+                MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
+                MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
+            ],
+        ),
+        MenuRow::submenu(
+            tr("Format & Align"),
+            true,
+            vec![
+                MenuRow::action(tr("Format JSON (Pretty)"), "", MenuAction::Command(Command::FormatJson { pretty: true, indent: 2 })),
+                MenuRow::action(tr("Minify JSON"), "", MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
+                MenuRow::action(tr("Format XML (Pretty)"), "", MenuAction::Command(Command::FormatXml { pretty: true, indent: 2 })),
+                MenuRow::action(tr("Minify XML"), "", MenuAction::Command(Command::FormatXml { pretty: false, indent: 2 })),
+                MenuRow::action(tr("Format TOML (Pretty)"), "", MenuAction::Command(Command::FormatToml)),
+                MenuRow::Divider,
+                MenuRow::action(tr("Align by '='"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() })),
+                MenuRow::action(tr("Align by ':'"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: ":".to_owned() })),
+                MenuRow::action(tr("Align Columns (Comma)"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: ",".to_owned() })),
+                MenuRow::action(tr("Align Columns (Tab)"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() })),
+            ],
+        ),
+        MenuRow::submenu(
+            tr("Encode & Escape"),
+            true,
+            vec![
+                MenuRow::action(tr("Base64 Encode"), "", MenuAction::Command(Command::Base64Transform { encode: true })),
+                MenuRow::action(tr("Base64 Decode"), "", MenuAction::Command(Command::Base64Transform { encode: false })),
+                MenuRow::Divider,
+                MenuRow::action(tr("URL Encode"), "", MenuAction::Command(Command::UrlTransform { encode: true })),
+                MenuRow::action(tr("URL Decode"), "", MenuAction::Command(Command::UrlTransform { encode: false })),
+                MenuRow::Divider,
+                MenuRow::action(tr("Unicode Escape (\\uXXXX)"), "", MenuAction::Command(Command::UnicodeEscape { escape: true })),
+                MenuRow::action(tr("Unicode Unescape"), "", MenuAction::Command(Command::UnicodeEscape { escape: false })),
+            ],
+        ),
+        MenuRow::submenu(
+            tr("Macro"),
+            true,
+            vec![
+                MenuRow::action(
+                    if snap.macro_recording { tr("Stop Recording Macro") } else { tr("Start Recording Macro") },
+                    "Ctrl+Shift+R",
+                    MenuAction::ToggleMacroRecording,
+                ),
+                MenuRow::Divider,
+                MenuRow::Action {
+                    label: clean_menu_label(tr("Play Macro")),
+                    shortcut: "Ctrl+Shift+M",
+                    checked: false,
+                    enabled: snap.has_macro && !snap.macro_recording,
+                    value: MenuAction::PlayMacro { times: 1 },
+                },
+                MenuRow::Action {
+                    label: clean_menu_label(tr("Play Macro 5 Times")),
+                    shortcut: "",
+                    checked: false,
+                    enabled: snap.has_macro && !snap.macro_recording,
+                    value: MenuAction::PlayMacro { times: 5 },
+                },
+                MenuRow::Action {
+                    label: clean_menu_label(tr("Play Macro Until End of File")),
+                    shortcut: "",
+                    checked: false,
+                    enabled: snap.has_macro && !snap.macro_recording,
+                    value: MenuAction::PlayMacroUntilEof,
+                },
+            ],
+        ),
+        MenuRow::submenu(
+            tr("Convert Case"),
+            true,
+            vec![
+                MenuRow::action(tr("UPPERCASE"), "Ctrl+Shift+U", MenuAction::Command(Command::TransformCase { uppercase: true })),
+                MenuRow::action(tr("lowercase"), "Ctrl+U", MenuAction::Command(Command::TransformCase { uppercase: false })),
+            ],
+        ),
+        MenuRow::submenu(
+            tr("Multi-Cursor"),
+            true,
+            vec![
+                MenuRow::action(tr("Add Cursor Above"), "Ctrl+Alt+Up", MenuAction::Command(Command::AddCursorVertical { up: true })),
+                MenuRow::action(tr("Add Cursor Below"), "Ctrl+Alt+Down", MenuAction::Command(Command::AddCursorVertical { up: false })),
+                MenuRow::action(tr("Select Next Occurrence"), "Alt+J", MenuAction::Command(Command::SelectNextOccurrence)),
+                MenuRow::action(tr("Select All Occurrences"), "Ctrl+Shift+L", MenuAction::Command(Command::SelectAllOccurrences)),
+            ],
+        ),
+        MenuRow::Divider,
+        MenuRow::check(tr("&Read-Only Mode"), "", snap.read_only, MenuAction::Command(Command::SetReadOnly { read_only: !snap.read_only })),
+    ]
+}
+
+fn build_search_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>> {
+    vec![
+        MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
+        MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
+        MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
+        MenuRow::check(tr("Live Line Filter…"), "Ctrl+Alt+F", snap.live_filter_open, MenuAction::ToggleLiveFilter),
+        MenuRow::Divider,
+        MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
+        MenuRow::Divider,
+        MenuRow::action(tr("Toggle &Bookmark"), "Ctrl+F2", MenuAction::ToggleBookmarkAtCaret),
+        MenuRow::action(tr("&Next Bookmark"), "F2", MenuAction::JumpBookmark { forward: true }),
+        MenuRow::action(tr("&Previous Bookmark"), "Shift+F2", MenuAction::JumpBookmark { forward: false }),
+        MenuRow::action(tr("Clear All Bookmarks"), "", MenuAction::Command(Command::ClearBookmarks)),
+        MenuRow::Divider,
+        MenuRow::action(
+            tr("Extract Log Errors (ERROR / FATAL)"),
+            "",
+            MenuAction::Command(Command::ExtractMatchingLines {
+                query: r"\b(ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
+                options: textcraft_search::SearchOptions { mode: textcraft_search::SearchMode::Regex, case_sensitive: false, whole_word: false },
+                include_line_numbers: true,
+            }),
+        ),
+        MenuRow::action(
+            tr("Extract Log Warnings & Errors"),
+            "",
+            MenuAction::Command(Command::ExtractMatchingLines {
+                query: r"\b(WARN|WARNING|ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
+                options: textcraft_search::SearchOptions { mode: textcraft_search::SearchMode::Regex, case_sensitive: false, whole_word: false },
+                include_line_numbers: true,
+            }),
+        ),
+    ]
+}
+
+fn build_view_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>> {
     let compare_tab_children: Vec<MenuRow<MenuAction>> =
         snap.other_tabs.iter().map(|(tab_id, tab_title)| MenuRow::action(tab_title.clone(), "", MenuAction::CompareWithTab(*tab_id))).collect();
 
@@ -270,315 +463,130 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
 
     let cfg = snap.editor_config;
     vec![
-        TopMenu {
-            title: tr("&File").to_owned(),
-            items: vec![
-                MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
-                MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
-                MenuRow::action(tr("Open Folder…"), "", MenuAction::OpenFolderDialog),
-                MenuRow::submenu(tr("Recent Files"), !snap.recent_files.is_empty(), recent_children),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
-                MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
-                MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
-                MenuRow::action(tr("Export as PDF…"), "", MenuAction::ExportPdfDialog),
-                MenuRow::Divider,
-                MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
-                MenuRow::action(tr("Check for Updates…"), "", MenuAction::CheckForUpdates),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Close Tab"), "Ctrl+W", MenuAction::CloseActiveTab),
-            ],
-        },
-        TopMenu {
-            title: tr("&Edit").to_owned(),
-            items: vec![
-                MenuRow::action(tr("&Undo"), "Ctrl+Z", MenuAction::Command(Command::Undo)),
-                MenuRow::action(tr("&Redo"), "Ctrl+Y", MenuAction::Command(Command::Redo)),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Duplicate Line / Selection"), "Ctrl+D", MenuAction::Command(Command::DuplicateLines)),
-                MenuRow::action(tr("Move Line &Up"), "Alt+Up", MenuAction::Command(Command::MoveLines { up: true })),
-                MenuRow::action(tr("Move Line Do&wn"), "Alt+Down", MenuAction::Command(Command::MoveLines { up: false })),
-                MenuRow::action(tr("Delete &Line"), "Ctrl+Shift+K", MenuAction::Command(Command::DeleteLines)),
-                MenuRow::action(tr("Toggle Line &Comment"), "Ctrl+/", MenuAction::Command(Command::ToggleLineComment)),
-                MenuRow::Divider,
-                MenuRow::submenu(
-                    tr("Line Operations"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
-                        MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
-                        MenuRow::action(tr("Sort Lines Numerically (Asc)"), "", MenuAction::Command(Command::SortLinesNumeric { descending: false })),
-                        MenuRow::action(tr("Sort Lines Numerically (Desc)"), "", MenuAction::Command(Command::SortLinesNumeric { descending: true })),
-                        MenuRow::Divider,
-                        MenuRow::action(tr("Remove Duplicate Lines"), "", MenuAction::Command(Command::DeduplicateLines)),
-                        MenuRow::action(tr("Reverse Line Order"), "", MenuAction::Command(Command::ReverseLines)),
-                        MenuRow::action(tr("Join Lines"), "Ctrl+J", MenuAction::Command(Command::JoinLines { separator: " ".to_owned() })),
-                        MenuRow::action(
-                            tr("Number Lines (1. )"),
-                            "",
-                            MenuAction::Command(Command::NumberLines { start: 1, step: 1, pad_width: 0, separator: ". ".to_owned() }),
-                        ),
-                        MenuRow::Divider,
-                        MenuRow::action(tr("Trim Leading Whitespace"), "", MenuAction::Command(Command::TrimLeadingWhitespace)),
-                        MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
-                        MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Format & Align"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Format JSON (Pretty)"), "", MenuAction::Command(Command::FormatJson { pretty: true, indent: 2 })),
-                        MenuRow::action(tr("Minify JSON"), "", MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
-                        MenuRow::action(tr("Format XML (Pretty)"), "", MenuAction::Command(Command::FormatXml { pretty: true, indent: 2 })),
-                        MenuRow::action(tr("Minify XML"), "", MenuAction::Command(Command::FormatXml { pretty: false, indent: 2 })),
-                        MenuRow::action(tr("Format TOML (Pretty)"), "", MenuAction::Command(Command::FormatToml)),
-                        MenuRow::Divider,
-                        MenuRow::action(tr("Align by '='"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() })),
-                        MenuRow::action(tr("Align by ':'"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: ":".to_owned() })),
-                        MenuRow::action(
-                            tr("Align Columns (Comma)"),
-                            "",
-                            MenuAction::Command(Command::AlignByDelimiter { delimiter: ",".to_owned() }),
-                        ),
-                        MenuRow::action(tr("Align Columns (Tab)"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "\t".to_owned() })),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Encode & Escape"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Base64 Encode"), "", MenuAction::Command(Command::Base64Transform { encode: true })),
-                        MenuRow::action(tr("Base64 Decode"), "", MenuAction::Command(Command::Base64Transform { encode: false })),
-                        MenuRow::Divider,
-                        MenuRow::action(tr("URL Encode"), "", MenuAction::Command(Command::UrlTransform { encode: true })),
-                        MenuRow::action(tr("URL Decode"), "", MenuAction::Command(Command::UrlTransform { encode: false })),
-                        MenuRow::Divider,
-                        MenuRow::action(tr("Unicode Escape (\\uXXXX)"), "", MenuAction::Command(Command::UnicodeEscape { escape: true })),
-                        MenuRow::action(tr("Unicode Unescape"), "", MenuAction::Command(Command::UnicodeEscape { escape: false })),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Macro"),
-                    true,
-                    vec![
-                        MenuRow::action(
-                            if snap.macro_recording { tr("Stop Recording Macro") } else { tr("Start Recording Macro") },
-                            "Ctrl+Shift+R",
-                            MenuAction::ToggleMacroRecording,
-                        ),
-                        MenuRow::Divider,
-                        MenuRow::Action {
-                            label: clean_menu_label(tr("Play Macro")),
-                            shortcut: "Ctrl+Shift+M",
-                            checked: false,
-                            enabled: snap.has_macro && !snap.macro_recording,
-                            value: MenuAction::PlayMacro { times: 1 },
-                        },
-                        MenuRow::Action {
-                            label: clean_menu_label(tr("Play Macro 5 Times")),
-                            shortcut: "",
-                            checked: false,
-                            enabled: snap.has_macro && !snap.macro_recording,
-                            value: MenuAction::PlayMacro { times: 5 },
-                        },
-                        MenuRow::Action {
-                            label: clean_menu_label(tr("Play Macro Until End of File")),
-                            shortcut: "",
-                            checked: false,
-                            enabled: snap.has_macro && !snap.macro_recording,
-                            value: MenuAction::PlayMacroUntilEof,
-                        },
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Convert Case"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("UPPERCASE"), "Ctrl+Shift+U", MenuAction::Command(Command::TransformCase { uppercase: true })),
-                        MenuRow::action(tr("lowercase"), "Ctrl+U", MenuAction::Command(Command::TransformCase { uppercase: false })),
-                    ],
-                ),
-                MenuRow::submenu(
-                    tr("Multi-Cursor"),
-                    true,
-                    vec![
-                        MenuRow::action(tr("Add Cursor Above"), "Ctrl+Alt+Up", MenuAction::Command(Command::AddCursorVertical { up: true })),
-                        MenuRow::action(tr("Add Cursor Below"), "Ctrl+Alt+Down", MenuAction::Command(Command::AddCursorVertical { up: false })),
-                        MenuRow::action(tr("Select Next Occurrence"), "Alt+J", MenuAction::Command(Command::SelectNextOccurrence)),
-                        MenuRow::action(tr("Select All Occurrences"), "Ctrl+Shift+L", MenuAction::Command(Command::SelectAllOccurrences)),
-                    ],
-                ),
-                MenuRow::Divider,
-                MenuRow::check(tr("&Read-Only Mode"), "", snap.read_only, MenuAction::Command(Command::SetReadOnly { read_only: !snap.read_only })),
-            ],
-        },
-        TopMenu {
-            title: tr("&Search").to_owned(),
-            items: vec![
-                MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
-                MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
-                MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
-                MenuRow::check(tr("Live Line Filter…"), "Ctrl+Alt+F", snap.live_filter_open, MenuAction::ToggleLiveFilter),
-                MenuRow::Divider,
-                MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
-                MenuRow::Divider,
-                MenuRow::action(tr("Toggle &Bookmark"), "Ctrl+F2", MenuAction::ToggleBookmarkAtCaret),
-                MenuRow::action(tr("&Next Bookmark"), "F2", MenuAction::JumpBookmark { forward: true }),
-                MenuRow::action(tr("&Previous Bookmark"), "Shift+F2", MenuAction::JumpBookmark { forward: false }),
-                MenuRow::action(tr("Clear All Bookmarks"), "", MenuAction::Command(Command::ClearBookmarks)),
-                MenuRow::Divider,
-                MenuRow::action(
-                    tr("Extract Log Errors (ERROR / FATAL)"),
+        MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
+        MenuRow::action(tr("Quick Switch File / Tab…"), "Ctrl+P", MenuAction::OpenQuickSwitcher),
+        MenuRow::submenu(
+            tr("Workbench Mode"),
+            true,
+            vec![
+                MenuRow::check(
+                    tr("Minimal Mode"),
                     "",
-                    MenuAction::Command(Command::ExtractMatchingLines {
-                        query: r"\b(ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
-                        options: textcraft_search::SearchOptions {
-                            mode: textcraft_search::SearchMode::Regex,
-                            case_sensitive: false,
-                            whole_word: false,
-                        },
-                        include_line_numbers: true,
-                    }),
+                    snap.workbench_tier == WorkbenchTier::Minimal,
+                    MenuAction::SetWorkbenchTier(WorkbenchTier::Minimal),
                 ),
-                MenuRow::action(
-                    tr("Extract Log Warnings & Errors"),
+                MenuRow::check(
+                    tr("Standard Mode"),
                     "",
-                    MenuAction::Command(Command::ExtractMatchingLines {
-                        query: r"\b(WARN|WARNING|ERROR|FATAL|CRITICAL|PANIC)\b".to_owned(),
-                        options: textcraft_search::SearchOptions {
-                            mode: textcraft_search::SearchMode::Regex,
-                            case_sensitive: false,
-                            whole_word: false,
-                        },
-                        include_line_numbers: true,
-                    }),
+                    snap.workbench_tier == WorkbenchTier::Standard,
+                    MenuAction::SetWorkbenchTier(WorkbenchTier::Standard),
+                ),
+                MenuRow::check(
+                    tr("Workspace Mode"),
+                    "",
+                    snap.workbench_tier == WorkbenchTier::Workspace,
+                    MenuAction::SetWorkbenchTier(WorkbenchTier::Workspace),
                 ),
             ],
+        ),
+        MenuRow::action(tr("Customize Toolbar…"), "", MenuAction::OpenToolbarSettings),
+        MenuRow::submenu(tr("Appearance & Theme"), true, theme_items),
+        MenuRow::Divider,
+        MenuRow::Action {
+            label: clean_menu_label(tr("Document Outline")),
+            shortcut: "Ctrl+Shift+O",
+            checked: snap.outline_open,
+            enabled: snap.workbench_tier != WorkbenchTier::Minimal,
+            value: MenuAction::ToggleOutline,
         },
-        TopMenu {
-            title: tr("&View").to_owned(),
-            items: vec![
-                MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
-                MenuRow::action(tr("Quick Switch File / Tab…"), "Ctrl+P", MenuAction::OpenQuickSwitcher),
-                MenuRow::submenu(
-                    tr("Workbench Mode"),
-                    true,
-                    vec![
-                        MenuRow::check(
-                            tr("Minimal Mode"),
-                            "",
-                            snap.workbench_tier == WorkbenchTier::Minimal,
-                            MenuAction::SetWorkbenchTier(WorkbenchTier::Minimal),
-                        ),
-                        MenuRow::check(
-                            tr("Standard Mode"),
-                            "",
-                            snap.workbench_tier == WorkbenchTier::Standard,
-                            MenuAction::SetWorkbenchTier(WorkbenchTier::Standard),
-                        ),
-                        MenuRow::check(
-                            tr("Workspace Mode"),
-                            "",
-                            snap.workbench_tier == WorkbenchTier::Workspace,
-                            MenuAction::SetWorkbenchTier(WorkbenchTier::Workspace),
-                        ),
-                    ],
+        MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
+        MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
+        MenuRow::submenu(
+            tr("Markdown Style"),
+            true,
+            vec![
+                MenuRow::check(
+                    "Antigravity",
+                    "",
+                    snap.markdown_style == MarkdownStylePreset::Antigravity,
+                    MenuAction::SetMarkdownStyle(MarkdownStylePreset::Antigravity),
                 ),
-                MenuRow::action(tr("Customize Toolbar…"), "", MenuAction::OpenToolbarSettings),
-                MenuRow::submenu(tr("Appearance & Theme"), true, theme_items),
-                MenuRow::Divider,
-                MenuRow::Action {
-                    label: clean_menu_label(tr("Document Outline")),
-                    shortcut: "Ctrl+Shift+O",
-                    checked: snap.outline_open,
-                    enabled: snap.workbench_tier != WorkbenchTier::Minimal,
-                    value: MenuAction::ToggleOutline,
-                },
-                MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
-                MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
-                MenuRow::submenu(
-                    tr("Markdown Style"),
-                    true,
-                    vec![
-                        MenuRow::check(
-                            "GitHub",
-                            "",
-                            snap.markdown_style == MarkdownStylePreset::GitHub,
-                            MenuAction::SetMarkdownStyle(MarkdownStylePreset::GitHub),
-                        ),
-                        MenuRow::check(
-                            "Antigravity",
-                            "",
-                            snap.markdown_style == MarkdownStylePreset::Antigravity,
-                            MenuAction::SetMarkdownStyle(MarkdownStylePreset::Antigravity),
-                        ),
-                        MenuRow::check(
-                            tr("Minimal Prose"),
-                            "",
-                            snap.markdown_style == MarkdownStylePreset::MinimalProse,
-                            MenuAction::SetMarkdownStyle(MarkdownStylePreset::MinimalProse),
-                        ),
-                    ],
+                MenuRow::check(
+                    "GitHub",
+                    "",
+                    snap.markdown_style == MarkdownStylePreset::GitHub,
+                    MenuAction::SetMarkdownStyle(MarkdownStylePreset::GitHub),
                 ),
-                MenuRow::check(tr("Rainbow CSV Columns"), "", snap.rainbow_csv_enabled, MenuAction::ToggleRainbowCsv),
-                MenuRow::Divider,
-                MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
-                MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
-                MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
-                MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
-                MenuRow::Action {
-                    label: clean_menu_label(tr("Follow Tail (Live Log)")),
-                    shortcut: "",
-                    checked: snap.follow_tail,
-                    enabled: snap.active_has_path,
-                    value: MenuAction::ToggleFollowTail,
-                },
-                MenuRow::Divider,
-                MenuRow::submenu(
-                    tr("Split View"),
-                    snap.workbench_tier != WorkbenchTier::Minimal,
-                    vec![
-                        MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
-                        MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
-                        MenuRow::action(tr("Split &Left"), "", MenuAction::SplitPane(SplitDirection::Left)),
-                        MenuRow::action(tr("Split &Up"), "", MenuAction::SplitPane(SplitDirection::Up)),
-                        MenuRow::Divider,
-                        MenuRow::check(tr("Sync Scroll Across Panes"), "", snap.sync_scroll, MenuAction::ToggleSyncScroll),
-                        MenuRow::action_enabled(tr("Focus Next Pane"), "F6", snap.is_split, MenuAction::FocusNextPane),
-                        MenuRow::action_enabled(tr("Close Active Pane"), "", snap.is_split, MenuAction::CloseActivePane),
-                        MenuRow::action_enabled(tr("Reset to Single Pane"), "", snap.is_split, MenuAction::ResetSinglePane),
-                    ],
+                MenuRow::check(
+                    tr("Minimal Prose"),
+                    "",
+                    snap.markdown_style == MarkdownStylePreset::MinimalProse,
+                    MenuAction::SetMarkdownStyle(MarkdownStylePreset::MinimalProse),
                 ),
-                MenuRow::submenu(
-                    tr("Compare (Diff)"),
-                    true,
-                    vec![
-                        MenuRow::action_enabled(tr("Compare with Disk (Unsaved Changes)"), "", snap.active_has_path, MenuAction::CompareWithDisk),
-                        MenuRow::submenu(tr("Compare with Tab"), !compare_tab_children.is_empty(), compare_tab_children),
-                        MenuRow::action_enabled(tr("Compare Split Panes"), "", snap.is_split, MenuAction::CompareSplitPanes),
-                        MenuRow::Divider,
-                        MenuRow::action_enabled(tr("Next Diff Hunk"), "F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: true }),
-                        MenuRow::action_enabled(tr("Previous Diff Hunk"), "Shift+F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: false }),
-                        MenuRow::action_enabled(tr("Close Diff View"), "Esc", snap.diff_open, MenuAction::CloseDiff),
-                    ],
-                ),
-                MenuRow::Divider,
-                MenuRow::action(tr("Toggle &Fold at Caret"), "Ctrl+Shift+[", MenuAction::ToggleFoldAtCaret),
-                MenuRow::action(tr("Fold All"), "", MenuAction::Command(Command::FoldAll)),
-                MenuRow::action(tr("Unfold All"), "", MenuAction::Command(Command::UnfoldAll)),
-                MenuRow::Divider,
-                MenuRow::action(tr("Zoom &In"), "Ctrl++", MenuAction::ZoomIn),
-                MenuRow::action(tr("Zoom &Out"), "Ctrl+-", MenuAction::ZoomOut),
-                MenuRow::action(tr("&Reset Zoom"), "Ctrl+0", MenuAction::ZoomReset),
             ],
+        ),
+        MenuRow::check(tr("Rainbow CSV Columns"), "", snap.rainbow_csv_enabled, MenuAction::ToggleRainbowCsv),
+        MenuRow::Divider,
+        MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
+        MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
+        MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
+        MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
+        MenuRow::Action {
+            label: clean_menu_label(tr("Follow Tail (Live Log)")),
+            shortcut: "",
+            checked: snap.follow_tail,
+            enabled: snap.active_has_path,
+            value: MenuAction::ToggleFollowTail,
         },
+        MenuRow::Divider,
+        MenuRow::submenu(
+            tr("Split View"),
+            snap.workbench_tier != WorkbenchTier::Minimal,
+            vec![
+                MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
+                MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
+                MenuRow::action(tr("Split &Left"), "", MenuAction::SplitPane(SplitDirection::Left)),
+                MenuRow::action(tr("Split &Up"), "", MenuAction::SplitPane(SplitDirection::Up)),
+                MenuRow::Divider,
+                MenuRow::check(tr("Sync Scroll Across Panes"), "", snap.sync_scroll, MenuAction::ToggleSyncScroll),
+                MenuRow::action_enabled(tr("Focus Next Pane"), "F6", snap.is_split, MenuAction::FocusNextPane),
+                MenuRow::action_enabled(tr("Close Active Pane"), "", snap.is_split, MenuAction::CloseActivePane),
+                MenuRow::action_enabled(tr("Reset to Single Pane"), "", snap.is_split, MenuAction::ResetSinglePane),
+            ],
+        ),
+        MenuRow::submenu(
+            tr("Compare (Diff)"),
+            true,
+            vec![
+                MenuRow::action_enabled(tr("Compare with Disk (Unsaved Changes)"), "", snap.active_has_path, MenuAction::CompareWithDisk),
+                MenuRow::submenu(tr("Compare with Tab"), !compare_tab_children.is_empty(), compare_tab_children),
+                MenuRow::action_enabled(tr("Compare Split Panes"), "", snap.is_split, MenuAction::CompareSplitPanes),
+                MenuRow::Divider,
+                MenuRow::action_enabled(tr("Next Diff Hunk"), "F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: true }),
+                MenuRow::action_enabled(tr("Previous Diff Hunk"), "Shift+F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: false }),
+                MenuRow::action_enabled(tr("Close Diff View"), "Esc", snap.diff_open, MenuAction::CloseDiff),
+            ],
+        ),
+        MenuRow::Divider,
+        MenuRow::action(tr("Toggle &Fold at Caret"), "Ctrl+Shift+[", MenuAction::ToggleFoldAtCaret),
+        MenuRow::action(tr("Fold All"), "", MenuAction::Command(Command::FoldAll)),
+        MenuRow::action(tr("Unfold All"), "", MenuAction::Command(Command::UnfoldAll)),
+        MenuRow::Divider,
+        MenuRow::action(tr("Zoom &In"), "Ctrl++", MenuAction::ZoomIn),
+        MenuRow::action(tr("Zoom &Out"), "Ctrl+-", MenuAction::ZoomOut),
+        MenuRow::action(tr("&Reset Zoom"), "Ctrl+0", MenuAction::ZoomReset),
     ]
 }
 
-/// Renders TextCraft's unified modern rounded MenuBar centered on `bar_center_y`, sharing
-/// smooth 64-vertex hover pills, 12px floating cards, and lock-safe typed overlay state.
-pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_center_y: f32, palette: &EditorPalette) -> Option<T> {
+/// Renders TextCraft's unified modern rounded MenuBar centered on `bar_center_y`, invoking `build_items`
+/// lazily ONLY when a dropdown menu is actually open (zero per-frame menu allocation while closed).
+pub fn show_unified_menu_bar_lazy<T: Clone>(
+    ui: &mut Ui,
+    title_keys: &[&'static str],
+    bar_center_y: f32,
+    palette: &EditorPalette,
+    build_items: impl FnOnce(usize) -> Vec<MenuRow<T>>,
+) -> Option<T> {
     let ctx = ui.ctx().clone();
     let is_sizing = ui.is_sizing_pass();
     let current_pass = ctx.cumulative_pass_nr();
@@ -586,15 +594,15 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
         if is_sizing { MenuBarOverlayState::default() } else { ctx.data(|d| d.get_temp::<MenuBarOverlayState>(state_id())).unwrap_or_default() };
     let just_opened = current_pass <= state.opened_pass.saturating_add(1);
 
-    let mut trigger_rects = Vec::with_capacity(menus.len());
+    let mut trigger_rects = Vec::with_capacity(title_keys.len());
     let mut bar_clicked_idx: Option<usize> = None;
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let btn_h = 24.0;
         let font = UiType::proportional(UiType::BODY);
-        for (idx, menu) in menus.iter().enumerate() {
-            let label = clean_menu_label(&menu.title);
+        for (idx, &title_key) in title_keys.iter().enumerate() {
+            let label = clean_menu_label(tr(title_key));
             let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), palette.text_normal));
             let w = (galley.size().x + 20.0).max(46.0);
             let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(w, btn_h), Sense::hover());
@@ -642,9 +650,8 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
     }
 
     let active_idx = state.open_idx?;
-    let (Some(menu), Some(&anchor)) = (menus.get(active_idx), trigger_rects.get(active_idx)) else {
-        return None;
-    };
+    let &anchor = trigger_rects.get(active_idx)?;
+    let items = build_items(active_idx);
 
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         close_menu_bar(&ctx);
@@ -656,11 +663,11 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
     let mut submenu_anchor: Option<(usize, Rect)> = None;
 
     let screen = ctx.content_rect();
-    let card_w = estimate_menu_width(&ctx, &menu.items).clamp(210.0, 320.0);
-    let card_h = estimate_menu_height(&menu.items, screen.height());
+    let card_w = estimate_menu_width(&ctx, &items).clamp(210.0, 320.0);
+    let card_h = estimate_menu_height(&items, screen.height());
     let main_pos = compute_rect_popup_pos(anchor, Vec2::new(card_w, card_h), screen, false, false, POPUP_GAP);
 
-    let main_params = MenuCardParams { pos: main_pos, card_w, items: &menu.items, palette, active_submenu: open_submenu };
+    let main_params = MenuCardParams { pos: main_pos, card_w, items: &items, palette, active_submenu: open_submenu };
     let main_out = show_menu_card_inner(&ctx, ("textcraft_menubar_popup", active_idx), &main_params);
     let main_area = main_out.rect;
     if let Some(val) = main_out.chosen {
@@ -681,7 +688,7 @@ pub fn show_unified_menu_bar<T: Clone>(ui: &mut Ui, menus: &[TopMenu<T>], bar_ce
     let mut sub_rect: Option<Rect> = None;
     let mut next_anchor_rect = state.submenu_anchor_rect;
     if let Some(sub_idx) = open_submenu
-        && let Some(MenuRow::Submenu { children, enabled: true, .. }) = menu.items.get(sub_idx)
+        && let Some(MenuRow::Submenu { children, enabled: true, .. }) = items.get(sub_idx)
         && let Some((_, parent_row_rect)) = submenu_anchor.or_else(|| next_anchor_rect.map(|r| (sub_idx, r)))
     {
         next_anchor_rect = Some(parent_row_rect);

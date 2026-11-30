@@ -4,7 +4,7 @@
 use egui::epaint::PathShape;
 use egui::{Color32, Context, FontId, Id, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::display::{adaptive_corner_segments, hairline_stroke_width, snap_rect_to_pixels, snap_to_pixel, snap_to_pixel_center};
+use crate::display::{adaptive_corner_segments, hairline_stroke_width, snap_rect_to_pixels};
 
 /// Unified proportional typography scale calibrated for crisp CJK + Latin UI legibility.
 pub struct UiType;
@@ -105,42 +105,6 @@ pub fn paint_down_chevron(painter: &egui::Painter, center: Pos2, color: Color32)
     let stroke = Stroke::new(1.35, color);
     painter.line_segment([Pos2::new(center.x - 3.6, center.y - 1.6), Pos2::new(center.x, center.y + 2.2)], stroke);
     painter.line_segment([Pos2::new(center.x, center.y + 2.2), Pos2::new(center.x + 3.6, center.y - 1.6)], stroke);
-}
-
-/// Paints an optically centered vector minus (`−`) glyph snapped to physical pixel centers.
-pub fn paint_minus_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let ppp = painter.pixels_per_point();
-    let stroke = Stroke::new(1.5, color);
-    let y = snap_to_pixel_center(center.y, ppp);
-    painter.line_segment([Pos2::new(snap_to_pixel(center.x - 4.5, ppp), y), Pos2::new(snap_to_pixel(center.x + 4.5, ppp), y)], stroke);
-}
-
-/// Paints an optically centered vector plus (`+`) glyph snapped to physical pixel centers.
-pub fn paint_plus_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let ppp = painter.pixels_per_point();
-    let stroke = Stroke::new(1.5, color);
-    let cx = snap_to_pixel_center(center.x, ppp);
-    let cy = snap_to_pixel_center(center.y, ppp);
-    painter.line_segment([Pos2::new(snap_to_pixel(center.x - 4.5, ppp), cy), Pos2::new(snap_to_pixel(center.x + 4.5, ppp), cy)], stroke);
-    painter.line_segment([Pos2::new(cx, snap_to_pixel(center.y - 4.5, ppp)), Pos2::new(cx, snap_to_pixel(center.y + 4.5, ppp))], stroke);
-}
-
-/// Paints a crisp monochrome counter-clockwise reset arrow centered at `center`.
-pub fn paint_reset_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.35, color);
-    let r = 4.6_f32;
-    let steps = 14usize;
-    let start_angle = -std::f32::consts::FRAC_PI_2 - 0.55;
-    let sweep = std::f32::consts::TAU * 0.76;
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let a = start_angle + sweep * (i as f32 / steps as f32);
-        pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
-    }
-    painter.add(PathShape::line(pts, stroke));
-    let tip = Pos2::new(center.x + r * start_angle.cos(), center.y + r * start_angle.sin());
-    painter.line_segment([tip, Pos2::new(tip.x + 3.2, tip.y - 0.6)], stroke);
-    painter.line_segment([tip, Pos2::new(tip.x + 0.5, tip.y + 3.1)], stroke);
 }
 
 /// Safe viewport inset applied by all edge-aware floating menus and popups.

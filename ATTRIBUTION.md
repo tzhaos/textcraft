@@ -21,6 +21,10 @@ Every third-party crate, grammar, font or asset bundled or referenced by TextCra
 | `ignore` / `grep-searcher` | https://crates.io/crates/ignore | `Unlicense OR MIT` | Fast directory traversal and streaming search |
 | `similar` | https://crates.io/crates/similar | `Apache-2.0` | Text diff engine |
 | `notify` | https://crates.io/crates/notify | `CC0-1.0` | Cross-platform filesystem change watcher |
+| `pulldown-cmark` | https://crates.io/crates/pulldown-cmark | `MIT` | CommonMark + GFM + Math + Alerts Markdown parser |
+| `html-escape` | https://crates.io/crates/html-escape | `MIT` | HTML5 named and numeric entity decoder |
+| `image` | https://crates.io/crates/image | `MIT OR Apache-2.0` | Pure-Rust PNG, JPEG, WebP, and GIF image decoding for Markdown preview |
+| `nucleo-matcher` | https://crates.io/crates/nucleo-matcher | `MPL-2.0` | High-performance Unicode fuzzy matcher for Command Palette and Quick Switcher |
 
 ## Iconography
 

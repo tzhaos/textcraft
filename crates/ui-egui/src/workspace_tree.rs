@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::text::TextField;
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 use crate::i18n::tr;
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
@@ -145,10 +146,10 @@ pub fn show_workspace_tree(
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new(root_label).size(12.0).strong().color(palette.text_normal));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if header_icon_btn(ui, "ws_open_dir", paint_folder_icon, tr("Open Folder…"), palette) {
+                if header_icon_btn(ui, "ws_open_dir", LucideIcon::FolderOpen, tr("Open Folder…"), palette) {
                     event = Some(WorkspaceTreeEvent::PickRootFolder);
                 }
-                if state.root.is_some() && header_icon_btn(ui, "ws_refresh", paint_refresh_icon, tr("Refresh Workspace"), palette) {
+                if state.root.is_some() && header_icon_btn(ui, "ws_refresh", LucideIcon::RefreshCw, tr("Refresh Workspace"), palette) {
                     event = Some(WorkspaceTreeEvent::Refresh);
                 }
             });
@@ -175,10 +176,10 @@ pub fn show_workspace_tree_body(
             ui.horizontal(|ui| {
                 ui.label(RichText::new(root_name).size(11.5).strong().color(palette.text_muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if header_icon_btn(ui, "ws_dock_open_dir", paint_folder_icon, tr("Open Folder…"), palette) {
+                    if header_icon_btn(ui, "ws_dock_open_dir", LucideIcon::FolderOpen, tr("Open Folder…"), palette) {
                         event = Some(WorkspaceTreeEvent::PickRootFolder);
                     }
-                    if header_icon_btn(ui, "ws_dock_refresh", paint_refresh_icon, tr("Refresh Workspace"), palette) {
+                    if header_icon_btn(ui, "ws_dock_refresh", LucideIcon::RefreshCw, tr("Refresh Workspace"), palette) {
                         event = Some(WorkspaceTreeEvent::Refresh);
                     }
                 });
@@ -240,10 +241,18 @@ pub fn show_workspace_tree_body(
                 let mid_y = row_rect.center().y;
                 if entry.is_dir {
                     let expanded = state.expanded.contains(&entry.path);
-                    paint_tree_chevron(ui.painter(), Pos2::new(left_x + 4.0, mid_y), expanded, palette.text_muted);
-                    paint_folder_icon(ui.painter(), Pos2::new(left_x + 17.0, mid_y), palette.accent_text);
+                    let chev = if expanded { LucideIcon::ChevronDown } else { LucideIcon::ChevronRight };
+                    paint_lucide_icon(ui.ctx(), ui.painter(), Pos2::new(left_x + 4.0, mid_y), 12.0, chev, palette.text_muted);
+                    paint_lucide_icon(ui.ctx(), ui.painter(), Pos2::new(left_x + 17.0, mid_y), 13.5, LucideIcon::FolderOpen, palette.accent_text);
                 } else {
-                    paint_file_icon(ui.painter(), Pos2::new(left_x + 17.0, mid_y), if is_active { palette.accent_text } else { palette.text_muted });
+                    paint_lucide_icon(
+                        ui.ctx(),
+                        ui.painter(),
+                        Pos2::new(left_x + 17.0, mid_y),
+                        13.5,
+                        LucideIcon::FileText,
+                        if is_active { palette.accent_text } else { palette.text_muted },
+                    );
                 }
                 let label_left = left_x + 28.0;
                 let label_clip = Rect::from_min_max(Pos2::new(label_left, row_rect.min.y), Pos2::new(row_rect.max.x - 4.0, row_rect.max.y));
@@ -293,61 +302,16 @@ fn collect_visible_rows(state: &WorkspaceTreeState, dir: &Path, depth: usize, ne
     }
 }
 
-fn header_icon_btn(ui: &mut Ui, id: &str, paint: fn(&egui::Painter, Pos2, Color32), tooltip: &str, palette: &EditorPalette) -> bool {
+fn header_icon_btn(ui: &mut Ui, id: &str, icon: LucideIcon, tooltip: &str, palette: &EditorPalette) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     if resp.hovered() {
         paint_smooth_rounded_rect(ui.painter(), r, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
     }
     let color = if resp.hovered() { palette.text_normal } else { palette.text_muted };
-    paint(ui.painter(), r.center(), color);
+    paint_lucide_icon(ui.ctx(), ui.painter(), r.center(), 13.5, icon, color);
     let _ = ui.interact(r, ui.make_persistent_id(id), Sense::hover());
     show_codex_tooltip_placed(ui, &resp, tooltip, None, TooltipPlacement::Below, palette);
     resp.clicked()
-}
-
-fn paint_tree_chevron(painter: &egui::Painter, c: Pos2, expanded: bool, color: Color32) {
-    let s = Stroke::new(1.25, color);
-    if expanded {
-        painter.line_segment([Pos2::new(c.x - 2.8, c.y - 1.3), Pos2::new(c.x, c.y + 1.6)], s);
-        painter.line_segment([Pos2::new(c.x, c.y + 1.6), Pos2::new(c.x + 2.8, c.y - 1.3)], s);
-    } else {
-        painter.line_segment([Pos2::new(c.x - 1.3, c.y - 2.8), Pos2::new(c.x + 1.6, c.y)], s);
-        painter.line_segment([Pos2::new(c.x + 1.6, c.y), Pos2::new(c.x - 1.3, c.y + 2.8)], s);
-    }
-}
-
-fn paint_folder_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.25, color);
-    let pts = vec![
-        Pos2::new(c.x - 5.2, c.y - 4.0),
-        Pos2::new(c.x - 1.4, c.y - 4.0),
-        Pos2::new(c.x - 0.2, c.y - 2.6),
-        Pos2::new(c.x + 5.2, c.y - 2.6),
-        Pos2::new(c.x + 5.2, c.y + 4.2),
-        Pos2::new(c.x - 5.2, c.y + 4.2),
-    ];
-    painter.add(egui::epaint::PathShape::closed_line(pts, s));
-}
-
-fn paint_file_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.2, color);
-    let pts = vec![
-        Pos2::new(c.x - 3.8, c.y - 4.8),
-        Pos2::new(c.x + 1.2, c.y - 4.8),
-        Pos2::new(c.x + 3.8, c.y - 2.2),
-        Pos2::new(c.x + 3.8, c.y + 4.8),
-        Pos2::new(c.x - 3.8, c.y + 4.8),
-    ];
-    painter.add(egui::epaint::PathShape::closed_line(pts, s));
-    painter.line_segment([Pos2::new(c.x + 1.2, c.y - 4.8), Pos2::new(c.x + 1.2, c.y - 2.2)], s);
-    painter.line_segment([Pos2::new(c.x + 1.2, c.y - 2.2), Pos2::new(c.x + 3.8, c.y - 2.2)], s);
-}
-
-fn paint_refresh_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.25, color);
-    painter.circle_stroke(c, 4.4, s);
-    painter.line_segment([Pos2::new(c.x + 2.0, c.y - 4.8), Pos2::new(c.x + 4.6, c.y - 3.2)], s);
-    painter.line_segment([Pos2::new(c.x + 4.6, c.y - 3.2), Pos2::new(c.x + 2.4, c.y - 1.2)], s);
 }
 
 #[cfg(test)]

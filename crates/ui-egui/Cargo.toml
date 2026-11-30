@@ -29,8 +29,12 @@ craft-window = { workspace = true }
 dirs = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
+html-escape = { workspace = true }
+image = { workspace = true }
 notify = { workspace = true }
+nucleo-matcher = { workspace = true }
 png = { workspace = true }
+pulldown-cmark = { workspace = true }
 resvg = { workspace = true }
 rfd = { workspace = true }
 ropey = { workspace = true }

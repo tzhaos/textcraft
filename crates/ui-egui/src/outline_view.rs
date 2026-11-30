@@ -26,6 +26,23 @@ pub struct OutlinePanelState {
     items: Vec<OutlineItem>,
 }
 
+impl OutlinePanelState {
+    /// Populates the outline cache directly from an already-parsed Markdown AST (avoiding a
+    /// redundant rope scan whenever `MarkdownWorkbench` has synced this document revision).
+    pub fn sync_from_markdown_headings(&mut self, doc: &Document, headings: &[(usize, u8, String)]) {
+        let key = (doc.id, doc.buffer.revision(), doc.syntax_name.clone());
+        if self.cached_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.items = headings
+            .iter()
+            .take(MAX_OUTLINE_ITEMS)
+            .map(|(line, level, label)| OutlineItem { line: *line, depth: level.saturating_sub(1), kind: OutlineKind::Heading, label: label.clone() })
+            .collect();
+        self.cached_key = Some(key);
+    }
+}
+
 /// Interaction emitted by [`show_outline_panel`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutlinePanelEvent {

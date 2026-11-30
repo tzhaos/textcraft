@@ -9,7 +9,7 @@ use craft_ui::text::TextField;
 use egui::{Align2, Area, CornerRadius, FontId, Frame, Key, Margin, Order, Pos2, ScrollArea, Sense, Shadow, Stroke, Vec2};
 use textcraft_engine::{Document, DocumentId};
 
-use crate::command_palette::fuzzy_score;
+use crate::command_palette::FuzzyScorer;
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
@@ -203,12 +203,13 @@ fn build_candidates(
         return rows;
     }
 
+    let mut scorer = FuzzyScorer::new(trimmed);
     let mut scored: Vec<(i32, usize, CandidateRow)> = rows
         .into_iter()
         .enumerate()
         .filter_map(|(idx, row)| {
-            let title_score = fuzzy_score(trimmed, &row.title).map(|s| s + 40);
-            let full_score = fuzzy_score(trimmed, &format!("{} {}", row.title, row.subtitle));
+            let title_score = scorer.score(&row.title).map(|s| s + 40);
+            let full_score = scorer.score(&format!("{} {}", row.title, row.subtitle));
             let best = match (title_score, full_score) {
                 (Some(a), Some(b)) => a.max(b),
                 (Some(a), None) => a,
