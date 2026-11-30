@@ -5,7 +5,6 @@
 
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ContrastChoice, ModeChoice, Rgba, Size, ThemeId, Variant, builtins};
-use craft_ui::buttons::{Button, FILLED};
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Shade, Text};
 use craft_ui::layout_components::Row;
@@ -19,11 +18,12 @@ use crate::dropdown::show_select_dropdown;
 use crate::editor_view::{CursorStyle, EditorConfig};
 use crate::fonts::available_mono_fonts;
 use crate::i18n::{LanguagePref, tr, tr_fmt};
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::{EditorPalette, blend_rgb, contrast_ink_on};
 use crate::shortcuts::{KeyBinding, KeyCode, KeymapConfig, ShortcutCategory, ShortcutId};
 use crate::storage::{
-    AppPreferences, DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy, ToolbarColorScheme, ToolbarConfig, ToolbarPosition,
-    ToolbarSize, ToolbarVisibility, WorkbenchTier,
+    AppPreferences, DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy, MarkdownStylePreset, ToolbarColorScheme, ToolbarConfig,
+    ToolbarPosition, ToolbarSize, ToolbarVisibility, WorkbenchTier,
 };
 use crate::tooltip::show_codex_tooltip;
 use crate::ui_kit::{UiRadius, UiType, paint_checkmark, paint_minus_icon, paint_plus_icon, paint_reset_icon, paint_smooth_rounded_rect};
@@ -162,6 +162,8 @@ pub enum SettingsAction {
     SetFontFamily(String),
     SetFontSize(f32),
     SetLineHeight(f32),
+    SetMouseWheelZoom(bool),
+    SetMiddleClickResetZoom(bool),
     SetWordWrap(bool),
     SetShowGutter(bool),
     SetRelativeLineNumbers(bool),
@@ -193,6 +195,7 @@ pub enum SettingsAction {
     SetExternalChangePolicy(ExternalChangePolicy),
     SetWorkbenchTier(WorkbenchTier),
     SetToolbarConfig(ToolbarConfig),
+    SetMarkdownStyle(MarkdownStylePreset),
     SetShortcut(ShortcutId, KeyBinding),
     ResetShortcut(ShortcutId),
     ResetAllShortcuts,
@@ -356,7 +359,7 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
     let ppp = ui.ctx().pixels_per_point();
     let icon_cx = snap_to_pixel(item_rect.min.x + SIDEBAR_INSET_X + NAV_ICON_BOX * 0.5, ppp);
     let icon_cy = snap_to_pixel(item_rect.center().y, ppp);
-    paint_nav_icon(ui.painter(), Pos2::new(icon_cx, icon_cy), section, ink);
+    paint_nav_icon(ui.ctx(), ui.painter(), Pos2::new(icon_cx, icon_cy), section, ink);
     ui.painter().text(
         Pos2::new(item_rect.min.x + SIDEBAR_INSET_X + NAV_ICON_BOX + 10.0, item_rect.center().y),
         Align2::LEFT_CENTER,
@@ -370,88 +373,18 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
     ui.add_space(3.0);
 }
 
-/// Draws 5 distinct, optically balanced 12x12 vector monochrome icons strictly locked to one
-/// pixel-snapped bounding grid centered at `c` (zero duplicate glyphs, zero drift).
-fn paint_nav_icon(painter: &egui::Painter, c: Pos2, section: SettingsSection, color: Color32) {
-    let stroke = Stroke::new(1.3, color);
-    let cx = c.x;
-    let cy = c.y;
-    match section {
-        // Appearance: crisp sun with clean separation between core circle and 8 symmetric rays.
-        SettingsSection::Appearance => {
-            painter.circle_stroke(Pos2::new(cx, cy), 2.7, stroke);
-            for &(dx, dy) in &[(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
-                painter.line_segment([Pos2::new(cx + dx * 4.5, cy + dy * 4.5), Pos2::new(cx + dx * 6.0, cy + dy * 6.0)], stroke);
-            }
-            let d0 = 3.25;
-            let d1 = 4.35;
-            for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                painter.line_segment([Pos2::new(cx + sx * d0, cy + sy * d0), Pos2::new(cx + sx * d1, cy + sy * d1)], stroke);
-            }
-        }
-        // Editor: crisp code brackets `</>` spanning the exact 12px icon column.
-        SettingsSection::Editor => {
-            // Left `<`
-            painter.line_segment([Pos2::new(cx - 2.6, cy - 3.6), Pos2::new(cx - 5.8, cy)], stroke);
-            painter.line_segment([Pos2::new(cx - 5.8, cy), Pos2::new(cx - 2.6, cy + 3.6)], stroke);
-            // Center `/`
-            painter.line_segment([Pos2::new(cx + 1.2, cy - 4.6), Pos2::new(cx - 1.2, cy + 4.6)], stroke);
-            // Right `>`
-            painter.line_segment([Pos2::new(cx + 2.6, cy - 3.6), Pos2::new(cx + 5.8, cy)], stroke);
-            painter.line_segment([Pos2::new(cx + 5.8, cy), Pos2::new(cx + 2.6, cy + 3.6)], stroke);
-        }
-        // Toolbar: sleek horizontal pill bar with 3 icon dots inside the exact 12px column.
-        SettingsSection::Toolbar => {
-            let pill = Rect::from_min_max(Pos2::new(cx - 6.0, cy - 3.6), Pos2::new(cx + 6.0, cy + 3.6));
-            painter.rect_stroke(pill, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
-            for &dx in &[-3.2_f32, 0.0, 3.2] {
-                painter.circle_filled(Pos2::new(cx + dx, cy), 1.15, color);
-            }
-        }
-        // Files & Saving: classic folded-corner page (dog-ear at top-right).
-        SettingsSection::Files => {
-            let l = cx - 4.5;
-            let r = cx + 4.5;
-            let t = cy - 5.8;
-            let b = cy + 5.8;
-            let fold = 3.2;
-            let outline = vec![Pos2::new(l, t), Pos2::new(r - fold, t), Pos2::new(r, t + fold), Pos2::new(r, b), Pos2::new(l, b)];
-            painter.add(egui::epaint::PathShape::closed_line(outline, stroke));
-            painter.line_segment([Pos2::new(r - fold, t), Pos2::new(r - fold, t + fold)], stroke);
-            painter.line_segment([Pos2::new(r - fold, t + fold), Pos2::new(r, t + fold)], stroke);
-            painter.line_segment([Pos2::new(l + 2.2, cy + 0.6), Pos2::new(r - 2.2, cy + 0.6)], stroke);
-            painter.line_segment([Pos2::new(l + 2.2, cy + 3.2), Pos2::new(r - 3.4, cy + 3.2)], stroke);
-        }
-        // Workspace: multi-pane split layout frame inside the exact 12px column.
-        SettingsSection::Workspace => {
-            let box_rect = Rect::from_min_max(Pos2::new(cx - 6.0, cy - 5.5), Pos2::new(cx + 6.0, cy + 5.5));
-            painter.rect_stroke(box_rect, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
-            let split_x = cx - 1.0;
-            painter.line_segment([Pos2::new(split_x, box_rect.min.y + 0.8), Pos2::new(split_x, box_rect.max.y - 0.8)], stroke);
-            painter.line_segment([Pos2::new(split_x, cy), Pos2::new(box_rect.max.x - 0.8, cy)], stroke);
-        }
-        // Shortcuts: crisp keyboard outline with two key rows inside the exact 12px column.
-        SettingsSection::Shortcuts => {
-            let kb = Rect::from_min_max(Pos2::new(cx - 6.0, cy - 4.2), Pos2::new(cx + 6.0, cy + 4.2));
-            painter.rect_stroke(kb, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
-            for &kx in &[cx - 3.2, cx, cx + 3.2] {
-                painter.line_segment([Pos2::new(kx - 0.8, cy - 1.4), Pos2::new(kx + 0.8, cy - 1.4)], stroke);
-            }
-            painter.line_segment([Pos2::new(cx - 3.2, cy + 1.6), Pos2::new(cx + 3.2, cy + 1.6)], stroke);
-        }
-        // System & Updates: crisp 2x2 rounded grid strictly matching the 12x12 outer box.
-        SettingsSection::System => {
-            let tiles = [
-                Rect::from_min_max(Pos2::new(cx - 6.0, cy - 6.0), Pos2::new(cx - 1.0, cy - 1.0)),
-                Rect::from_min_max(Pos2::new(cx + 1.0, cy - 6.0), Pos2::new(cx + 6.0, cy - 1.0)),
-                Rect::from_min_max(Pos2::new(cx - 6.0, cy + 1.0), Pos2::new(cx - 1.0, cy + 6.0)),
-                Rect::from_min_max(Pos2::new(cx + 1.0, cy + 1.0), Pos2::new(cx + 6.0, cy + 6.0)),
-            ];
-            for sq in tiles {
-                painter.rect_stroke(sq, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
-            }
-        }
-    }
+/// Paints crisp Lucide 24×24 monochrome icons locked to the Settings sidebar icon column.
+fn paint_nav_icon(ctx: &egui::Context, painter: &egui::Painter, c: Pos2, section: SettingsSection, color: Color32) {
+    let icon = match section {
+        SettingsSection::Appearance => LucideIcon::Sun,
+        SettingsSection::Editor => LucideIcon::CodeXml,
+        SettingsSection::Toolbar => LucideIcon::SlidersHorizontal,
+        SettingsSection::Files => LucideIcon::FileText,
+        SettingsSection::Workspace => LucideIcon::LayoutPanelLeft,
+        SettingsSection::Shortcuts => LucideIcon::Keyboard,
+        SettingsSection::System => LucideIcon::Settings,
+    };
+    paint_lucide_icon(ctx, painter, c, 14.5, icon, color);
 }
 
 fn render_page_title(ui: &mut Ui, title: &str, palette: &EditorPalette) {
@@ -714,8 +647,8 @@ fn render_numeric_stepper(ui: &mut Ui, spec: &StepperSpec<'_>, palette: &EditorP
     ev
 }
 
-/// Renders a unified 28px smooth-corner segmented control for 2–3 mutually exclusive choices,
-/// highlighting the active segment with `palette.accent_solid` + `palette.accent_on_solid`.
+/// Renders a unified 28px smooth-corner segmented control for 2–3 mutually exclusive choices
+/// with clean inner spacing between segments so hovered and active pills never touch.
 fn render_segmented_control(ui: &mut Ui, id_salt: &str, labels: &[&str], current_idx: usize, palette: &EditorPalette) -> Option<usize> {
     let font = UiType::proportional(UiType::STATUS);
     let seg_widths: Vec<f32> = labels
@@ -725,8 +658,10 @@ fn render_segmented_control(ui: &mut Ui, id_salt: &str, labels: &[&str], current
             (text_w + 20.0).max(46.0).round()
         })
         .collect();
-    let pad = 2.0;
-    let total_w: f32 = seg_widths.iter().sum::<f32>() + pad * 2.0;
+    let pad = 3.0;
+    let seg_gap = 4.0;
+    let gaps_total = seg_gap * (labels.len().saturating_sub(1) as f32);
+    let total_w: f32 = seg_widths.iter().sum::<f32>() + pad * 2.0 + gaps_total;
 
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, CONTROL_HEIGHT), Sense::hover());
     if ui.is_sizing_pass() {
@@ -741,7 +676,7 @@ fn render_segmented_control(ui: &mut Ui, id_salt: &str, labels: &[&str], current
     let seg_h = CONTROL_HEIGHT - pad * 2.0;
     for (idx, (&label, &seg_w)) in labels.iter().zip(seg_widths.iter()).enumerate() {
         let seg_rect = Rect::from_min_size(Pos2::new(cur_x, track_rect.min.y + pad), Vec2::new(seg_w, seg_h));
-        cur_x += seg_w;
+        cur_x += seg_w + seg_gap;
 
         let is_selected = idx == current_idx;
         let resp = ui.interact(seg_rect, ui.make_persistent_id((id_salt, idx)), Sense::click());
@@ -766,6 +701,91 @@ fn render_segmented_control(ui: &mut Ui, id_salt: &str, labels: &[&str], current
     }
 
     picked
+}
+
+/// Visual role for unified 28px action buttons inside Settings cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsButtonKind {
+    Primary,
+    Secondary,
+    Ghost,
+}
+
+/// Renders a unified 28px smooth-corner action button matching Settings' steppers, dropdowns,
+/// and segmented controls (`UiRadius::CONTROL`, crisp 1px edge, optically centered CJK/Latin label).
+fn render_settings_button(ui: &mut Ui, id_salt: &str, label: &str, kind: SettingsButtonKind, enabled: bool, palette: &EditorPalette) -> bool {
+    let font = UiType::proportional(UiType::STATUS);
+    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), palette.text_normal).size().x);
+    let btn_w = (text_w + 24.0).max(64.0).round();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, CONTROL_HEIGHT), sense);
+    if ui.is_sizing_pass() {
+        return false;
+    }
+
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let (fill, stroke, ink) = match kind {
+        SettingsButtonKind::Primary => {
+            if !enabled {
+                let muted = blend_rgb(palette.control_fill, palette.card_bg, 0.35);
+                (muted, Stroke::new(1.0, palette.card_divider), palette.gutter_text)
+            } else if pressed {
+                let dark = blend_rgb(palette.accent_solid, Color32::BLACK, 0.14);
+                (dark, Stroke::NONE, palette.accent_on_solid)
+            } else if hovered {
+                let lifted = blend_rgb(palette.accent_solid, Color32::WHITE, if palette.is_dark { 0.10 } else { 0.08 });
+                (lifted, Stroke::NONE, palette.accent_on_solid)
+            } else {
+                (palette.accent_solid, Stroke::NONE, palette.accent_on_solid)
+            }
+        }
+        SettingsButtonKind::Secondary => {
+            if !enabled {
+                (blend_rgb(palette.control_fill, palette.card_bg, 0.45), Stroke::new(1.0, palette.card_divider), palette.gutter_text)
+            } else if pressed {
+                (
+                    blend_rgb(palette.control_hover_fill, palette.text_normal, 0.06),
+                    Stroke::new(1.0, blend_rgb(palette.control_border, palette.text_muted, 0.45)),
+                    palette.text_normal,
+                )
+            } else if hovered {
+                (palette.control_hover_fill, Stroke::new(1.0, blend_rgb(palette.control_border, palette.text_muted, 0.35)), palette.text_normal)
+            } else {
+                (palette.control_fill, Stroke::new(1.0, palette.control_border), palette.text_normal)
+            }
+        }
+        SettingsButtonKind::Ghost => {
+            if !enabled {
+                (Color32::TRANSPARENT, Stroke::new(1.0, palette.card_divider), palette.gutter_text)
+            } else if pressed {
+                (
+                    blend_rgb(palette.control_hover_fill, palette.text_normal, 0.06),
+                    Stroke::new(1.0, blend_rgb(palette.control_border, palette.text_muted, 0.35)),
+                    palette.text_normal,
+                )
+            } else if hovered {
+                (palette.control_hover_fill, Stroke::new(1.0, palette.control_border), palette.text_normal)
+            } else {
+                (Color32::TRANSPARENT, Stroke::new(1.0, palette.card_divider), palette.text_muted)
+            }
+        }
+    };
+
+    let painter = ui.painter();
+    paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, fill, stroke);
+    if enabled && resp.has_focus() {
+        paint_smooth_rounded_rect(painter, rect.expand(1.5), UiRadius::CONTROL + 1.0, Color32::TRANSPARENT, Stroke::new(1.5, palette.accent_solid));
+    }
+    let _ = id_salt;
+    painter.text(rect.center(), Align2::CENTER_CENTER, label, font, ink);
+
+    enabled && (resp.clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))))
 }
 
 /// Renders visual circular color swatches for Accent Color presets with an active accent ring & checkmark.
@@ -1018,50 +1038,83 @@ fn render_toolbar_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pale
         grouped_card(ui, tr("Toolbar Layout & Style"), palette, |ui| {
             let mut first = true;
 
-            let vis_opts = [tr("Markdown Only"), tr("Always"), tr("Hidden")];
+            let md_style_opts = ["GitHub", "Antigravity", tr("Minimal Prose")];
+            let cur_md_style = match snap.prefs.markdown_style {
+                MarkdownStylePreset::GitHub => 0,
+                MarkdownStylePreset::Antigravity => 1,
+                MarkdownStylePreset::MinimalProse => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Markdown Style"),
+                tr("Choose the visual typography and card theme for Markdown Split Preview and Live WYSIWYG."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_md_style", &md_style_opts, cur_md_style, palette) {
+                        let next = match picked {
+                            1 => MarkdownStylePreset::Antigravity,
+                            2 => MarkdownStylePreset::MinimalProse,
+                            _ => MarkdownStylePreset::GitHub,
+                        };
+                        actions.push(SettingsAction::SetMarkdownStyle(next));
+                    }
+                },
+            );
+
+            let vis_opts = [tr("Live Mode Only"), tr("Hidden")];
             let cur_vis = match cfg.visibility {
-                ToolbarVisibility::MarkdownOnly => 0,
-                ToolbarVisibility::Always => 1,
-                ToolbarVisibility::Hidden => 2,
+                ToolbarVisibility::LiveOnly => 0,
+                ToolbarVisibility::Hidden => 1,
             };
             card_setting_row(
                 ui,
                 &mut first,
                 palette,
                 tr("Toolbar Visibility"),
-                tr("Keep plain-text files completely clean by showing the toolbar only on Markdown, or enable it everywhere."),
+                tr("Show the floating toolbar only in Live WYSIWYG mode so plain-text and source editors stay unobstructed."),
                 |ui| {
                     if let Some(picked) = render_segmented_control(ui, "settings_tb_vis", &vis_opts, cur_vis, palette) {
                         cfg.visibility = match picked {
-                            1 => ToolbarVisibility::Always,
-                            2 => ToolbarVisibility::Hidden,
-                            _ => ToolbarVisibility::MarkdownOnly,
+                            1 => ToolbarVisibility::Hidden,
+                            _ => ToolbarVisibility::LiveOnly,
                         };
                         changed = true;
                     }
                 },
             );
 
-            let pos_opts = [tr("Floating Top"), tr("Docked Top"), tr("Floating Bottom")];
+            let pos_opts = [tr("Top"), tr("Bottom"), tr("Left"), tr("Right")];
             let cur_pos = match cfg.position {
                 ToolbarPosition::FloatingTop => 0,
-                ToolbarPosition::DockedTop => 1,
-                ToolbarPosition::FloatingBottom => 2,
+                ToolbarPosition::FloatingBottom => 1,
+                ToolbarPosition::FloatingLeft => 2,
+                ToolbarPosition::FloatingRight => 3,
             };
             card_setting_row(
                 ui,
                 &mut first,
                 palette,
                 tr("Toolbar Position"),
-                tr("Float as a centered rounded pill card at the top or bottom, or dock flush across the top edge."),
+                tr("Float over the Live WYSIWYG canvas at Top, Bottom, Left, or Right; drag its grip handle anywhere to reposition or snap."),
                 |ui| {
+                    // Right-to-left layout: position segmented pill flush right, optional Reset button to its left.
                     if let Some(picked) = render_segmented_control(ui, "settings_tb_pos", &pos_opts, cur_pos, palette) {
                         cfg.position = match picked {
-                            1 => ToolbarPosition::DockedTop,
-                            2 => ToolbarPosition::FloatingBottom,
-                            _ => ToolbarPosition::FloatingTop,
+                            0 => ToolbarPosition::FloatingTop,
+                            2 => ToolbarPosition::FloatingLeft,
+                            3 => ToolbarPosition::FloatingRight,
+                            _ => ToolbarPosition::FloatingBottom,
                         };
+                        cfg.floating_anchor = None;
                         changed = true;
+                    }
+                    if cfg.floating_anchor.is_some() {
+                        ui.add_space(8.0);
+                        if render_settings_button(ui, "settings_tb_reset_pos", tr("Reset Position"), SettingsButtonKind::Ghost, true, palette) {
+                            cfg.floating_anchor = None;
+                            changed = true;
+                        }
                     }
                 },
             );
@@ -1144,18 +1197,6 @@ fn render_toolbar_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pale
                 ui,
                 &mut first,
                 palette,
-                "settings_tb_history",
-                tr("History & Clear Format"),
-                tr("Undo, Redo, and strip Markdown formatting icons."),
-                cfg.show_history,
-            ) {
-                cfg.show_history = v;
-                changed = true;
-            }
-            if let Some(v) = card_switch_row(
-                ui,
-                &mut first,
-                palette,
                 "settings_tb_headings",
                 tr("Headings (H2, H3, Hn)"),
                 tr("Quick heading level buttons and H1–H6 dropdown picker."),
@@ -1170,7 +1211,7 @@ fn render_toolbar_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pale
                 palette,
                 "settings_tb_inline",
                 tr("Inline Formatting"),
-                tr("Bold, Italic, Strikethrough, and Inline Code buttons."),
+                tr("Bold, Italic, Strikethrough, Inline Code, and Clear Formatting buttons."),
                 cfg.show_inline_style,
             ) {
                 cfg.show_inline_style = v;
@@ -1327,7 +1368,29 @@ fn render_display_fluidity_card(ui: &mut Ui, snap: &SettingsSnapshot, filter: &s
 }
 
 fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    let show_typo = matches_filter(filter, &["font", "size", "line height", "typography", "editor", "字体", "字号", "行高", "排版"]);
+    let show_typo = matches_filter(
+        filter,
+        &[
+            "font",
+            "size",
+            "line height",
+            "typography",
+            "editor",
+            "mouse",
+            "wheel",
+            "middle",
+            "zoom",
+            "resize",
+            "字体",
+            "字号",
+            "行高",
+            "排版",
+            "鼠标",
+            "滚轮",
+            "中键",
+            "缩放",
+        ],
+    );
     if show_typo {
         grouped_card(ui, tr("Typography"), palette, |ui| {
             let mut first = true;
@@ -1357,14 +1420,15 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
 
             if matches_filter(filter, &["font size", "zoom", "typography", "editor", "字号", "缩放"]) {
                 let size = snap.editor.font_size;
-                card_setting_row(ui, &mut first, palette, tr("Font Size"), tr("Editor monospace typography size (9–32 pt)."), |ui| {
+                let size_label = if (size - size.round()).abs() < 0.05 { format!("{size:.0} pt") } else { format!("{size:.1} pt") };
+                card_setting_row(ui, &mut first, palette, tr("Font Size"), tr("Editor monospace typography size (10–48 pt, 0.5 pt steps)."), |ui| {
                     let spec = StepperSpec {
                         id_salt: "settings_font_size",
                         label: tr("Font Size"),
-                        display_value: format!("{size:.0} pt"),
-                        value_width: 58.0,
-                        can_dec: size > 9.0 + 0.01,
-                        can_inc: size < 32.0 - 0.01,
+                        display_value: size_label,
+                        value_width: 64.0,
+                        can_dec: size > 10.0 + 0.01,
+                        can_inc: size < 48.0 - 0.01,
                         is_modified: (size - 14.0).abs() > 0.01,
                         dec_tooltip: tr("Decrease Font Size"),
                         dec_shortcut: Some("Ctrl+-"),
@@ -1374,8 +1438,8 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                         reset_shortcut: Some("Ctrl+0"),
                     };
                     match render_numeric_stepper(ui, &spec, palette) {
-                        Some(StepperEvent::Dec) => actions.push(SettingsAction::SetFontSize((size - 1.0).max(9.0))),
-                        Some(StepperEvent::Inc) => actions.push(SettingsAction::SetFontSize((size + 1.0).min(32.0))),
+                        Some(StepperEvent::Dec) => actions.push(SettingsAction::SetFontSize(((size - 0.5) * 2.0).round() / 2.0)),
+                        Some(StepperEvent::Inc) => actions.push(SettingsAction::SetFontSize(((size + 0.5) * 2.0).round() / 2.0)),
                         Some(StepperEvent::Reset) => actions.push(SettingsAction::SetFontSize(14.0)),
                         None => {}
                     }
@@ -1414,6 +1478,34 @@ fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                         }
                     },
                 );
+            }
+
+            if matches_filter(filter, &["mouse", "wheel", "zoom", "resize", "ctrl", "font", "editor", "鼠标", "滚轮", "中键", "缩放", "字号"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_mouse_wheel_zoom",
+                    tr("Mouse Wheel Zoom (Ctrl + Wheel)"),
+                    tr("Hold Ctrl and scroll the mouse wheel over the editor to resize font size."),
+                    snap.prefs.mouse_wheel_zoom,
+                )
+            {
+                actions.push(SettingsAction::SetMouseWheelZoom(on));
+            }
+
+            if matches_filter(filter, &["middle", "click", "reset", "zoom", "mouse", "editor", "中键", "重置", "缩放", "鼠标"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_middle_click_reset_zoom",
+                    tr("Middle-Click Reset Zoom (Ctrl + Middle Click)"),
+                    tr("Press Ctrl + Middle Mouse Button in the editor to reset font size back to 14 pt."),
+                    snap.prefs.middle_click_reset_zoom,
+                )
+            {
+                actions.push(SettingsAction::SetMiddleClickResetZoom(on));
             }
         });
     }
@@ -1904,14 +1996,20 @@ fn render_files_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palett
                     tr("Recent Files History"),
                     tr("Manage the list of recently opened files shown under File -> Open Recent."),
                     |ui| {
-                        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                            let _ = Badge::new(tr_fmt("{count} files", &[("count", &count_s)]))
-                                .variant(Variant::look(Emphasis::Soft, Tone::Neutral))
-                                .show(ui);
-                            if Button::new(tr("Clear Recent")).variant(Variant::GHOST).enabled(snap.recent_files_count > 0).show(ui).clicked() {
-                                actions.push(SettingsAction::ClearRecentFiles);
-                            }
-                        });
+                        if render_settings_button(
+                            ui,
+                            "settings_clear_recent",
+                            tr("Clear Recent"),
+                            SettingsButtonKind::Ghost,
+                            snap.recent_files_count > 0,
+                            palette,
+                        ) {
+                            actions.push(SettingsAction::ClearRecentFiles);
+                        }
+                        ui.add_space(8.0);
+                        let _ = Badge::new(tr_fmt("{count} files", &[("count", &count_s)]))
+                            .variant(Variant::look(Emphasis::Soft, Tone::Neutral))
+                            .show(ui);
                     },
                 );
             }
@@ -2097,18 +2195,23 @@ fn render_shortcuts_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pa
                 tr("Keyboard Shortcuts"),
                 tr("Click any shortcut pill to record a new key combination (Ctrl, Alt, or Function key required)."),
                 |ui| {
-                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                        if custom_count > 0 {
-                            let cnt_s = custom_count.to_string();
-                            let _ = Badge::new(tr_fmt("{count} custom", &[("count", &cnt_s)]))
-                                .variant(Variant::look(Emphasis::Soft, Tone::Info))
-                                .show(ui);
-                        }
-                        if Button::new(tr("Reset All Shortcuts")).variant(Variant::GHOST).enabled(custom_count > 0).show(ui).clicked() {
-                            actions.push(SettingsAction::ResetAllShortcuts);
-                            recording = None;
-                        }
-                    });
+                    if render_settings_button(
+                        ui,
+                        "settings_reset_all_shortcuts",
+                        tr("Reset All Shortcuts"),
+                        SettingsButtonKind::Ghost,
+                        custom_count > 0,
+                        palette,
+                    ) {
+                        actions.push(SettingsAction::ResetAllShortcuts);
+                        recording = None;
+                    }
+                    if custom_count > 0 {
+                        ui.add_space(8.0);
+                        let cnt_s = custom_count.to_string();
+                        let _ =
+                            Badge::new(tr_fmt("{count} custom", &[("count", &cnt_s)])).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
+                    }
                 },
             );
         });
@@ -2239,20 +2342,27 @@ fn render_system_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                     tr("Registration"),
                     tr("Register or cleanly remove only TextCraft's per-user registry keys."),
                     |ui| {
-                        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                            let register_variant = if is_registered { FILLED } else { Variant::PRIMARY };
-                            let register_label = if is_registered {
-                                tr_fmt("Re-register \"{label}\"", &[("label", DEFAULT_CONTEXT_MENU_LABEL)])
-                            } else {
-                                tr_fmt("Register \"{label}\"", &[("label", DEFAULT_CONTEXT_MENU_LABEL)])
-                            };
-                            if Button::new(register_label).variant(register_variant).show(ui).clicked() {
-                                actions.push(SettingsAction::RegisterShellContextMenu);
-                            }
-                            if Button::new(tr("Unregister")).variant(Variant::GHOST).enabled(is_registered).show(ui).clicked() {
-                                actions.push(SettingsAction::UnregisterShellContextMenu);
-                            }
-                        });
+                        // Right-to-left layout: Unregister on far right, Register/Re-register to its left.
+                        if render_settings_button(
+                            ui,
+                            "settings_shell_unregister",
+                            tr("Unregister"),
+                            SettingsButtonKind::Ghost,
+                            is_registered,
+                            palette,
+                        ) {
+                            actions.push(SettingsAction::UnregisterShellContextMenu);
+                        }
+                        ui.add_space(8.0);
+                        let register_kind = if is_registered { SettingsButtonKind::Secondary } else { SettingsButtonKind::Primary };
+                        let register_label = if is_registered {
+                            tr_fmt("Re-register \"{label}\"", &[("label", DEFAULT_CONTEXT_MENU_LABEL)])
+                        } else {
+                            tr_fmt("Register \"{label}\"", &[("label", DEFAULT_CONTEXT_MENU_LABEL)])
+                        };
+                        if render_settings_button(ui, "settings_shell_register", &register_label, register_kind, true, palette) {
+                            actions.push(SettingsAction::RegisterShellContextMenu);
+                        }
                     },
                 );
             }
@@ -2294,12 +2404,18 @@ fn render_system_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                     tr("Application Updates"),
                     tr("Checks official GitHub Releases (tzhaos/textcraft) with SHA-256 verification."),
                     |ui| {
-                        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                            let _ = Badge::new(ver_label.clone()).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
-                            if Button::new(tr("Check for Updates…")).variant(FILLED).show(ui).clicked() {
-                                actions.push(SettingsAction::CheckForUpdatesNow);
-                            }
-                        });
+                        if render_settings_button(
+                            ui,
+                            "settings_check_updates",
+                            tr("Check for Updates…"),
+                            SettingsButtonKind::Secondary,
+                            true,
+                            palette,
+                        ) {
+                            actions.push(SettingsAction::CheckForUpdatesNow);
+                        }
+                        ui.add_space(8.0);
+                        let _ = Badge::new(ver_label.clone()).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
                     },
                 );
             }
@@ -2328,19 +2444,25 @@ fn render_system_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palet
                     tr("Reset All Settings"),
                     tr("Restore typography, editor guides, file defaults, and workspace preferences to factory values."),
                     |ui| {
-                        let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                            if armed {
-                                if Button::new(tr("Confirm Reset")).variant(Variant::PRIMARY).show(ui).clicked() {
-                                    actions.push(SettingsAction::ResetAllSettings);
-                                    armed = false;
-                                }
-                                if Button::new(tr("Cancel")).variant(Variant::GHOST).show(ui).clicked() {
-                                    armed = false;
-                                }
-                            } else if Button::new(tr("Reset Defaults")).variant(Variant::GHOST).show(ui).clicked() {
-                                armed = true;
+                        if armed {
+                            if render_settings_button(ui, "settings_reset_cancel", tr("Cancel"), SettingsButtonKind::Ghost, true, palette) {
+                                armed = false;
                             }
-                        });
+                            ui.add_space(8.0);
+                            if render_settings_button(ui, "settings_reset_confirm", tr("Confirm Reset"), SettingsButtonKind::Primary, true, palette) {
+                                actions.push(SettingsAction::ResetAllSettings);
+                                armed = false;
+                            }
+                        } else if render_settings_button(
+                            ui,
+                            "settings_reset_defaults",
+                            tr("Reset Defaults"),
+                            SettingsButtonKind::Secondary,
+                            true,
+                            palette,
+                        ) {
+                            armed = true;
+                        }
                     },
                 );
                 ui.ctx().data_mut(|d| d.insert_temp(armed_id, armed));

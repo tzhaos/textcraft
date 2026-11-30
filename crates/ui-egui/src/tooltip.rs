@@ -27,6 +27,8 @@ pub enum TooltipPlacement {
     Above,
     /// Prefers to the right of the button (vertically centered), flipping left when near the right edge.
     Right,
+    /// Prefers to the left of the button (vertically centered), flipping right when near the left edge.
+    Left,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -228,6 +230,18 @@ pub(crate) fn compute_clamped_position(anchor: Rect, pill_size: Vec2, screen: Re
                 left_x
             } else {
                 right_x
+            };
+            (x, anchor.center().y - pill_size.y * 0.5)
+        }
+        TooltipPlacement::Left => {
+            let left_x = anchor.min.x - ANCHOR_GAP - 2.0 - pill_size.x;
+            let right_x = anchor.max.x + ANCHOR_GAP + 2.0;
+            let x = if left_x >= min_x {
+                left_x
+            } else if right_x + pill_size.x + EDGE_MARGIN <= screen.max.x {
+                right_x
+            } else {
+                left_x
             };
             (x, anchor.center().y - pill_size.y * 0.5)
         }

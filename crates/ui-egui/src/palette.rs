@@ -321,11 +321,14 @@ impl EditorPalette {
         visuals.override_text_color = Some(self.text_normal);
         visuals.selection.bg_fill = self.selection_bg;
         visuals.selection.stroke = Stroke::new(1.0, self.caret);
-        // Scrollbar and raw egui widget handles need opaque neutral grays (not low-alpha state.hover
-        // tints, which turn dark/black over a dark scrollbar track on hover).
-        let scroll_inactive = opaque_blend(self.text_muted, self.editor_bg, if self.is_dark { 0.34 } else { 0.32 });
-        let scroll_hovered = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.50 } else { 0.46 });
-        let scroll_active = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.68 } else { 0.62 });
+        // Scrollbar and raw egui widget handles need opaque theme-derived tones so resting,
+        // hovered, and dragged states stay crisp in both Light and Dark themes.
+        let scroll_inactive = opaque_blend(self.text_muted, self.editor_bg, if self.is_dark { 0.36 } else { 0.34 });
+        let scroll_hovered_base = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.56 } else { 0.50 });
+        let scroll_hovered = blend_rgb(scroll_hovered_base, self.accent_solid, 0.14);
+        let scroll_active_base = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.68 } else { 0.62 });
+        let scroll_active = blend_rgb(scroll_active_base, self.accent_solid, 0.38);
+        let scroll_pill_radius = egui::CornerRadius::same(6);
 
         visuals.widgets.noninteractive.bg_fill = self.chrome_bg;
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_normal);
@@ -333,13 +336,49 @@ impl EditorPalette {
         visuals.widgets.inactive.bg_fill = scroll_inactive;
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_normal);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
+        visuals.widgets.inactive.corner_radius = scroll_pill_radius;
         visuals.widgets.hovered.bg_fill = scroll_hovered;
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_normal);
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, scroll_hovered);
+        visuals.widgets.hovered.corner_radius = scroll_pill_radius;
         visuals.widgets.active.bg_fill = scroll_active;
         visuals.widgets.active.fg_stroke = Stroke::new(1.0, self.text_normal);
         visuals.widgets.active.bg_stroke = Stroke::new(1.0, self.caret);
+        visuals.widgets.active.corner_radius = scroll_pill_radius;
         ctx.set_visuals(visuals);
+
+        let scroll_style = Self::scrollbar_style();
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |style| {
+                style.spacing.scroll = scroll_style;
+            });
+        }
+    }
+
+    /// Refined overlay scrollbar geometry and opacity shared by vertical and horizontal scrollbars.
+    ///
+    /// Uses `foreground_color = false` so handles respect the theme-blended `bg_fill` tokens
+    /// rather than harsh pure-black/white `fg_stroke`, keeps a legible 5px resting thumb, and
+    /// provides a generous 13px hover trigger zone & expanded drag target.
+    #[must_use]
+    pub fn scrollbar_style() -> egui::style::ScrollStyle {
+        egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 13.0,
+            handle_min_length: 36.0,
+            bar_inner_margin: 3.0,
+            bar_outer_margin: 2.0,
+            floating_width: 5.0,
+            floating_allocated_width: 0.0,
+            foreground_color: false,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.08,
+            interact_background_opacity: 0.45,
+            dormant_handle_opacity: 0.48,
+            active_handle_opacity: 0.72,
+            interact_handle_opacity: 1.0,
+            ..egui::style::ScrollStyle::floating()
+        }
     }
 
     /// Maps a [`HighlightRole`] to its theme-resolved [`Color32`].

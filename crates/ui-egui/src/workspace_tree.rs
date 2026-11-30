@@ -130,8 +130,8 @@ pub fn show_workspace_tree(
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0.0, palette.gutter_bg);
 
-    // Header strip with root name + crisp vector Open Folder & Refresh icons.
-    let header_h = 30.0;
+    // Header strip (32px, pixel-aligned with TAB_BAR_HEIGHT) with root name + Open Folder & Refresh icons.
+    let header_h = 32.0;
     let (header_rect, _) = ui.allocate_exact_size(Vec2::new(rect.width(), header_h), Sense::hover());
     ui.painter().rect_filled(header_rect, 0.0, palette.chrome_bg);
     ui.painter().line_segment(
@@ -154,6 +154,37 @@ pub fn show_workspace_tree(
             });
         });
     });
+
+    if let Some(ev) = show_workspace_tree_body(ui, state, active_file, palette) {
+        event = Some(ev);
+    }
+    event
+}
+
+/// Renders ONLY the workspace folder toolbar + file list body (used inside the Visual Studio dock container).
+pub fn show_workspace_tree_body(
+    ui: &mut Ui,
+    state: &mut WorkspaceTreeState,
+    active_file: Option<&Path>,
+    palette: &EditorPalette,
+) -> Option<WorkspaceTreeEvent> {
+    let mut event = None;
+    if let Some(root) = &state.root {
+        let root_name = root.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| tr("Workspace"));
+        Frame::NONE.inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(root_name).size(11.5).strong().color(palette.text_muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if header_icon_btn(ui, "ws_dock_open_dir", paint_folder_icon, tr("Open Folder…"), palette) {
+                        event = Some(WorkspaceTreeEvent::PickRootFolder);
+                    }
+                    if header_icon_btn(ui, "ws_dock_refresh", paint_refresh_icon, tr("Refresh Workspace"), palette) {
+                        event = Some(WorkspaceTreeEvent::Refresh);
+                    }
+                });
+            });
+        });
+    }
 
     if state.root.is_none() {
         Frame::NONE.inner_margin(Margin::symmetric(14, 24)).show(ui, |ui| {

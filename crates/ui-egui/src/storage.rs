@@ -142,6 +142,10 @@ pub struct AppPreferences {
     pub smooth_scrolling: bool,
     /// Snap text rows, carets, borders, and 1px hairlines to the physical pixel grid at every DPI.
     pub pixel_sharp_rendering: bool,
+    /// Allow `Ctrl + Mouse Wheel` to resize the editor font size.
+    pub mouse_wheel_zoom: bool,
+    /// Allow `Ctrl + Middle Click` inside the editor to reset font size to 14 pt.
+    pub middle_click_reset_zoom: bool,
     /// Automatically colorize columns in `.csv` and `.tsv` files using 7 theme-harmonious hues.
     pub rainbow_csv_enabled: bool,
     /// Active progressive capability tier (`Minimal`, `Standard`, or `Workspace`).
@@ -150,6 +154,226 @@ pub struct AppPreferences {
     pub last_workspace_root: Option<PathBuf>,
     /// Customizable floating/docked icon toolbar preferences.
     pub toolbar: ToolbarConfig,
+    /// Visual typography & card rendering preset for Markdown Preview / Live WYSIWYG.
+    pub markdown_style: MarkdownStylePreset,
+    /// Visual Studio-style 4-edge dockable, auto-hide, and floating tool-window layout.
+    pub dock: DockLayoutConfig,
+}
+
+/// Visual rendering style preset for Markdown Preview and Live WYSIWYG.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MarkdownStylePreset {
+    /// Clean GitHub-style documentation rendering (crisp H1/H2 rules, full grid tables, blue links, GitHub callouts).
+    #[default]
+    GitHub,
+    /// Editorial card aesthetic with indigo accents, elevated soft cards, and airy spacing.
+    Antigravity,
+    /// Minimal distraction-free prose writing aesthetic with understated borders and generous rhythm.
+    MinimalProse,
+}
+
+/// Built-in dockable tool windows participating in the 4-edge Visual Studio docking system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DockPanelId {
+    /// Workspace file browser tree.
+    Explorer,
+    /// Workspace & document search results panel.
+    Search,
+    /// Single-file Document Outline (headings / symbols).
+    Outline,
+    /// Active document Bookmarks navigator.
+    Bookmarks,
+}
+
+impl DockPanelId {
+    /// Complete panel list in canonical default order.
+    pub const ALL: &'static [Self] = &[Self::Explorer, Self::Search, Self::Outline, Self::Bookmarks];
+}
+
+/// Which workspace edge hosts a docked or auto-hidden tool window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DockEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DockEdge {
+    /// All four dockable workspace edges.
+    pub const ALL: &'static [Self] = &[Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    /// Returns `true` for Left / Right vertical sidebars.
+    #[must_use]
+    pub const fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// Visual Studio-style tool window presentation mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockPanelMode {
+    /// Pinned open in its dock edge, pushing the editor with a draggable splitter.
+    #[default]
+    Docked,
+    /// Collapsed onto its edge rail; clicking its tab opens an overlay flyout without pushing editor text.
+    AutoHide,
+    /// Detached draggable & resizable floating tool window over the workspace.
+    Floating,
+}
+
+/// Persisted placement & sizing state for one dockable tool window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockPanelState {
+    pub id: DockPanelId,
+    pub edge: DockEdge,
+    pub order: u8,
+    pub mode: DockPanelMode,
+    /// For `Floating` mode: whether the floating window is currently open.
+    pub float_open: bool,
+    /// Screen-relative floating window rect `[x, y, w, h]` in logical points.
+    pub float_rect: [i16; 4],
+}
+
+impl Default for DockPanelState {
+    fn default() -> Self {
+        Self {
+            id: DockPanelId::Outline,
+            edge: DockEdge::Right,
+            order: 0,
+            mode: DockPanelMode::Docked,
+            float_open: false,
+            float_rect: [160, 120, 320, 420],
+        }
+    }
+}
+
+/// Persisted Visual Studio-grade 4-edge docking, auto-hide, and floating layout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockLayoutConfig {
+    /// Placement metadata for every dockable tool window.
+    pub panels: Vec<DockPanelState>,
+    /// Currently expanded docked panel on the Left edge (`None` = collapsed to vertical rail).
+    pub active_left: Option<DockPanelId>,
+    /// Currently expanded docked panel on the Right edge (`None` = collapsed to vertical rail).
+    pub active_right: Option<DockPanelId>,
+    /// Currently expanded docked panel on the Top edge (`None` = collapsed to top bar).
+    pub active_top: Option<DockPanelId>,
+    /// Currently expanded docked panel on the Bottom edge (`None` = collapsed to bottom bar).
+    pub active_bottom: Option<DockPanelId>,
+    /// Width of the docked Left panel body in logical points.
+    pub left_width: u16,
+    /// Width of the docked Right panel body in logical points.
+    pub right_width: u16,
+    /// Height of the docked Top panel body in logical points.
+    pub top_height: u16,
+    /// Height of the docked Bottom panel body in logical points.
+    pub bottom_height: u16,
+}
+
+impl Default for DockLayoutConfig {
+    fn default() -> Self {
+        Self {
+            panels: vec![
+                DockPanelState {
+                    id: DockPanelId::Explorer,
+                    edge: DockEdge::Left,
+                    order: 0,
+                    mode: DockPanelMode::Docked,
+                    float_open: false,
+                    float_rect: [120, 110, 300, 440],
+                },
+                DockPanelState {
+                    id: DockPanelId::Search,
+                    edge: DockEdge::Left,
+                    order: 1,
+                    mode: DockPanelMode::Docked,
+                    float_open: false,
+                    float_rect: [150, 140, 340, 420],
+                },
+                DockPanelState {
+                    id: DockPanelId::Outline,
+                    edge: DockEdge::Right,
+                    order: 0,
+                    mode: DockPanelMode::Docked,
+                    float_open: false,
+                    float_rect: [520, 110, 300, 440],
+                },
+                DockPanelState {
+                    id: DockPanelId::Bookmarks,
+                    edge: DockEdge::Right,
+                    order: 1,
+                    mode: DockPanelMode::Docked,
+                    float_open: false,
+                    float_rect: [550, 140, 300, 380],
+                },
+            ],
+            active_left: None,
+            active_right: None,
+            active_top: None,
+            active_bottom: None,
+            left_width: 244,
+            right_width: 248,
+            top_height: 180,
+            bottom_height: 196,
+        }
+    }
+}
+
+impl DockLayoutConfig {
+    /// Ensures all built-in panels exist in `self.panels` (forward-compatible with older `settings.toml`).
+    pub fn ensure_all_panels(&mut self) {
+        let defaults = Self::default();
+        for def in defaults.panels {
+            if !self.panels.iter().any(|p| p.id == def.id) {
+                self.panels.push(def);
+            }
+        }
+    }
+
+    /// Returns the currently expanded docked panel on `edge`, if any.
+    #[must_use]
+    pub const fn active_on(&self, edge: DockEdge) -> Option<DockPanelId> {
+        match edge {
+            DockEdge::Left => self.active_left,
+            DockEdge::Right => self.active_right,
+            DockEdge::Top => self.active_top,
+            DockEdge::Bottom => self.active_bottom,
+        }
+    }
+
+    /// Mutable slot for the expanded docked panel on `edge`.
+    pub fn active_on_mut(&mut self, edge: DockEdge) -> &mut Option<DockPanelId> {
+        match edge {
+            DockEdge::Left => &mut self.active_left,
+            DockEdge::Right => &mut self.active_right,
+            DockEdge::Top => &mut self.active_top,
+            DockEdge::Bottom => &mut self.active_bottom,
+        }
+    }
+
+    /// Current pixel extent (`width` for Left/Right, `height` for Top/Bottom) of `edge`.
+    #[must_use]
+    pub const fn extent_of(&self, edge: DockEdge) -> f32 {
+        match edge {
+            DockEdge::Left => self.left_width as f32,
+            DockEdge::Right => self.right_width as f32,
+            DockEdge::Top => self.top_height as f32,
+            DockEdge::Bottom => self.bottom_height as f32,
+        }
+    }
+
+    /// Sets the clamped pixel extent of `edge`.
+    pub fn set_extent_of(&mut self, edge: DockEdge, value: f32) {
+        match edge {
+            DockEdge::Left => self.left_width = value.clamp(160.0, 440.0).round() as u16,
+            DockEdge::Right => self.right_width = value.clamp(160.0, 440.0).round() as u16,
+            DockEdge::Top => self.top_height = value.clamp(110.0, 360.0).round() as u16,
+            DockEdge::Bottom => self.bottom_height = value.clamp(110.0, 360.0).round() as u16,
+        }
+    }
 }
 
 /// Progressive on-demand capability tier controlling loaded subsystems and UI density.
@@ -164,15 +388,14 @@ pub enum WorkbenchTier {
     Workspace,
 }
 
-/// When the customizable icon toolbar is displayed.
+/// When the customizable floating toolbar is displayed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolbarVisibility {
-    /// Show automatically only on Markdown documents (zero UI clutter & zero overhead on `.txt`).
+    /// Show only in Markdown Live WYSIWYG mode, keeping source & plain-text editors unobstructed.
     #[default]
-    MarkdownOnly,
-    /// Show across all documents (adapting buttons cleanly between plain-text and Markdown).
-    Always,
-    /// Hide the toolbar completely.
+    #[serde(alias = "MarkdownOnly", alias = "Always")]
+    LiveOnly,
+    /// Hide the floating toolbar completely.
     Hidden,
 }
 
@@ -196,27 +419,38 @@ impl ToolbarSize {
         }
     }
 
-    /// Vector icon optical size in points.
+    /// Vector icon optical size in points (tuned for Lucide's 24×24 viewBox grid).
     #[must_use]
     pub const fn icon_px(self) -> f32 {
         match self {
-            Self::Compact => 13.0,
-            Self::Standard => 14.5,
-            Self::Relaxed => 16.0,
+            Self::Compact => 14.5,
+            Self::Standard => 16.0,
+            Self::Relaxed => 17.5,
         }
     }
 }
 
-/// Placement mode of the customizable toolbar.
+/// Placement mode of the customizable floating toolbar inside the Live WYSIWYG canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolbarPosition {
-    /// Centered rounded floating pill card at the top of the editor (reference aesthetic).
-    #[default]
+    /// Horizontal rounded floating pill anchored near the top of the Live WYSIWYG canvas.
+    #[serde(alias = "DockedTop")]
     FloatingTop,
-    /// Full-width docked strip anchored seamlessly at the top.
-    DockedTop,
-    /// Centered rounded floating pill card near the bottom above the status bar.
+    /// Horizontal rounded floating pill anchored near the bottom of the Live WYSIWYG canvas.
+    #[default]
     FloatingBottom,
+    /// Vertical rounded floating pill anchored along the left edge of the Live WYSIWYG canvas.
+    FloatingLeft,
+    /// Vertical rounded floating pill anchored along the right edge of the Live WYSIWYG canvas.
+    FloatingRight,
+}
+
+impl ToolbarPosition {
+    /// Returns `true` for vertical side-docked toolbar orientations (`FloatingLeft` / `FloatingRight`).
+    #[must_use]
+    pub const fn is_vertical(self) -> bool {
+        matches!(self, Self::FloatingLeft | Self::FloatingRight)
+    }
 }
 
 /// Color styling scheme for toolbar icons and active states.
@@ -238,6 +472,9 @@ pub struct ToolbarConfig {
     pub visibility: ToolbarVisibility,
     pub size: ToolbarSize,
     pub position: ToolbarPosition,
+    /// Optional user-dragged normalized anchor (`0..=1000` permille of canvas `[x, y]`).
+    /// `None` keeps the toolbar magnetically snapped to `position` (Top, Bottom, Left, or Right).
+    pub floating_anchor: Option<[u16; 2]>,
     pub color_scheme: ToolbarColorScheme,
     pub show_history: bool,
     pub show_headings: bool,
@@ -250,9 +487,10 @@ pub struct ToolbarConfig {
 impl Default for ToolbarConfig {
     fn default() -> Self {
         Self {
-            visibility: ToolbarVisibility::MarkdownOnly,
+            visibility: ToolbarVisibility::LiveOnly,
             size: ToolbarSize::Standard,
-            position: ToolbarPosition::FloatingTop,
+            position: ToolbarPosition::FloatingBottom,
+            floating_anchor: None,
             color_scheme: ToolbarColorScheme::Monochrome,
             show_history: true,
             show_headings: true,
@@ -283,10 +521,14 @@ impl Default for AppPreferences {
             refresh_rate_mode: RefreshRateMode::Adaptive,
             smooth_scrolling: true,
             pixel_sharp_rendering: true,
+            mouse_wheel_zoom: true,
+            middle_click_reset_zoom: true,
             rainbow_csv_enabled: true,
             workbench_tier: WorkbenchTier::Standard,
             last_workspace_root: None,
             toolbar: ToolbarConfig::default(),
+            markdown_style: MarkdownStylePreset::GitHub,
+            dock: DockLayoutConfig::default(),
         }
     }
 }
@@ -442,7 +684,7 @@ impl PersistedSettings {
     #[must_use]
     pub fn to_editor_config(&self) -> EditorConfig {
         EditorConfig {
-            font_size: self.font_size.clamp(9.0, 32.0),
+            font_size: self.font_size.clamp(10.0, 48.0),
             line_height_scale: self.line_height_scale.clamp(1.15, 2.2),
             font_revision: 0,
             show_whitespace: self.show_whitespace,

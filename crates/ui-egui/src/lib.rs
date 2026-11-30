@@ -11,10 +11,12 @@ pub mod context_menus;
 pub mod diagnostics;
 pub mod diff_view;
 pub mod display;
+pub mod dock;
 pub mod dropdown;
 pub mod editor_view;
 pub mod fonts;
 pub mod i18n;
+pub mod icons;
 pub mod live_filter;
 pub mod markdown;
 pub mod menu_bar;
@@ -79,6 +81,11 @@ use crate::context_menus::{EditorContextAction, TabBarContextAction, TabContextA
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::display::DisplayTelemetry;
+use crate::dock::{
+    DockAction, DockPanelContainerSpec, DockRuntimeState, compute_dock_rects, render_dock_rails, reveal_panel, show_auto_hide_flyout,
+    show_bookmarks_panel_body, show_dock_edge_splitter, show_dock_panel_container, show_dock_search_panel_body, show_floating_dock_windows,
+    toggle_panel, update_and_paint_dock_drag,
+};
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
 use crate::live_filter::{LiveFilterEvent, LiveFilterState, show_live_filter_bar};
@@ -86,7 +93,7 @@ use crate::markdown::parser::toggle_task_checkbox_in_line;
 use crate::markdown::{MarkdownFormatAction, MarkdownViewMode, MarkdownWorkbench, MarkdownWorkbenchEvent, apply_format_to_selection};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
 use crate::notifications::{NotificationActionId, NotificationCenter};
-use crate::outline_view::{OutlinePanelEvent, OutlinePanelState, show_outline_panel};
+use crate::outline_view::{OutlinePanelEvent, OutlinePanelState, show_outline_panel_body};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, SearchCompareContext, SearchStudioTab,
@@ -99,21 +106,23 @@ use crate::settings_view::{
 use crate::shortcuts::{KeymapConfig, ShortcutContext};
 use crate::single_instance::SingleInstanceServer;
 use crate::split::{
-    PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, TAB_BAR_HEIGHT, show_active_tab_bar_only, show_split_workspace,
+    PaneId, SplitDirection, SplitRenderContext, SplitUiEvent, SplitWorkspace, TAB_BAR_HEIGHT, show_active_editor_body_only, show_active_tab_bar_only,
+    show_split_workspace,
 };
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, notification_bell_rect, show_status_bar};
 use crate::storage::{
-    AppPreferences, AsyncPersistenceActor, ExternalChangePolicy, PersistedSettings, SuiteThemeBridge, ToolbarConfig, ToolbarPosition, WorkbenchTier,
-    default_file_state_path, default_macro_path, default_session_path, default_settings_path, load_persisted_settings,
+    AppPreferences, AsyncPersistenceActor, DockEdge, DockPanelId, DockPanelMode, ExternalChangePolicy, PersistedSettings, SuiteThemeBridge,
+    ToolbarConfig, WorkbenchTier, default_file_state_path, default_macro_path, default_session_path, default_settings_path, load_persisted_settings,
     load_persisted_settings_with_recovery, record_recent_file,
 };
 use crate::toolbar::{
-    PaneViewControlEvent, PaneViewControlsSnapshot, ToolbarEvent, ToolbarStateSnapshot, should_show_toolbar, show_modern_toolbar, toolbar_band_height,
+    ToolbarEvent, ToolbarStateSnapshot, WorkbenchViewControlEvent, WorkbenchViewControlsSnapshot, should_show_toolbar, show_floating_toolbar,
+    show_titlebar_workbench_controls,
 };
 use crate::updater::AppUpdater;
 use crate::watcher::FileWatcher;
 use crate::workers::{ASYNC_DIFF_THRESHOLD_BYTES, ASYNC_OPEN_THRESHOLD_BYTES, ASYNC_SEARCH_THRESHOLD_BYTES, AsyncSearchRequest, BackgroundWorkers};
-use crate::workspace_tree::{WorkspaceTreeEvent, WorkspaceTreeState, show_workspace_tree};
+use crate::workspace_tree::{WorkspaceTreeEvent, WorkspaceTreeState, show_workspace_tree_body};
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
 pub const APP_ID: &str = "io.github.tzhaos.textcraft";
@@ -314,6 +323,11 @@ pub struct TextCraftApp {
     workspace_tree: Option<Box<WorkspaceTreeState>>,
     quick_switcher: QuickSwitcherState,
     mru_tabs: Vec<DocumentId>,
+    zoom_wheel_accum: f32,
+    /// User-resizable left/right split ratio for Markdown Split Preview (`0.22..=0.78`, default `0.50`).
+    md_split_ratio: f32,
+    /// Ephemeral Visual Studio 4-edge dock drag / auto-hide flyout runtime state.
+    dock_runtime: DockRuntimeState,
 }
 
 impl TextCraftApp {
@@ -354,7 +368,8 @@ impl TextCraftApp {
         crate::i18n::set_language_pref(persisted.language_pref());
         let editor_config = persisted.to_editor_config();
         env.density = persisted.density();
-        let prefs = persisted.prefs;
+        let mut prefs = persisted.prefs;
+        prefs.dock.ensure_all_panels();
         let keymap = persisted.keymap.clone();
         let font_family = persisted.font_family.clone();
         let accent_preset = persisted.accent_preset.clone();
@@ -481,7 +496,44 @@ impl TextCraftApp {
             workspace_tree,
             quick_switcher: QuickSwitcherState::default(),
             mru_tabs: vec![initial_doc],
+            zoom_wheel_accum: 0.0,
+            md_split_ratio: 0.50,
+            dock_runtime: DockRuntimeState::default(),
         }
+    }
+
+    fn is_dock_panel_visible(&self, panel: DockPanelId) -> bool {
+        if self.prefs.workbench_tier == WorkbenchTier::Minimal {
+            return false;
+        }
+        let Some(st) = self.prefs.dock.panels.iter().find(|p| p.id == panel) else {
+            return false;
+        };
+        match st.mode {
+            DockPanelMode::Floating => st.float_open,
+            DockPanelMode::AutoHide => self.dock_runtime.flyout == Some((st.edge, panel)),
+            DockPanelMode::Docked => self.prefs.dock.active_on(st.edge) == Some(panel),
+        }
+    }
+
+    fn active_markdown_mode(&self) -> MarkdownViewMode {
+        if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
+            return MarkdownViewMode::Source;
+        }
+        let Some(doc) = self.engine.active_document() else {
+            return MarkdownViewMode::Source;
+        };
+        self.markdown.as_deref().map_or(MarkdownViewMode::Source, |m| m.mode_for(doc.id))
+    }
+
+    fn active_has_markdown_controls(&self) -> bool {
+        if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
+            return false;
+        }
+        let Some(doc) = self.engine.active_document() else {
+            return false;
+        };
+        self.markdown.as_deref().map_or_else(|| MarkdownWorkbench::is_markdown_doc(doc), |m| m.has_controls_for(doc))
     }
 
     /// Returns a snapshot of the current [`RootEnv`] for automation drivers.
@@ -619,25 +671,28 @@ impl TextCraftApp {
 
     /// Toggles Markdown Split Preview and Single-File Outline panes during headless screenshot automation.
     pub fn set_preview_and_outline_for_automation(&mut self, preview: bool, outline: bool) {
-        if preview {
-            let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-            md.mode = MarkdownViewMode::Split;
-        } else if let Some(md) = self.markdown.as_mut() {
-            md.mode = MarkdownViewMode::Source;
+        if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
+            if preview {
+                let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+                md.set_mode_for(doc_id, MarkdownViewMode::Split);
+            } else if let Some(md) = self.markdown.as_mut() {
+                md.set_mode_for(doc_id, MarkdownViewMode::Source);
+            }
         }
         if outline {
-            let panel = self.outline.get_or_insert_with(|| Box::new(OutlinePanelState::default()));
-            panel.open = true;
-        } else {
-            self.outline = None;
+            reveal_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Outline);
+        } else if self.is_dock_panel_visible(DockPanelId::Outline) {
+            toggle_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Outline);
         }
     }
 
     /// Switches Markdown mode (`Source`, `Split`, `Live`) during headless screenshot automation.
     pub fn set_markdown_mode_for_automation(&mut self, mode: MarkdownViewMode, focus_mode: bool) {
-        let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-        md.mode = mode;
-        md.focus_mode = focus_mode;
+        if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
+            let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            md.set_mode_for(doc_id, mode);
+            md.focus_mode = focus_mode;
+        }
     }
 
     /// Switches the progressive on-demand workbench tier during headless screenshot automation.
@@ -685,6 +740,7 @@ impl TextCraftApp {
                         tree.set_root(dir);
                     }
                 }
+                reveal_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Explorer);
             }
         }
         self.status_note.clear();
@@ -696,12 +752,8 @@ impl TextCraftApp {
             self.status_note = tr("Switch to Standard or Workspace mode for Document Outline").to_owned();
             return;
         }
-        if self.outline.as_deref().is_some_and(|o| o.open) {
-            self.outline = None;
-        } else {
-            let panel = self.outline.get_or_insert_with(|| Box::new(OutlinePanelState::default()));
-            panel.open = true;
-        }
+        toggle_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Outline);
+        self.settings_dirty = true;
     }
 
     /// Convenience constructor opening `initial_files` with default session persistence enabled.
@@ -1461,6 +1513,7 @@ impl TextCraftApp {
         if is_recording_shortcut(ctx) {
             return;
         }
+        self.handle_mouse_wheel_zoom(ctx);
         let pressed: Vec<(Key, egui::Modifiers)> = ctx.input(|i| {
             i.events
                 .iter()
@@ -1490,6 +1543,40 @@ impl TextCraftApp {
             if let Some(action) = self.keymap.resolve(key, modifiers, sctx) {
                 self.apply_menu_action(ctx, action);
             }
+        }
+    }
+
+    fn handle_mouse_wheel_zoom(&mut self, ctx: &egui::Context) {
+        if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
+            self.zoom_wheel_accum = 0.0;
+            return;
+        }
+        let (zoom_delta, ctrl_middle_clicked) = ctx.input(|i| {
+            let cmd = i.modifiers.ctrl || i.modifiers.command;
+            let middle = cmd && i.pointer.button_clicked(egui::PointerButton::Middle);
+            (i.zoom_delta(), middle)
+        });
+        if self.prefs.middle_click_reset_zoom && ctrl_middle_clicked {
+            self.zoom_wheel_accum = 0.0;
+            if (self.editor_config.font_size - DEFAULT_FONT_SIZE).abs() > 0.01 {
+                self.editor_config.font_size = DEFAULT_FONT_SIZE;
+                self.settings_dirty = true;
+                self.status_note = tr("Zoom reset to 100% (14 pt)").to_owned();
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if !self.prefs.mouse_wheel_zoom {
+            self.zoom_wheel_accum = 0.0;
+            return;
+        }
+        if let Some(next_pt) = accumulate_zoom_wheel_step(self.editor_config.font_size, &mut self.zoom_wheel_accum, zoom_delta) {
+            self.editor_config.font_size = next_pt;
+            self.settings_dirty = true;
+            let pct = ((next_pt / DEFAULT_FONT_SIZE) * 100.0).round() as u32;
+            let pt_s = if (next_pt - next_pt.round()).abs() < 0.05 { format!("{next_pt:.0}") } else { format!("{next_pt:.1}") };
+            self.status_note = format!("{pct}% ({pt_s} pt)");
+            ctx.request_repaint();
         }
     }
 
@@ -1618,16 +1705,23 @@ impl TextCraftApp {
             }
             MenuAction::ToggleOutline => self.toggle_outline(),
             MenuAction::ToggleMarkdownPreview => {
-                let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                md.mode = if md.mode == MarkdownViewMode::Split { MarkdownViewMode::Source } else { MarkdownViewMode::Split };
-                md.clear_live_edit();
+                if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
+                    let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+                    let next = if md.mode_for(doc_id) == MarkdownViewMode::Split { MarkdownViewMode::Source } else { MarkdownViewMode::Split };
+                    md.set_mode_for(doc_id, next);
+                }
             }
             MenuAction::ToggleMarkdownLive => {
-                let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                md.mode = if md.mode == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live };
-                if md.mode != MarkdownViewMode::Live {
-                    md.clear_live_edit();
+                if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
+                    let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+                    let next = if md.mode_for(doc_id) == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live };
+                    md.set_mode_for(doc_id, next);
                 }
+            }
+            MenuAction::SetMarkdownStyle(style) => {
+                self.prefs.markdown_style = style;
+                self.settings_dirty = true;
+                ctx.request_repaint();
             }
             MenuAction::ToggleRainbowCsv => {
                 self.prefs.rainbow_csv_enabled = !self.prefs.rainbow_csv_enabled;
@@ -1666,15 +1760,15 @@ impl TextCraftApp {
                 self.status_note = String::from("Closed diff viewer");
             }
             MenuAction::ZoomIn => {
-                self.editor_config.font_size = (self.editor_config.font_size + 1.0).min(32.0);
+                self.editor_config.font_size = (((self.editor_config.font_size + FONT_ZOOM_STEP) * 2.0).round() / 2.0).min(MAX_FONT_SIZE);
                 self.settings_dirty = true;
             }
             MenuAction::ZoomOut => {
-                self.editor_config.font_size = (self.editor_config.font_size - 1.0).max(9.0);
+                self.editor_config.font_size = (((self.editor_config.font_size - FONT_ZOOM_STEP) * 2.0).round() / 2.0).max(MIN_FONT_SIZE);
                 self.settings_dirty = true;
             }
             MenuAction::ZoomReset => {
-                self.editor_config.font_size = 14.0;
+                self.editor_config.font_size = DEFAULT_FONT_SIZE;
                 self.settings_dirty = true;
             }
             MenuAction::SetMode(mode) => self.set_suite_mode(ctx, mode),
@@ -2077,6 +2171,11 @@ impl TextCraftApp {
                 self.prefs.toolbar = cfg;
                 self.settings_dirty = true;
             }
+            SettingsAction::SetMarkdownStyle(style) => {
+                self.prefs.markdown_style = style;
+                self.settings_dirty = true;
+                ctx.request_repaint();
+            }
             SettingsAction::SetUiScale(scale) => {
                 self.prefs.ui_scale = scale;
                 self.settings_dirty = true;
@@ -2108,11 +2207,19 @@ impl TextCraftApp {
                 ctx.request_repaint();
             }
             SettingsAction::SetFontSize(size) => {
-                self.editor_config.font_size = size.clamp(9.0, 32.0);
+                self.editor_config.font_size = ((size * 2.0).round() / 2.0).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
                 self.settings_dirty = true;
             }
             SettingsAction::SetLineHeight(scale) => {
                 self.editor_config.line_height_scale = scale.clamp(1.15, 2.2);
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetMouseWheelZoom(on) => {
+                self.prefs.mouse_wheel_zoom = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetMiddleClickResetZoom(on) => {
+                self.prefs.middle_click_reset_zoom = on;
                 self.settings_dirty = true;
             }
             SettingsAction::SetWordWrap(on) => {
@@ -2337,6 +2444,9 @@ impl TextCraftApp {
 
     fn force_close_tab(&mut self, pane: PaneId, doc_id: DocumentId) {
         if self.split.close_tab_in_pane(pane, doc_id) {
+            if let Some(md) = self.markdown.as_mut() {
+                md.remove_doc(doc_id);
+            }
             if let Some(index) = self.doc_index(doc_id) {
                 self.run_command(Command::CloseTab { index });
             }
@@ -2368,6 +2478,19 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
     let active_doc_id = active_doc.map(|d| d.id);
     let other_tabs: Vec<(DocumentId, String)> =
         app.engine.documents().iter().filter(|d| Some(d.id) != active_doc_id).map(|d| (d.id, d.title.clone())).collect();
+    let is_settings = app.split.active_doc_id() == Some(SETTINGS_DOC_ID);
+    let active_md_mode = app.active_markdown_mode();
+    let show_md_modes = app.active_has_markdown_controls();
+    let outline_visible = app.is_dock_panel_visible(DockPanelId::Outline);
+    let workbench_controls = (!is_settings && app.diff_session.is_none()).then_some(WorkbenchViewControlsSnapshot {
+        show_md_modes,
+        md_mode: active_md_mode,
+        focus_mode: app.markdown.as_deref().is_some_and(|m| m.focus_mode),
+        show_outline_btn: app.prefs.workbench_tier != WorkbenchTier::Minimal,
+        outline_open: outline_visible,
+    });
+    let mut view_ctrl_event: Option<WorkbenchViewControlEvent> = None;
+
     let menus = build_top_menus(&MenuBarSnapshot {
         read_only: active_doc.is_some_and(|d| d.read_only),
         follow_tail: active_doc.is_some_and(|d| d.follow_tail),
@@ -2384,9 +2507,10 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
         macro_recording: app.macro_recorder.is_recording(),
         has_macro: app.macro_recorder.has_macro(),
         live_filter_open: app.live_filter.open,
-        outline_open: app.outline.as_deref().is_some_and(|o| o.open),
-        markdown_preview_open: app.markdown.as_deref().is_some_and(|m| m.mode == MarkdownViewMode::Split),
-        markdown_live_open: app.markdown.as_deref().is_some_and(|m| m.mode == MarkdownViewMode::Live),
+        outline_open: outline_visible,
+        markdown_preview_open: active_md_mode == MarkdownViewMode::Split,
+        markdown_live_open: active_md_mode == MarkdownViewMode::Live,
+        markdown_style: app.prefs.markdown_style,
         rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
         workbench_tier: app.prefs.workbench_tier,
     });
@@ -2406,11 +2530,19 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
             if let Some(manager) = &managed_by {
                 let _ = Text::new(tr_fmt("Managed by {manager}", &[("manager", manager)])).shade(Shade::Faint).show(ui);
             }
+            if let Some(ctrl) = workbench_controls
+                && let Some(ev) = show_titlebar_workbench_controls(ui, bar_center_y, &ctrl, &palette)
+            {
+                view_ctrl_event = Some(ev);
+            }
         },
     );
 
     if let Some(action) = chosen_action {
         app.apply_menu_action(&ctx, action);
+    }
+    if let Some(ev) = view_ctrl_event {
+        handle_workbench_view_control(app, ev);
     }
     if out.close_requested {
         app.persist_state_now();
@@ -2446,7 +2578,6 @@ fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         notification_drawer_open: app.notifications.is_drawer_open(),
         active_task_progress: app.notifications.active_progress(),
         workbench_tier: app.prefs.workbench_tier,
-        md_stats: if MarkdownWorkbench::is_markdown_doc(doc) { app.markdown.as_deref().map(MarkdownWorkbench::stats) } else { None },
     };
 
     if let Some(event) = show_status_bar(ui, &snap, &palette) {
@@ -2529,19 +2660,19 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     show_external_change_banner(ui, app);
 
     let egui_ctx = ui.ctx().clone();
-    let is_settings_active = app.split.active_doc_id() == Some(SETTINGS_DOC_ID);
-    let active_is_md = !is_settings_active && app.engine.active_document().is_some_and(MarkdownWorkbench::is_markdown_doc);
-    let any_open_md = app.engine.documents().iter().any(MarkdownWorkbench::is_markdown_doc);
-    let explicit_md_open = app.markdown.as_deref().is_some_and(|m| m.mode != MarkdownViewMode::Source);
+    let active_has_md = app.active_has_markdown_controls();
+    let any_md_doc = app
+        .engine
+        .documents()
+        .iter()
+        .any(|d| app.markdown.as_deref().map_or_else(|| MarkdownWorkbench::is_markdown_doc(d), |m| m.has_controls_for(d)));
 
     // On-demand lazy activation & automatic reclamation: zero Markdown RAM when no `.md` tabs exist.
-    if !any_open_md && !explicit_md_open {
+    if !any_md_doc {
         if let Some(mut md) = app.markdown.take() {
             md.evict_caches();
         }
-    } else if (active_is_md || explicit_md_open)
-        && let Some(doc) = app.engine.active_document()
-    {
+    } else if active_has_md && let Some(doc) = app.engine.active_document() {
         let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
         md.ensure_synced(&egui_ctx, doc);
     }
@@ -2604,7 +2735,6 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
             }
             SplitUiEvent::Settings(action) => app.apply_settings_action(&egui_ctx, action),
             SplitUiEvent::Toolbar(ev) => handle_toolbar_event(app, &egui_ctx, ev),
-            SplitUiEvent::PaneViewControl(ev) => handle_pane_view_control(app, ev),
         }
     }
 }
@@ -2737,31 +2867,60 @@ fn apply_tab_bar_context_action(app: &mut TextCraftApp, ctx: &egui::Context, act
 
 fn handle_toolbar_event(app: &mut TextCraftApp, ctx: &egui::Context, ev: ToolbarEvent) {
     match ev {
-        ToolbarEvent::Undo => app.run_command(Command::Undo),
-        ToolbarEvent::Redo => app.run_command(Command::Redo),
         ToolbarEvent::MarkdownFormat(act) => app.apply_markdown_format(act),
-        ToolbarEvent::OpenFind => app.open_find_with_selection(false),
-        ToolbarEvent::ToggleLiveFilter => app.apply_menu_action(ctx, MenuAction::ToggleLiveFilter),
-        ToolbarEvent::ToggleWordWrap => app.apply_menu_action(ctx, MenuAction::ToggleWordWrap),
+        ToolbarEvent::MoveToolbar { position, floating_anchor } => {
+            app.prefs.toolbar.position = position;
+            app.prefs.toolbar.floating_anchor = floating_anchor;
+            app.settings_dirty = true;
+            ctx.request_repaint();
+        }
     }
 }
 
-fn handle_pane_view_control(app: &mut TextCraftApp, ev: PaneViewControlEvent) {
+fn handle_workbench_view_control(app: &mut TextCraftApp, ev: WorkbenchViewControlEvent) {
     match ev {
-        PaneViewControlEvent::SetMarkdownMode(mode) => {
-            let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-            md.mode = mode;
-            if mode != MarkdownViewMode::Live {
-                md.clear_live_edit();
+        WorkbenchViewControlEvent::SetMarkdownMode(mode) => {
+            if let Some(doc_id) = app.engine.active_document().map(|d| d.id) {
+                let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+                md.set_mode_for(doc_id, mode);
             }
         }
-        PaneViewControlEvent::ToggleFocusMode => {
+        WorkbenchViewControlEvent::ToggleFocusMode => {
             if let Some(md) = app.markdown.as_mut() {
                 md.focus_mode = !md.focus_mode;
             }
         }
-        PaneViewControlEvent::ToggleOutline => app.toggle_outline(),
+        WorkbenchViewControlEvent::ToggleOutline => app.toggle_outline(),
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VerticalSplitterEvent {
+    Drag(f32),
+    Reset,
+}
+
+/// Interactive vertical column splitter: crisp 1px hairline at rest, 2px accent bar on hover/drag,
+/// generous 8px hit target, horizontal resize cursor, and double-click to reset width/ratio.
+fn show_vertical_splitter(ui: &mut Ui, id_salt: &str, x: f32, top_y: f32, bottom_y: f32, palette: &EditorPalette) -> Option<VerticalSplitterEvent> {
+    let hit = egui::Rect::from_min_max(egui::pos2(x - 4.0, top_y), egui::pos2(x + 4.0, bottom_y));
+    let resp = ui.interact(hit, ui.make_persistent_id(id_salt), egui::Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let stroke = if active { egui::Stroke::new(2.0, palette.accent_solid) } else { egui::Stroke::new(1.0, palette.gutter_divider) };
+    ui.painter().line_segment([egui::pos2(x, top_y), egui::pos2(x, bottom_y)], stroke);
+    if resp.double_clicked() {
+        return Some(VerticalSplitterEvent::Reset);
+    }
+    if resp.dragged() {
+        let dx = resp.drag_delta().x;
+        if dx.abs() > 0.01 {
+            return Some(VerticalSplitterEvent::Drag(dx));
+        }
+    }
+    None
 }
 
 fn render_live_wysiwyg_body(
@@ -2773,39 +2932,83 @@ fn render_live_wysiwyg_body(
     events: &mut Vec<SplitUiEvent>,
     md_events: &mut Vec<MarkdownWorkbenchEvent>,
 ) {
-    let (canvas_rect, tb_slot) = split_editable_toolbar_rect(body_rect, toolbar_snap);
-    if let Some((tb_rect, tb_snap)) = tb_slot
-        && tb_snap.config.position != ToolbarPosition::FloatingBottom
-        && let Some(ev) = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(tb_rect).id_salt("textcraft_live_tb_top"), |ui| {
-                ui.set_clip_rect(tb_rect);
-                show_modern_toolbar(ui, &tb_snap, palette)
-            })
-            .inner
-    {
-        events.push(SplitUiEvent::Toolbar(ev));
-    }
+    let toolbar_dock = toolbar_snap.and_then(|s| s.config.floating_anchor.is_none().then_some(s.config.position));
+    let md_style = app.prefs.markdown_style;
     if let Some(doc) = app.engine.active_document()
         && let Some(md) = app.markdown.as_mut()
     {
         let evs = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(canvas_rect).id_salt("textcraft_markdown_live_pane"), |ui| {
-                ui.set_clip_rect(canvas_rect);
-                md.show_live_wysiwyg(ui, doc, palette)
+            .scope_builder(egui::UiBuilder::new().max_rect(body_rect).id_salt("textcraft_markdown_live_pane"), |ui| {
+                ui.set_clip_rect(body_rect);
+                md.show_live_wysiwyg(ui, doc, app.editor_config.font_size, md_style, toolbar_dock, palette)
             })
             .inner;
         md_events.extend(evs);
     }
-    if let Some((tb_rect, tb_snap)) = tb_slot
-        && tb_snap.config.position == ToolbarPosition::FloatingBottom
-        && let Some(ev) = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(tb_rect).id_salt("textcraft_live_tb_bot"), |ui| {
-                ui.set_clip_rect(tb_rect);
-                show_modern_toolbar(ui, &tb_snap, palette)
-            })
-            .inner
+    if let Some(tb_snap) = toolbar_snap
+        && let Some(ev) = show_floating_toolbar(ui, body_rect, &tb_snap, palette)
     {
         events.push(SplitUiEvent::Toolbar(ev));
+    }
+}
+
+fn render_dock_panel_body(
+    ui: &mut Ui,
+    panel: DockPanelId,
+    app: &mut TextCraftApp,
+    palette: &EditorPalette,
+    tree_event: &mut Option<WorkspaceTreeEvent>,
+    dock_actions: &mut Vec<DockAction>,
+) {
+    match panel {
+        DockPanelId::Explorer => {
+            let active_path = app.engine.active_document().and_then(|d| d.path.clone());
+            let tree = app.workspace_tree.get_or_insert_with(|| Box::new(WorkspaceTreeState::default()));
+            if tree.root.is_none()
+                && let Some(seed) = app
+                    .prefs
+                    .last_workspace_root
+                    .clone()
+                    .filter(|p| p.is_dir())
+                    .or_else(|| active_path.as_deref().and_then(std::path::Path::parent).map(PathBuf::from))
+            {
+                tree.set_root(seed);
+            }
+            if let Some(ev) = show_workspace_tree_body(ui, tree, active_path.as_deref(), palette) {
+                *tree_event = Some(ev);
+            }
+        }
+        DockPanelId::Outline => {
+            if let Some(doc) = app.engine.active_document() {
+                let outline = app.outline.get_or_insert_with(|| Box::new(OutlinePanelState::default()));
+                outline.open = true;
+                let active_line = doc.buffer.char_to_position(doc.buffer.selections().primary().head).map_or(0, |p| p.line);
+                if let Some(OutlinePanelEvent::JumpToLine(line)) = show_outline_panel_body(ui, outline, doc, active_line, palette) {
+                    dock_actions.push(DockAction::JumpToLine(line));
+                }
+            }
+        }
+        DockPanelId::Bookmarks => {
+            if let Some(doc) = app.engine.active_document()
+                && let Some(act) = show_bookmarks_panel_body(ui, doc, palette)
+            {
+                dock_actions.push(act);
+            }
+        }
+        DockPanelId::Search => {
+            if app.find_in_files.directory.trim().is_empty()
+                && let Some(dir) = app
+                    .workspace_tree
+                    .as_deref()
+                    .and_then(|t| t.root.clone())
+                    .or_else(|| app.engine.active_document().and_then(|d| d.path.as_deref()).and_then(std::path::Path::parent).map(PathBuf::from))
+            {
+                app.find_in_files.directory = dir.display().to_string();
+            }
+            if let Some(act) = show_dock_search_panel_body(ui, &mut app.find_in_files, palette) {
+                dock_actions.push(act);
+            }
+        }
     }
 }
 
@@ -2817,64 +3020,37 @@ fn render_workspace_with_side_panes(
     shell_status: ShellIntegrationStatus,
 ) -> Vec<SplitUiEvent> {
     let egui_ctx = ui.ctx().clone();
-    let mut jump_line_req: Option<usize> = None;
     let mut md_events: Vec<MarkdownWorkbenchEvent> = Vec::new();
     let mut tree_event: Option<WorkspaceTreeEvent> = None;
+    let mut dock_actions: Vec<DockAction> = Vec::new();
     let total_rect = ui.available_rect_before_wrap();
+    if ui.is_sizing_pass() {
+        let _ = ui.allocate_rect(total_rect, egui::Sense::hover());
+        return Vec::new();
+    }
 
     let is_settings = app.split.active_doc_id() == Some(SETTINGS_DOC_ID);
-    let active_is_md = !is_settings && app.engine.active_document().is_some_and(MarkdownWorkbench::is_markdown_doc);
     let active_read_only = app.engine.active_document().is_some_and(|d| d.read_only);
-    let explicit_md = app.markdown.as_deref().is_some_and(|m| m.mode != MarkdownViewMode::Source);
-    let md_mode = app
-        .markdown
-        .as_deref()
-        .map_or(MarkdownViewMode::Source, |m| if active_is_md || m.mode != MarkdownViewMode::Source { m.mode } else { MarkdownViewMode::Source });
+    let md_mode = app.active_markdown_mode();
+    let md_style = app.prefs.markdown_style;
     let show_live = md_mode == MarkdownViewMode::Live && !is_settings;
     let show_split_preview = md_mode == MarkdownViewMode::Split && !is_settings;
 
-    let toolbar_snap =
-        (!is_settings && !active_read_only && should_show_toolbar(app.prefs.toolbar, active_is_md, explicit_md)).then_some(ToolbarStateSnapshot {
-            config: app.prefs.toolbar,
-            is_markdown: active_is_md || explicit_md,
-            word_wrap: app.editor_config.word_wrap,
-            live_filter_open: app.live_filter.open,
-            allow_filter: app.prefs.workbench_tier != WorkbenchTier::Minimal,
-        });
-    let pane_controls = (!is_settings).then_some(PaneViewControlsSnapshot {
-        show_md_modes: active_is_md || explicit_md,
-        md_mode,
-        focus_mode: app.markdown.as_deref().is_some_and(|m| m.focus_mode),
-        show_outline_btn: app.prefs.workbench_tier != WorkbenchTier::Minimal,
-        outline_open: app.outline.as_deref().is_some_and(|o| o.open),
-    });
+    let toolbar_snap = (show_live && !active_read_only && should_show_toolbar(app.prefs.toolbar, show_live))
+        .then_some(ToolbarStateSnapshot { config: app.prefs.toolbar });
 
-    let show_tree = app.prefs.workbench_tier == WorkbenchTier::Workspace;
-    let show_outline = app.prefs.workbench_tier != WorkbenchTier::Minimal && app.outline.as_deref().is_some_and(|o| o.open);
-    let tree_w = if show_tree { 228.0_f32.min(total_rect.width() * 0.28).max(168.0) } else { 0.0 };
-    let outline_w = if show_outline { 244.0_f32.min(total_rect.width() * 0.30).max(160.0) } else { 0.0 };
-    let rem_after_sides = (total_rect.width() - tree_w - outline_w).max(200.0);
-    let preview_w = if show_split_preview { (rem_after_sides * 0.46).clamp(240.0, 660.0) } else { 0.0 };
-    let primary_w = (total_rect.width() - tree_w - outline_w - preview_w).max(160.0);
+    let rails_visible = app.prefs.workbench_tier != WorkbenchTier::Minimal;
+    let mut dock_layout = app.prefs.dock.clone();
+    let mut dock_runtime = std::mem::take(&mut app.dock_runtime);
+    let mut dock_dirty = false;
 
-    if show_tree && tree_w > 0.0 {
-        let tree_rect = egui::Rect::from_min_size(total_rect.min, egui::Vec2::new(tree_w, total_rect.height()));
-        let active_path = app.engine.active_document().and_then(|d| d.path.clone());
-        let tree = app.workspace_tree.get_or_insert_with(|| Box::new(WorkspaceTreeState::default()));
-        tree_event = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(tree_rect).id_salt("textcraft_workspace_tree_pane"), |ui| {
-                ui.set_clip_rect(tree_rect);
-                show_workspace_tree(ui, tree, active_path.as_deref(), palette)
-            })
-            .inner;
-        ui.painter().line_segment(
-            [egui::pos2(tree_rect.max.x, total_rect.min.y), egui::pos2(tree_rect.max.x, total_rect.max.y)],
-            egui::Stroke::new(1.0, palette.gutter_divider),
-        );
+    let dock_rects = compute_dock_rects(total_rect, &dock_layout, rails_visible);
+    if rails_visible && render_dock_rails(ui, &dock_rects, &mut dock_layout, &mut dock_runtime, palette) {
+        dock_dirty = true;
     }
 
-    let primary_rect =
-        egui::Rect::from_min_size(egui::pos2(total_rect.min.x + tree_w, total_rect.min.y), egui::Vec2::new(primary_w, total_rect.height()));
+    let center_rect = dock_rects.center_rect;
+    let center_w = center_rect.width().max(1.0);
     let live_filter = search_doc_id.and_then(|id| app.live_filter.active_lines_for(id).map(|lines| (id, lines)));
     let split_ctx = SplitRenderContext {
         documents: app.engine.documents(),
@@ -2885,8 +3061,6 @@ fn render_workspace_with_side_panes(
         search_doc_id,
         live_filter,
         rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
-        toolbar: toolbar_snap,
-        pane_controls,
         settings: SettingsSnapshot {
             active_section: app.settings_section,
             language: crate::i18n::language_pref(),
@@ -2906,66 +3080,124 @@ fn render_workspace_with_side_panes(
         },
     };
 
+    let mut md_split_ev: Option<VerticalSplitterEvent> = None;
     let mut events = if show_live {
-        let tab_rect = egui::Rect::from_min_size(primary_rect.min, egui::Vec2::new(primary_rect.width(), TAB_BAR_HEIGHT.min(primary_rect.height())));
+        let tab_rect = egui::Rect::from_min_size(center_rect.min, egui::Vec2::new(center_rect.width(), TAB_BAR_HEIGHT.min(center_rect.height())));
         show_active_tab_bar_only(ui, tab_rect, &mut app.split, &split_ctx)
+    } else if show_split_preview && !app.split.is_split() {
+        let tab_rect = egui::Rect::from_min_size(center_rect.min, egui::Vec2::new(center_rect.width(), TAB_BAR_HEIGHT.min(center_rect.height())));
+        let mut evs = show_active_tab_bar_only(ui, tab_rect, &mut app.split, &split_ctx);
+        let body_rect =
+            egui::Rect::from_min_max(egui::pos2(center_rect.min.x, (center_rect.min.y + TAB_BAR_HEIGHT).min(center_rect.max.y)), center_rect.max);
+        let left_w = (body_rect.width() * app.md_split_ratio.clamp(0.22, 0.78)).round().clamp(160.0, (body_rect.width() - 180.0).max(160.0));
+        let left_rect = egui::Rect::from_min_size(body_rect.min, egui::Vec2::new(left_w, body_rect.height()));
+        let preview_rect = egui::Rect::from_min_max(egui::pos2(left_rect.max.x, body_rect.min.y), body_rect.max);
+
+        evs.extend(show_active_editor_body_only(ui, left_rect, &mut app.split, &split_ctx));
+        if let Some(doc) = app.engine.active_document()
+            && let Some(md) = app.markdown.as_mut()
+        {
+            let prev_evs = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
+                    ui.set_clip_rect(preview_rect);
+                    md.show_split_preview(ui, doc, app.editor_config.font_size, md_style, palette)
+                })
+                .inner;
+            md_events.extend(prev_evs);
+        }
+        md_split_ev = show_vertical_splitter(ui, "textcraft_md_split_divider", left_rect.max.x, body_rect.min.y, body_rect.max.y, palette);
+        evs
+    } else if show_split_preview {
+        let left_w = (center_rect.width() * app.md_split_ratio.clamp(0.22, 0.78)).round().clamp(180.0, (center_rect.width() - 200.0).max(180.0));
+        let left_rect = egui::Rect::from_min_size(center_rect.min, egui::Vec2::new(left_w, center_rect.height()));
+        let preview_rect = egui::Rect::from_min_max(egui::pos2(left_rect.max.x, center_rect.min.y), center_rect.max);
+        let evs = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(left_rect).id_salt("textcraft_main_split_pane"), |ui| {
+                ui.set_clip_rect(left_rect);
+                show_split_workspace(ui, &mut app.split, &split_ctx)
+            })
+            .inner;
+        if let Some(doc) = app.engine.active_document()
+            && let Some(md) = app.markdown.as_mut()
+        {
+            let prev_evs = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
+                    ui.set_clip_rect(preview_rect);
+                    md.show_split_preview(ui, doc, app.editor_config.font_size, md_style, palette)
+                })
+                .inner;
+            md_events.extend(prev_evs);
+        }
+        md_split_ev = show_vertical_splitter(ui, "textcraft_md_split_divider", left_rect.max.x, center_rect.min.y, center_rect.max.y, palette);
+        evs
     } else {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(primary_rect).id_salt("textcraft_main_split_pane"), |ui| {
-            ui.set_clip_rect(primary_rect);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(center_rect).id_salt("textcraft_main_split_pane"), |ui| {
+            ui.set_clip_rect(center_rect);
             show_split_workspace(ui, &mut app.split, &split_ctx)
         })
         .inner
     };
 
+    if let Some(ev) = md_split_ev {
+        match ev {
+            VerticalSplitterEvent::Drag(dx) => {
+                app.md_split_ratio = (app.md_split_ratio + dx / center_w).clamp(0.22, 0.78);
+            }
+            VerticalSplitterEvent::Reset => app.md_split_ratio = 0.50,
+        }
+    }
+
     if show_live {
         let body_rect =
-            egui::Rect::from_min_max(egui::pos2(primary_rect.min.x, (primary_rect.min.y + TAB_BAR_HEIGHT).min(primary_rect.max.y)), primary_rect.max);
+            egui::Rect::from_min_max(egui::pos2(center_rect.min.x, (center_rect.min.y + TAB_BAR_HEIGHT).min(center_rect.max.y)), center_rect.max);
         render_live_wysiwyg_body(ui, body_rect, app, toolbar_snap, palette, &mut events, &mut md_events);
     }
 
-    let mut right_cursor_x = primary_rect.max.x;
-    if show_split_preview && preview_w > 0.0 {
-        let preview_rect = egui::Rect::from_min_size(egui::pos2(right_cursor_x, total_rect.min.y), egui::Vec2::new(preview_w, total_rect.height()));
-        ui.painter().line_segment(
-            [egui::pos2(right_cursor_x, total_rect.min.y), egui::pos2(right_cursor_x, total_rect.max.y)],
-            egui::Stroke::new(1.0, palette.gutter_divider),
-        );
-        if let Some(doc) = app.engine.active_document()
-            && let Some(md) = app.markdown.as_mut()
-        {
-            let evs = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
-                    ui.set_clip_rect(preview_rect);
-                    md.show_split_preview(ui, doc, palette)
-                })
-                .inner;
-            md_events.extend(evs);
-        }
-        right_cursor_x = preview_rect.max.x;
-    }
-
-    if show_outline && outline_w > 0.0 {
-        let outline_rect = egui::Rect::from_min_size(egui::pos2(right_cursor_x, total_rect.min.y), egui::Vec2::new(outline_w, total_rect.height()));
-        ui.painter().line_segment(
-            [egui::pos2(right_cursor_x, total_rect.min.y), egui::pos2(right_cursor_x, total_rect.max.y)],
-            egui::Stroke::new(1.0, palette.gutter_divider),
-        );
-        if let Some(doc) = app.engine.active_document()
-            && let Some(outline) = app.outline.as_mut()
-        {
-            let active_line = doc.buffer.char_to_position(doc.buffer.selections().primary().head).map_or(0, |p| p.line);
-            let ev = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(outline_rect).id_salt("textcraft_outline_drawer_pane"), |ui| {
-                    ui.set_clip_rect(outline_rect);
-                    show_outline_panel(ui, outline, doc, active_line, palette)
-                })
-                .inner;
-            match ev {
-                Some(OutlinePanelEvent::JumpToLine(line)) => jump_line_req = Some(line),
-                Some(OutlinePanelEvent::Close) => app.outline = None,
-                None => {}
+    // Render pinned Visual Studio docked panels on Left, Right, Top, and Bottom + interactive splitters.
+    for (edge, maybe_panel) in [
+        (DockEdge::Left, dock_rects.left_panel),
+        (DockEdge::Right, dock_rects.right_panel),
+        (DockEdge::Top, dock_rects.top_panel),
+        (DockEdge::Bottom, dock_rects.bottom_panel),
+    ] {
+        if let Some((panel_rect, panel_id)) = maybe_panel {
+            if show_dock_panel_container(
+                ui,
+                DockPanelContainerSpec { rect: panel_rect, edge: Some(edge), active_panel: panel_id },
+                &mut dock_layout,
+                &mut dock_runtime,
+                palette,
+                |ui, _| render_dock_panel_body(ui, panel_id, app, palette, &mut tree_event, &mut dock_actions),
+            ) {
+                dock_dirty = true;
+            }
+            if show_dock_edge_splitter(ui, edge, panel_rect, &mut dock_layout, palette) {
+                dock_dirty = true;
             }
         }
+    }
+
+    // Render Auto-Hide overlay flyout and Floating tool windows, plus Visual Studio 4-edge drag guides.
+    if rails_visible {
+        if show_auto_hide_flyout(&egui_ctx, &dock_rects, &mut dock_layout, &mut dock_runtime, palette, |ui, panel_id, _| {
+            render_dock_panel_body(ui, panel_id, app, palette, &mut tree_event, &mut dock_actions);
+        }) {
+            dock_dirty = true;
+        }
+        if show_floating_dock_windows(&egui_ctx, total_rect, &mut dock_layout, &mut dock_runtime, palette, |ui, panel_id, _| {
+            render_dock_panel_body(ui, panel_id, app, palette, &mut tree_event, &mut dock_actions);
+        }) {
+            dock_dirty = true;
+        }
+        if update_and_paint_dock_drag(&egui_ctx, total_rect, &mut dock_layout, &mut dock_runtime, palette) {
+            dock_dirty = true;
+        }
+    }
+
+    app.dock_runtime = dock_runtime;
+    if dock_dirty {
+        app.prefs.dock = dock_layout;
+        app.settings_dirty = true;
     }
 
     let _ = ui.allocate_rect(total_rect, egui::Sense::hover());
@@ -2975,36 +3207,52 @@ fn render_workspace_with_side_panes(
     for ev in md_events {
         handle_markdown_event(app, &egui_ctx, ev);
     }
-    if let Some(line) = jump_line_req {
-        jump_to_line(app, line);
+    for act in dock_actions {
+        match act {
+            DockAction::LayoutChanged => app.settings_dirty = true,
+            DockAction::JumpToLine(line) => jump_to_line(app, line),
+            DockAction::ClearAllBookmarks => app.run_command(Command::ClearBookmarks),
+            DockAction::ToggleBookmarkAtCaret => app.apply_menu_action(&egui_ctx, MenuAction::ToggleBookmarkAtCaret),
+            DockAction::FindInFiles(ev) => handle_find_in_files_event(app, &egui_ctx, ev),
+            DockAction::OpenFileAtLine { path, line } => {
+                app.open_file_smart(&egui_ctx, path);
+                jump_to_line(app, line);
+            }
+        }
     }
     events
 }
 
-fn split_editable_toolbar_rect(
-    body_rect: egui::Rect,
-    snap: Option<ToolbarStateSnapshot>,
-) -> (egui::Rect, Option<(egui::Rect, ToolbarStateSnapshot)>) {
-    let Some(tb_snap) = snap else {
-        return (body_rect, None);
-    };
-    let tb_h = toolbar_band_height(tb_snap.config);
-    if body_rect.height() <= tb_h + 48.0 {
-        return (body_rect, None);
+const MIN_FONT_SIZE: f32 = 10.0;
+const MAX_FONT_SIZE: f32 = 48.0;
+const DEFAULT_FONT_SIZE: f32 = 14.0;
+const FONT_ZOOM_STEP: f32 = 0.5;
+/// Accumulated `ln(zoom_delta)` threshold matching one discrete mouse wheel detent (`0.5 pt`).
+const ZOOM_WHEEL_NOTCH_LN: f32 = 0.22;
+
+/// Smoothly accumulates `egui`'s per-frame `zoom_delta()` (which is animated across multiple frames
+/// per wheel tick) and emits clean `0.5 pt` steps strictly within `10.0..=48.0 pt`.
+fn accumulate_zoom_wheel_step(current_pt: f32, accum: &mut f32, zoom_delta: f32) -> Option<f32> {
+    if !zoom_delta.is_finite() || (zoom_delta - 1.0).abs() <= 1e-4 {
+        *accum *= 0.5;
+        if accum.abs() < 0.01 {
+            *accum = 0.0;
+        }
+        return None;
     }
-    if tb_snap.config.position == ToolbarPosition::FloatingBottom {
-        let split_y = body_rect.max.y - tb_h;
-        (
-            egui::Rect::from_min_max(body_rect.min, egui::pos2(body_rect.max.x, split_y)),
-            Some((egui::Rect::from_min_max(egui::pos2(body_rect.min.x, split_y), body_rect.max), tb_snap)),
-        )
-    } else {
-        let split_y = body_rect.min.y + tb_h;
-        (
-            egui::Rect::from_min_max(egui::pos2(body_rect.min.x, split_y), body_rect.max),
-            Some((egui::Rect::from_min_max(body_rect.min, egui::pos2(body_rect.max.x, split_y)), tb_snap)),
-        )
+    let ln_delta = zoom_delta.max(0.01).ln();
+    if *accum != 0.0 && accum.signum() != ln_delta.signum() {
+        *accum = 0.0;
     }
+    *accum += ln_delta;
+    if accum.abs() < ZOOM_WHEEL_NOTCH_LN {
+        return None;
+    }
+    let raw_steps = (*accum / ZOOM_WHEEL_NOTCH_LN).trunc();
+    let clamped_steps = raw_steps.clamp(-2.0, 2.0);
+    *accum -= clamped_steps * ZOOM_WHEEL_NOTCH_LN;
+    let next = (((current_pt + clamped_steps * FONT_ZOOM_STEP) * 2.0).round() / 2.0).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    ((next - current_pt).abs() > 0.01).then_some(next)
 }
 
 fn handle_workspace_tree_event(app: &mut TextCraftApp, ctx: &egui::Context, event: WorkspaceTreeEvent) {
@@ -3035,6 +3283,18 @@ fn handle_workspace_tree_event(app: &mut TextCraftApp, ctx: &egui::Context, even
 
 impl TextCraftApp {
     fn apply_markdown_format(&mut self, action: MarkdownFormatAction) {
+        let live_event = if let Some(doc) = self.engine.active_document()
+            && let Some(md) = self.markdown.as_mut()
+            && md.mode_for(doc.id) == MarkdownViewMode::Live
+        {
+            md.apply_live_format(doc, action)
+        } else {
+            None
+        };
+        if let Some(ev) = live_event {
+            apply_markdown_buffer_event(self, ev);
+            return;
+        }
         let Some(doc) = self.engine.active_document() else {
             return;
         };
@@ -3045,7 +3305,7 @@ impl TextCraftApp {
     }
 }
 
-fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: MarkdownWorkbenchEvent) {
+fn apply_markdown_buffer_event(app: &mut TextCraftApp, event: MarkdownWorkbenchEvent) {
     match event {
         MarkdownWorkbenchEvent::ToggleCheckbox { line } => {
             if let Some(doc) = app.engine.active_document()
@@ -3058,16 +3318,40 @@ fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: Mar
             }
         }
         MarkdownWorkbenchEvent::ReplaceLineRange { start_line, end_line, new_text } => {
-            if let Some(doc) = app.engine.active_document()
-                && let Ok(start) = doc.buffer.line_to_char(start_line)
-            {
-                let clamped_end_line = end_line.min(doc.buffer.len_lines().saturating_sub(1));
-                let end_line_start = doc.buffer.line_to_char(clamped_end_line).unwrap_or(start);
-                let end_line_len = doc.buffer.line_len_chars_without_eol(clamped_end_line).unwrap_or(0);
-                let end = end_line_start.saturating_add(end_line_len).min(doc.buffer.len_chars());
-                let eol = doc.buffer.line_ending().as_str();
-                let normalized = if eol == "\n" { new_text } else { new_text.replace('\n', eol) };
-                app.run_command(Command::ReplaceRange { start, end, text: normalized });
+            if let Some(doc) = app.engine.active_document() {
+                let total_lines = doc.buffer.len_lines().max(1);
+                let clamped_start = start_line.min(total_lines.saturating_sub(1));
+                if let Ok(start) = doc.buffer.line_to_char(clamped_start) {
+                    let clamped_end_line = end_line.min(total_lines.saturating_sub(1));
+                    let end_line_start = doc.buffer.line_to_char(clamped_end_line).unwrap_or(start);
+                    let end_line_len = doc.buffer.line_len_chars_without_eol(clamped_end_line).unwrap_or(0);
+                    let end = end_line_start.saturating_add(end_line_len).min(doc.buffer.len_chars());
+                    let eol = doc.buffer.line_ending().as_str();
+                    let normalized = if eol == "\n" { new_text } else { new_text.replace('\n', eol) };
+                    app.run_command(Command::ReplaceRange { start, end, text: normalized });
+                }
+            }
+        }
+        MarkdownWorkbenchEvent::DeleteLineRange { start_line, end_line } => {
+            if let Some(doc) = app.engine.active_document() {
+                let total_lines = doc.buffer.len_lines();
+                if total_lines > 0 && start_line < total_lines {
+                    let clamped_end = end_line.min(total_lines.saturating_sub(1));
+                    let mut start = doc.buffer.line_to_char(start_line).unwrap_or(0);
+                    let end = if clamped_end + 1 < total_lines {
+                        doc.buffer.line_to_char(clamped_end + 1).unwrap_or(doc.buffer.len_chars())
+                    } else {
+                        if start_line > 0 {
+                            let prev_end = doc.buffer.line_to_char(start_line - 1).unwrap_or(0)
+                                + doc.buffer.line_len_chars_without_eol(start_line - 1).unwrap_or(0);
+                            start = prev_end.min(start);
+                        }
+                        doc.buffer.len_chars()
+                    };
+                    if start < end {
+                        app.run_command(Command::ReplaceRange { start, end, text: String::new() });
+                    }
+                }
             }
         }
         MarkdownWorkbenchEvent::AppendBlankParagraph => {
@@ -3079,6 +3363,16 @@ fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: Mar
                 app.run_command(Command::InsertText { char_idx: len, text: insertion });
             }
         }
+        _ => {}
+    }
+}
+
+fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: MarkdownWorkbenchEvent) {
+    match event {
+        ev @ (MarkdownWorkbenchEvent::ToggleCheckbox { .. }
+        | MarkdownWorkbenchEvent::ReplaceLineRange { .. }
+        | MarkdownWorkbenchEvent::DeleteLineRange { .. }
+        | MarkdownWorkbenchEvent::AppendBlankParagraph) => apply_markdown_buffer_event(app, ev),
         MarkdownWorkbenchEvent::Format(action) => app.apply_markdown_format(action),
         MarkdownWorkbenchEvent::OpenLink(url) => {
             if url.starts_with("http://") || url.starts_with("https://") {
@@ -3100,13 +3394,18 @@ fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: Mar
 }
 
 fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
-    if let Some(doc) = app.engine.active_document()
-        && let Ok(offset) = doc.buffer.position_to_char(Position::new(target_line, 0))
-    {
-        if let Some(editor) = app.split.active_editor_mut() {
-            editor.pending_scroll_line = Some(target_line);
+    if let Some(doc) = app.engine.active_document() {
+        if let Some(md) = app.markdown.as_mut()
+            && md.mode_for(doc.id) == MarkdownViewMode::Live
+        {
+            md.focus_line(doc, target_line);
         }
-        let _ = app.engine.execute(Command::SetSelection { selection: Selection::caret(offset) });
+        if let Ok(offset) = doc.buffer.position_to_char(Position::new(target_line, 0)) {
+            if let Some(editor) = app.split.active_editor_mut() {
+                editor.pending_scroll_line = Some(target_line);
+            }
+            let _ = app.engine.execute(Command::SetSelection { selection: Selection::caret(offset) });
+        }
     }
 }
 
@@ -3714,5 +4013,52 @@ mod tests {
         // Compliant adapters keep the full requested limits unchanged.
         let compliant = eframe::wgpu::Limits { max_texture_dimension_2d: 16384, ..eframe::wgpu::Limits::default() };
         assert_eq!(super::clamp_wgpu_limits(requested.clone(), &compliant), requested);
+    }
+
+    #[test]
+    fn ctrl_wheel_zoom_accumulates_smooth_frames_into_fine_half_pt_steps() {
+        let mut accum = 0.0_f32;
+        // Multiple tiny smooth-scroll frames accumulate into a single 0.5 pt step (never jumping 1pt per frame).
+        assert_eq!(super::accumulate_zoom_wheel_step(14.0, &mut accum, 1.05), None);
+        assert_eq!(super::accumulate_zoom_wheel_step(14.0, &mut accum, 1.05), None);
+        assert_eq!(super::accumulate_zoom_wheel_step(14.0, &mut accum, 1.15), Some(14.5));
+        // Reversing direction clears positive residual cleanly and steps downward by 0.5 pt.
+        assert_eq!(super::accumulate_zoom_wheel_step(14.5, &mut accum, 0.78), Some(14.0));
+        // Enforces refined 10.0..=48.0 pt typography bounds.
+        let mut hi = 0.0_f32;
+        assert_eq!(super::accumulate_zoom_wheel_step(48.0, &mut hi, 1.4), None);
+        let mut lo = 0.0_f32;
+        assert_eq!(super::accumulate_zoom_wheel_step(10.0, &mut lo, 0.7), None);
+    }
+
+    #[test]
+    fn top_menu_bar_folds_theme_into_view_submenu() {
+        let theme_id = craft_theme::ThemeId::suite_default();
+        let snap = crate::menu_bar::MenuBarSnapshot {
+            read_only: false,
+            follow_tail: false,
+            active_has_path: false,
+            other_tabs: Vec::new(),
+            recent_files: &[],
+            diff_open: false,
+            editor_config: crate::editor_view::EditorConfig::default(),
+            is_split: false,
+            sync_scroll: false,
+            active_mode: craft_theme::ModeChoice::Dark,
+            high_contrast: false,
+            active_theme_id: &theme_id,
+            macro_recording: false,
+            has_macro: false,
+            live_filter_open: false,
+            outline_open: false,
+            markdown_preview_open: false,
+            markdown_live_open: false,
+            markdown_style: crate::storage::MarkdownStylePreset::GitHub,
+            rainbow_csv_enabled: true,
+            workbench_tier: crate::storage::WorkbenchTier::Standard,
+        };
+        let menus = crate::menu_bar::build_top_menus(&snap);
+        assert_eq!(menus.len(), 4);
+        assert!(menus[3].items.iter().any(|row| matches!(row, crate::menu_bar::MenuRow::Submenu { children, .. } if !children.is_empty())));
     }
 }

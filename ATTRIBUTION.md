@@ -21,3 +21,9 @@ Every third-party crate, grammar, font or asset bundled or referenced by TextCra
 | `ignore` / `grep-searcher` | https://crates.io/crates/ignore | `Unlicense OR MIT` | Fast directory traversal and streaming search |
 | `similar` | https://crates.io/crates/similar | `Apache-2.0` | Text diff engine |
 | `notify` | https://crates.io/crates/notify | `CC0-1.0` | Cross-platform filesystem change watcher |
+
+## Iconography
+
+| Name | Source | Licence | Notes |
+| --- | --- | --- | --- |
+| `Lucide Icons` | https://github.com/lucide-icons/lucide | `ISC` | Unified 24×24 stroke SVG icon paths rasterized via `resvg` + `tiny-skia` in `crates/ui-egui/src/icons.rs` |

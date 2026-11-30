@@ -35,7 +35,7 @@ pub enum OutlinePanelEvent {
     Close,
 }
 
-/// Renders the lightweight single-file Outline panel and returns any click event.
+/// Renders the lightweight single-file Outline panel (including its standalone header).
 pub fn show_outline_panel(
     ui: &mut Ui,
     state: &mut OutlinePanelState,
@@ -43,18 +43,12 @@ pub fn show_outline_panel(
     active_line: usize,
     palette: &EditorPalette,
 ) -> Option<OutlinePanelEvent> {
-    let key = (doc.id, doc.buffer.revision(), doc.syntax_name.clone());
-    if state.cached_key.as_ref() != Some(&key) {
-        state.items = extract_outline(&doc.buffer, &doc.syntax_name, &doc.title, MAX_OUTLINE_ITEMS);
-        state.cached_key = Some(key);
-    }
-
     let mut event = None;
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0.0, palette.gutter_bg);
 
-    // Header strip.
-    let header_h = 30.0;
+    // Header strip (32px, pixel-aligned with TAB_BAR_HEIGHT).
+    let header_h = 32.0;
     let (header_rect, _) = ui.allocate_exact_size(Vec2::new(rect.width(), header_h), Sense::hover());
     ui.painter().rect_filled(header_rect, 0.0, palette.chrome_bg);
     ui.painter().line_segment(
@@ -79,6 +73,27 @@ pub fn show_outline_panel(
             });
         });
     });
+
+    if let Some(ev) = show_outline_panel_body(ui, state, doc, active_line, palette) {
+        event = Some(ev);
+    }
+    event
+}
+
+/// Renders ONLY the filter bar and scrollable outline rows (used inside the Visual Studio dock container).
+pub fn show_outline_panel_body(
+    ui: &mut Ui,
+    state: &mut OutlinePanelState,
+    doc: &Document,
+    active_line: usize,
+    palette: &EditorPalette,
+) -> Option<OutlinePanelEvent> {
+    let key = (doc.id, doc.buffer.revision(), doc.syntax_name.clone());
+    if state.cached_key.as_ref() != Some(&key) {
+        state.items = extract_outline(&doc.buffer, &doc.syntax_name, &doc.title, MAX_OUTLINE_ITEMS);
+        state.cached_key = Some(key);
+    }
+    let mut event = None;
 
     // Instant filter field.
     Frame::NONE.inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {

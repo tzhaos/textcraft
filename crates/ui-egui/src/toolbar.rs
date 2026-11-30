@@ -1,14 +1,14 @@
-//! Modern customizable Floating/Docked Icon Toolbar with 100% pure-Rust pixel-snapped vector icons.
+//! Modern customizable Floating & Draggable Icon Toolbar with 100% pure-Rust pixel-snapped vector icons.
 //!
-//! Deliberately balances icon-only atomic actions (with crisp tooltips & shortcuts) against
-//! icon+short-label segmented mode switches, configurable in `Settings -> Toolbar` across
-//! visibility (`MarkdownOnly` / `Always` / `Hidden`), size, placement (`FloatingTop` /
-//! `DockedTop` / `FloatingBottom`), color scheme, and granular feature-group toggles.
+//! Floats cleanly over the Markdown Live WYSIWYG canvas without interfering with plain-text or
+//! source code editing areas, supporting free dragging, magnetic snapping to all 4 edges
+//! (Top/Bottom horizontal, Left/Right vertical), and double-click grip orientation toggling.
 
-use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Margin, Order, Pos2, Rect, Sense, Shadow, Stroke, Ui, Vec2};
+use egui::{Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Margin, Order, Pos2, Rect, Sense, Shadow, Stroke, Ui, Vec2};
 
 use crate::display::snap_to_pixel;
 use crate::i18n::tr;
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::markdown::parser::AlertKind;
 use crate::markdown::{MarkdownFormatAction, MarkdownViewMode};
 use crate::palette::{EditorPalette, blend_rgb};
@@ -16,11 +16,9 @@ use crate::storage::{ToolbarColorScheme, ToolbarConfig, ToolbarPosition, Toolbar
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 
-/// Semantic icon glyph rendered with pixel-snapped 1.45px vector strokes.
+/// Semantic icon glyph rendered with official Lucide 24×24 vector icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolIcon {
-    Undo,
-    Redo,
     ClearFormat,
     Heading2,
     Heading3,
@@ -36,11 +34,6 @@ pub enum ToolIcon {
     CodeBlock,
     BulletList,
     Quote,
-    Find,
-    Filter,
-    QuickSwitch,
-    WordWrap,
-    SplitRight,
     ModeSource,
     ModeSplit,
     ModeLive,
@@ -48,31 +41,26 @@ pub enum ToolIcon {
     OutlineDrawer,
 }
 
-/// High-level editing/formatting action emitted by [`show_modern_toolbar`].
+/// High-level editing/formatting action emitted by [`show_floating_toolbar`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarEvent {
-    Undo,
-    Redo,
     MarkdownFormat(MarkdownFormatAction),
-    OpenFind,
-    ToggleLiveFilter,
-    ToggleWordWrap,
+    /// User dragged or double-clicked the floating toolbar grip to change its dock/anchor.
+    MoveToolbar {
+        position: ToolbarPosition,
+        floating_anchor: Option<[u16; 2]>,
+    },
 }
 
-/// Read-only frame state consumed by [`show_modern_toolbar`] (pure editing tools only).
+/// Read-only frame state consumed by [`show_floating_toolbar`] (pure Live WYSIWYG Markdown formatting).
 #[derive(Clone, Copy, Debug)]
 pub struct ToolbarStateSnapshot {
     pub config: ToolbarConfig,
-    pub is_markdown: bool,
-    pub word_wrap: bool,
-    pub live_filter_open: bool,
-    pub allow_filter: bool,
 }
 
-/// Document-level view controls anchored cleanly on the right edge of the active Tab Bar
-/// (kept strictly separate from the editable-surface formatting toolbox).
+/// Window-level view controls anchored at the fixed far-right of the TitleBar (before window captions).
 #[derive(Clone, Copy, Debug)]
-pub struct PaneViewControlsSnapshot {
+pub struct WorkbenchViewControlsSnapshot {
     pub show_md_modes: bool,
     pub md_mode: MarkdownViewMode,
     pub focus_mode: bool,
@@ -80,9 +68,9 @@ pub struct PaneViewControlsSnapshot {
     pub outline_open: bool,
 }
 
-/// Event emitted by the right-aligned Tab Bar view controls ([`show_pane_view_controls`]).
+/// Event emitted by the fixed TitleBar workbench view controls ([`show_titlebar_workbench_controls`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PaneViewControlEvent {
+pub enum WorkbenchViewControlEvent {
     SetMarkdownMode(MarkdownViewMode),
     ToggleFocusMode,
     ToggleOutline,
@@ -90,200 +78,515 @@ pub enum PaneViewControlEvent {
 
 const HEADING_POPUP_KEY: &str = "textcraft_tb_heading_popup";
 const ALERT_POPUP_KEY: &str = "textcraft_tb_alert_popup";
+const DRAG_STATE_KEY: &str = "textcraft_tb_drag_state";
+const GRIP_EXTENT: f32 = 16.0;
+const PILL_PAD_MAIN: f32 = 7.0;
+const PILL_PAD_CROSS: f32 = 4.0;
+const CANVAS_EDGE_PAD: f32 = 12.0;
+const SCROLLBAR_CLEARANCE: f32 = 20.0;
 
-/// Returns `true` when the formatting toolbox should be rendered for an editable document under `cfg`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ToolbarDragState {
+    dragging: bool,
+    grab_offset: Vec2,
+    live_center: Pos2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapZone {
+    None,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// Returns `true` when the floating formatting toolbox should be rendered under `cfg`.
+///
+/// Restricted to Live WYSIWYG mode (`is_live_wysiwyg == true`) so it never collides with
+/// plain-text or source-code editing areas.
 #[must_use]
-pub const fn should_show_toolbar(cfg: ToolbarConfig, is_markdown: bool, explicit_md_open: bool) -> bool {
+pub const fn should_show_toolbar(cfg: ToolbarConfig, is_live_wysiwyg: bool) -> bool {
     match cfg.visibility {
         ToolbarVisibility::Hidden => false,
-        ToolbarVisibility::Always => true,
-        ToolbarVisibility::MarkdownOnly => is_markdown || explicit_md_open,
+        ToolbarVisibility::LiveOnly => is_live_wysiwyg,
     }
 }
 
-/// Vertical height reserved inside the active editable canvas for [`show_modern_toolbar`].
-#[must_use]
-pub const fn toolbar_band_height(cfg: ToolbarConfig) -> f32 {
-    let btn_px = cfg.size.button_px();
-    match cfg.position {
-        ToolbarPosition::DockedTop => btn_px + 10.0,
-        ToolbarPosition::FloatingTop | ToolbarPosition::FloatingBottom => btn_px + 18.0,
+fn detect_snap_zone(center: Pos2, canvas_rect: Rect) -> SnapZone {
+    let w = canvas_rect.width().max(1.0);
+    let h = canvas_rect.height().max(1.0);
+    let d_left = ((center.x - canvas_rect.min.x) / w).clamp(0.0, 1.0);
+    let d_right = ((canvas_rect.max.x - center.x) / w).clamp(0.0, 1.0);
+    let d_top = ((center.y - canvas_rect.min.y) / h).clamp(0.0, 1.0);
+    let d_bottom = ((canvas_rect.max.y - center.y) / h).clamp(0.0, 1.0);
+    let min_d = d_left.min(d_right).min(d_top).min(d_bottom);
+    if min_d > 0.16 {
+        return SnapZone::None;
     }
-}
-
-/// Renders the purified Floating or Docked Formatting Toolbox strictly inside the active editable canvas.
-pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &EditorPalette) -> Option<ToolbarEvent> {
-    let cfg = snap.config;
-    let is_floating = cfg.position != ToolbarPosition::DockedTop;
-    let band_h = toolbar_band_height(cfg);
-    let tooltip_place = if cfg.position == ToolbarPosition::FloatingBottom { TooltipPlacement::Above } else { TooltipPlacement::Below };
-
-    let (band_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), band_h), Sense::hover());
-    if is_floating {
-        ui.painter().rect_filled(band_rect, 0.0, palette.editor_bg);
+    if (min_d - d_top).abs() <= f32::EPSILON {
+        SnapZone::Top
+    } else if (min_d - d_bottom).abs() <= f32::EPSILON {
+        SnapZone::Bottom
+    } else if (min_d - d_left).abs() <= f32::EPSILON {
+        SnapZone::Left
     } else {
-        ui.painter().rect_filled(band_rect, 0.0, palette.chrome_bg);
-        ui.painter().line_segment(
-            [Pos2::new(band_rect.min.x, band_rect.max.y), Pos2::new(band_rect.max.x, band_rect.max.y)],
-            Stroke::new(1.0, palette.gutter_divider),
-        );
+        SnapZone::Right
     }
+}
 
+fn clamp_pill_rect_in_canvas(center: Pos2, size: Vec2, canvas_rect: Rect) -> Rect {
+    let min_x = canvas_rect.min.x + CANVAS_EDGE_PAD;
+    let min_y = canvas_rect.min.y + CANVAS_EDGE_PAD;
+    let max_x = (canvas_rect.max.x - SCROLLBAR_CLEARANCE - size.x).max(min_x);
+    let max_y = (canvas_rect.max.y - SCROLLBAR_CLEARANCE - size.y).max(min_y);
+    let left = (center.x - size.x * 0.5).clamp(min_x, max_x).round();
+    let top = (center.y - size.y * 0.5).clamp(min_y, max_y).round();
+    Rect::from_min_size(Pos2::new(left, top), size)
+}
+
+fn default_pill_center(position: ToolbarPosition, size: Vec2, canvas_rect: Rect) -> Pos2 {
+    match position {
+        ToolbarPosition::FloatingTop => Pos2::new(canvas_rect.center().x, canvas_rect.min.y + CANVAS_EDGE_PAD + size.y * 0.5),
+        ToolbarPosition::FloatingBottom => Pos2::new(canvas_rect.center().x, canvas_rect.max.y - SCROLLBAR_CLEARANCE - size.y * 0.5),
+        ToolbarPosition::FloatingLeft => Pos2::new(canvas_rect.min.x + CANVAS_EDGE_PAD + size.x * 0.5, canvas_rect.center().y),
+        ToolbarPosition::FloatingRight => Pos2::new(canvas_rect.max.x - SCROLLBAR_CLEARANCE - size.x * 0.5, canvas_rect.center().y),
+    }
+}
+
+fn resolve_floating_rect(cfg: ToolbarConfig, canvas_rect: Rect, drag: ToolbarDragState, horiz_size: Vec2, vert_size: Vec2) -> (Rect, bool, SnapZone) {
+    if drag.dragging {
+        let zone = detect_snap_zone(drag.live_center, canvas_rect);
+        let vertical = match zone {
+            SnapZone::Left | SnapZone::Right => true,
+            SnapZone::Top | SnapZone::Bottom => false,
+            SnapZone::None => cfg.position.is_vertical(),
+        };
+        let size = if vertical { vert_size } else { horiz_size };
+        return (clamp_pill_rect_in_canvas(drag.live_center, size, canvas_rect), vertical, zone);
+    }
+    let vertical = cfg.position.is_vertical();
+    let size = if vertical { vert_size } else { horiz_size };
+    let desired_center = match cfg.floating_anchor {
+        Some([rx, ry]) => Pos2::new(
+            canvas_rect.min.x + canvas_rect.width() * (f32::from(rx.min(1000)) / 1000.0),
+            canvas_rect.min.y + canvas_rect.height() * (f32::from(ry.min(1000)) / 1000.0),
+        ),
+        None => default_pill_center(cfg.position, size, canvas_rect),
+    };
+    (clamp_pill_rect_in_canvas(desired_center, size, canvas_rect), vertical, SnapZone::None)
+}
+
+fn compute_toolbar_metrics(items: &[ToolSlot], cfg: ToolbarConfig, max_span: f32, vertical: bool) -> (f32, f32, f32, Vec2) {
+    let base_btn = cfg.size.button_px();
+    let natural_main = measure_toolbar_main(items, base_btn, 2.0, vertical) + GRIP_EXTENT;
+    let avail = max_span.max(120.0);
+    let (btn_px, gap, icon_px) = if natural_main > avail {
+        let ratio = (avail / natural_main).clamp(0.76, 1.0);
+        ((base_btn * ratio).clamp(21.0, base_btn), 1.0, (cfg.size.icon_px() * ratio).clamp(11.5, cfg.size.icon_px()))
+    } else {
+        (base_btn, 2.0, cfg.size.icon_px())
+    };
+    let main_len = (measure_toolbar_main(items, btn_px, gap, vertical) + GRIP_EXTENT).min(avail);
+    let cross_len = (if vertical { btn_px + 6.0 } else { btn_px }) + PILL_PAD_CROSS * 2.0;
+    let size = if vertical { Vec2::new(cross_len, main_len) } else { Vec2::new(main_len, cross_len) };
+    (btn_px, gap, icon_px, size)
+}
+
+/// Renders the floating, draggable Formatting Toolbox hovering cleanly over `canvas_rect`
+/// without stealing top chrome space; snaps magnetically to Bottom (horizontal) or Right (vertical).
+pub fn show_floating_toolbar(ui: &mut Ui, canvas_rect: Rect, snap: &ToolbarStateSnapshot, palette: &EditorPalette) -> Option<ToolbarEvent> {
+    if ui.is_sizing_pass() || canvas_rect.width() < 120.0 || canvas_rect.height() < 90.0 {
+        return None;
+    }
     let items = build_toolbar_layout(snap);
     if items.is_empty() {
         return None;
     }
 
-    let base_btn_px = cfg.size.button_px();
-    let avail_inner = (band_rect.width() - 16.0).max(140.0);
-    let natural_w = measure_toolbar_width(&items, base_btn_px, 2.0);
-    let (btn_px, gap, icon_px) = if natural_w > avail_inner {
-        let ratio = (avail_inner / natural_w).clamp(0.76, 1.0);
-        let scaled_btn = (base_btn_px * ratio).clamp(21.0, base_btn_px);
-        let scaled_icon = (cfg.size.icon_px() * ratio).clamp(11.5, cfg.size.icon_px());
-        (scaled_btn, 1.0, scaled_icon)
+    let cfg = snap.config;
+    let ctx = ui.ctx().clone();
+    let drag_id = Id::NULL.with(DRAG_STATE_KEY);
+    let mut drag = ctx.data(|d| d.get_temp::<ToolbarDragState>(drag_id)).unwrap_or_default();
+
+    let max_h_span = (canvas_rect.width() - CANVAS_EDGE_PAD - SCROLLBAR_CLEARANCE).max(120.0);
+    let max_v_span = (canvas_rect.height() - CANVAS_EDGE_PAD - SCROLLBAR_CLEARANCE).max(120.0);
+    let (h_btn, h_gap, h_icon, horiz_size) = compute_toolbar_metrics(&items, cfg, max_h_span, false);
+    let (v_btn, v_gap, v_icon, vert_size) = compute_toolbar_metrics(&items, cfg, max_v_span, true);
+
+    let (pill_rect, vertical, snap_zone) = resolve_floating_rect(cfg, canvas_rect, drag, horiz_size, vert_size);
+    let (btn_px, gap, icon_px) = if vertical { (v_btn, v_gap, v_icon) } else { (h_btn, h_gap, h_icon) };
+
+    if drag.dragging && snap_zone != SnapZone::None {
+        paint_toolbar_snap_preview(&ctx, canvas_rect, snap_zone, horiz_size, vert_size, palette);
+    }
+
+    let tooltip_place = if vertical {
+        if pill_rect.center().x <= canvas_rect.center().x { TooltipPlacement::Right } else { TooltipPlacement::Left }
+    } else if pill_rect.center().y >= canvas_rect.center().y {
+        TooltipPlacement::Above
     } else {
-        (base_btn_px, 2.0, cfg.size.icon_px())
+        TooltipPlacement::Below
     };
-    let total_pill_w = measure_toolbar_width(&items, btn_px, gap);
+
+    let heading_open = ctx.data(|d| d.get_temp::<bool>(Id::NULL.with(HEADING_POPUP_KEY)).unwrap_or(false));
+    let alert_open = ctx.data(|d| d.get_temp::<bool>(Id::NULL.with(ALERT_POPUP_KEY)).unwrap_or(false));
 
     let mut event: Option<ToolbarEvent> = None;
     let mut heading_anchor: Option<Rect> = None;
     let mut alert_anchor: Option<Rect> = None;
 
-    let ctx = ui.ctx().clone();
-    let heading_open = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(HEADING_POPUP_KEY)).unwrap_or(false));
-    let alert_open = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(ALERT_POPUP_KEY)).unwrap_or(false));
+    let _ = Area::new(Id::NULL.with("textcraft_floating_toolbar_overlay")).order(Order::Middle).fade_in(false).fixed_pos(pill_rect.min).show(
+        &ctx,
+        |ui| {
+            let (local_pill, _) = ui.allocate_exact_size(pill_rect.size(), Sense::hover());
+            paint_floating_pill_surface(ui.painter(), local_pill, cfg.color_scheme, drag.dragging, palette);
 
-    let pill_rect = if is_floating {
-        let clamped_w = total_pill_w.min((band_rect.width() - 12.0).max(140.0));
-        let pill_h = base_btn_px + 8.0;
-        Rect::from_center_size(band_rect.center(), Vec2::new(clamped_w, pill_h))
-    } else {
-        band_rect.shrink2(Vec2::new(8.0, 2.0))
-    };
-
-    if is_floating {
-        let shadow = Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(if palette.is_dark { 84 } else { 22 }) };
-        ui.painter().add(shadow.as_shape(pill_rect, CornerRadius::same(11)));
-        let pill_fill = match cfg.color_scheme {
-            ToolbarColorScheme::AccentTinted => blend_rgb(palette.card_bg, palette.accent_solid, if palette.is_dark { 0.07 } else { 0.03 }),
-            _ => palette.card_bg,
-        };
-        let pill_border = match cfg.color_scheme {
-            ToolbarColorScheme::AccentTinted => blend_rgb(palette.card_border, palette.accent_solid, 0.25),
-            _ => palette.card_border,
-        };
-        paint_smooth_rounded_rect(ui.painter(), pill_rect, 11.0, pill_fill, Stroke::new(1.0, pill_border));
-    }
-
-    let inner = pill_rect.shrink2(Vec2::new(7.0, 0.0));
-    let mut cursor_x = inner.min.x;
-    let mid_y = pill_rect.center().y;
-    let max_x = inner.max.x;
-
-    for slot in &items {
-        match *slot {
-            ToolSlot::Divider => {
-                if cursor_x + 7.0 > max_x {
-                    break;
-                }
-                let x = snap_to_pixel(cursor_x + 3.5, ui.ctx().pixels_per_point());
-                ui.painter().line_segment([Pos2::new(x, mid_y - 7.0), Pos2::new(x, mid_y + 7.0)], Stroke::new(1.0, palette.card_divider));
-                cursor_x += 8.0;
+            let grip_params = ToolbarGripParams { local_pill, canvas_rect, current_pos: cfg.position, vertical, tooltip_place };
+            if let Some(grip_ev) = handle_toolbar_grip(ui, &grip_params, &mut drag, palette) {
+                event = Some(grip_ev);
             }
-            ToolSlot::IconBtn { icon, tooltip, active, has_chevron, group, action } => {
-                let w = if has_chevron { btn_px + 7.0 } else { btn_px };
-                if cursor_x + w > max_x + 1.0 {
-                    break;
-                }
-                let rect = Rect::from_center_size(Pos2::new(cursor_x + w * 0.5, mid_y), Vec2::new(w, btn_px));
-                let is_active = active || (icon == ToolIcon::HeadingMenu && heading_open) || (icon == ToolIcon::AlertMenu && alert_open);
-                let resp = ui.interact(rect, ui.make_persistent_id(("tb_icon", icon as u8)), Sense::click());
-                paint_tool_button_bg(ui.painter(), rect, is_active, resp.hovered(), cfg.color_scheme, palette);
-                let icon_color = resolve_icon_color(group, is_active, resp.hovered(), cfg.color_scheme, palette);
-                let icon_center = Pos2::new(if has_chevron { rect.center().x - 3.0 } else { rect.center().x }, rect.center().y);
-                paint_tool_icon(ui.painter(), icon_center, icon_px, icon, icon_color);
-                if has_chevron {
-                    paint_mini_chevron(ui.painter(), Pos2::new(rect.max.x - 5.5, mid_y + 0.5), palette.text_muted);
-                }
-                show_codex_tooltip_placed(ui, &resp, tooltip, None, tooltip_place, palette);
-                if resp.clicked() {
-                    if icon == ToolIcon::HeadingMenu {
-                        let next = !heading_open;
-                        ctx.data_mut(|d| {
-                            d.insert_temp(egui::Id::NULL.with(HEADING_POPUP_KEY), next);
-                            d.insert_temp(egui::Id::NULL.with(ALERT_POPUP_KEY), false);
-                        });
-                    } else if icon == ToolIcon::AlertMenu {
-                        let next = !alert_open;
-                        ctx.data_mut(|d| {
-                            d.insert_temp(egui::Id::NULL.with(ALERT_POPUP_KEY), next);
-                            d.insert_temp(egui::Id::NULL.with(HEADING_POPUP_KEY), false);
-                        });
-                    } else {
-                        event = Some(action);
-                    }
-                }
-                if icon == ToolIcon::HeadingMenu {
-                    heading_anchor = Some(rect);
-                } else if icon == ToolIcon::AlertMenu {
-                    alert_anchor = Some(rect);
-                }
-                cursor_x += w + gap;
+
+            let layout_params = ToolbarButtonsParams {
+                pill_rect: local_pill,
+                vertical,
+                btn_px,
+                gap,
+                icon_px,
+                color_scheme: cfg.color_scheme,
+                tooltip_place,
+                heading_open,
+                alert_open,
+            };
+            let btn_out = paint_toolbar_buttons(ui, &items, &layout_params, palette);
+            if btn_out.event.is_some() {
+                event = btn_out.event;
             }
+            heading_anchor = btn_out.heading_anchor;
+            alert_anchor = btn_out.alert_anchor;
+        },
+    );
+
+    // Safeguard: if pointer released outside the grip response, still finalize drag cleanly.
+    if drag.dragging && !ctx.input(|i| i.pointer.primary_down()) {
+        drag.dragging = false;
+        if event.is_none() {
+            event = Some(commit_toolbar_drop(drag.live_center, canvas_rect, cfg.position));
         }
     }
+    ctx.data_mut(|d| d.insert_temp(drag_id, drag));
 
+    let popup_side = if vertical {
+        if pill_rect.center().x <= canvas_rect.center().x { PopupSide::Right } else { PopupSide::Left }
+    } else if pill_rect.center().y >= canvas_rect.center().y {
+        PopupSide::Above
+    } else {
+        PopupSide::Below
+    };
     if heading_open
         && let Some(anchor) = heading_anchor
-        && let Some(level) = show_heading_popup(&ctx, anchor, cfg.position == ToolbarPosition::FloatingBottom, palette)
+        && let Some(level) = show_heading_popup(&ctx, anchor, popup_side, palette)
     {
         event = Some(ToolbarEvent::MarkdownFormat(MarkdownFormatAction::Heading(level)));
-        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(HEADING_POPUP_KEY), false));
+        ctx.data_mut(|d| d.insert_temp(Id::NULL.with(HEADING_POPUP_KEY), false));
     }
     if alert_open
         && let Some(anchor) = alert_anchor
-        && let Some(kind) = show_alert_popup(&ctx, anchor, cfg.position == ToolbarPosition::FloatingBottom, palette)
+        && let Some(kind) = show_alert_popup(&ctx, anchor, popup_side, palette)
     {
         event = Some(ToolbarEvent::MarkdownFormat(MarkdownFormatAction::Alert(kind)));
-        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(ALERT_POPUP_KEY), false));
+        ctx.data_mut(|d| d.insert_temp(Id::NULL.with(ALERT_POPUP_KEY), false));
     }
 
     event
 }
 
-/// Computes horizontal width required on the right side of the Tab Bar for [`show_pane_view_controls`].
-#[must_use]
-pub fn measure_pane_view_controls_width(snap: &PaneViewControlsSnapshot) -> f32 {
-    let mut w = 0.0f32;
-    if snap.show_md_modes {
-        w += 164.0;
-        if snap.md_mode == MarkdownViewMode::Live {
-            w += 28.0;
-        }
-    }
-    if snap.show_outline_btn {
-        w += 28.0;
-    }
-    w
+struct ToolbarGripParams {
+    local_pill: Rect,
+    canvas_rect: Rect,
+    current_pos: ToolbarPosition,
+    vertical: bool,
+    tooltip_place: TooltipPlacement,
 }
 
-/// Renders document-level view controls (`Source | Split | Live`, `Focus`, `Outline`) cleanly on
-/// the right edge of the active Tab Bar, returning any triggered [`PaneViewControlEvent`].
-pub fn show_pane_view_controls(
-    ui: &mut Ui,
-    right_edge_x: f32,
-    center_y: f32,
-    snap: &PaneViewControlsSnapshot,
-    palette: &EditorPalette,
-) -> Option<PaneViewControlEvent> {
-    let mut event = None;
-    let mut cursor_right = right_edge_x;
+fn handle_toolbar_grip(ui: &mut Ui, p: &ToolbarGripParams, drag: &mut ToolbarDragState, palette: &EditorPalette) -> Option<ToolbarEvent> {
+    let grip_rect = if p.vertical {
+        Rect::from_min_size(p.local_pill.min + Vec2::new(2.0, 2.0), Vec2::new(p.local_pill.width() - 4.0, GRIP_EXTENT))
+    } else {
+        Rect::from_min_size(p.local_pill.min + Vec2::new(2.0, 2.0), Vec2::new(GRIP_EXTENT, p.local_pill.height() - 4.0))
+    };
+    let grip_resp = ui.interact(grip_rect, ui.make_persistent_id("tb_drag_grip"), Sense::click_and_drag());
+    let tip = tr("Drag to move (snaps to Top, Bottom, Left, or Right; double-click to flip)");
+    grip_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    if grip_resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if grip_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    paint_drag_grip(ui.painter(), grip_rect.center(), p.vertical, grip_resp.hovered() || drag.dragging, palette);
+    if !drag.dragging {
+        show_codex_tooltip_placed(ui, &grip_resp, tip, None, p.tooltip_place, palette);
+    }
 
+    if grip_resp.double_clicked() {
+        drag.dragging = false;
+        let next_pos = match p.current_pos {
+            ToolbarPosition::FloatingTop => ToolbarPosition::FloatingLeft,
+            ToolbarPosition::FloatingLeft => ToolbarPosition::FloatingTop,
+            ToolbarPosition::FloatingBottom => ToolbarPosition::FloatingRight,
+            ToolbarPosition::FloatingRight => ToolbarPosition::FloatingBottom,
+        };
+        return Some(ToolbarEvent::MoveToolbar { position: next_pos, floating_anchor: None });
+    }
+    if grip_resp.drag_started()
+        && let Some(ptr) = ui.ctx().pointer_interact_pos()
+    {
+        drag.dragging = true;
+        drag.grab_offset = p.local_pill.center() - ptr;
+        drag.live_center = p.local_pill.center();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(Id::NULL.with(HEADING_POPUP_KEY), false);
+            d.insert_temp(Id::NULL.with(ALERT_POPUP_KEY), false);
+        });
+    } else if drag.dragging && grip_resp.dragged() {
+        if let Some(ptr) = ui.ctx().pointer_interact_pos() {
+            drag.live_center = ptr + drag.grab_offset;
+        }
+    } else if drag.dragging && grip_resp.drag_stopped() {
+        drag.dragging = false;
+        return Some(commit_toolbar_drop(drag.live_center, p.canvas_rect, p.current_pos));
+    }
+    None
+}
+
+fn commit_toolbar_drop(center: Pos2, canvas_rect: Rect, prev_position: ToolbarPosition) -> ToolbarEvent {
+    match detect_snap_zone(center, canvas_rect) {
+        SnapZone::Top => ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingTop, floating_anchor: None },
+        SnapZone::Bottom => ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingBottom, floating_anchor: None },
+        SnapZone::Left => ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingLeft, floating_anchor: None },
+        SnapZone::Right => ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingRight, floating_anchor: None },
+        SnapZone::None => {
+            let w = canvas_rect.width().max(1.0);
+            let h = canvas_rect.height().max(1.0);
+            let rx = (((center.x - canvas_rect.min.x) / w).clamp(0.05, 0.95) * 1000.0).round() as u16;
+            let ry = (((center.y - canvas_rect.min.y) / h).clamp(0.05, 0.95) * 1000.0).round() as u16;
+            ToolbarEvent::MoveToolbar { position: prev_position, floating_anchor: Some([rx, ry]) }
+        }
+    }
+}
+
+fn paint_floating_pill_surface(painter: &egui::Painter, rect: Rect, scheme: ToolbarColorScheme, dragging: bool, palette: &EditorPalette) {
+    let shadow_alpha = if palette.is_dark {
+        if dragging { 132 } else { 96 }
+    } else if dragging {
+        44
+    } else {
+        26
+    };
+    let shadow = Shadow {
+        offset: [0, if dragging { 6 } else { 3 }],
+        blur: if dragging { 18 } else { 12 },
+        spread: 0,
+        color: Color32::from_black_alpha(shadow_alpha),
+    };
+    painter.add(shadow.as_shape(rect, CornerRadius::same(12)));
+    let pill_fill = match scheme {
+        ToolbarColorScheme::AccentTinted => blend_rgb(palette.card_bg, palette.accent_solid, if palette.is_dark { 0.08 } else { 0.04 }),
+        _ => palette.card_bg,
+    };
+    let pill_border = if dragging {
+        palette.accent_solid
+    } else {
+        match scheme {
+            ToolbarColorScheme::AccentTinted => blend_rgb(palette.card_border, palette.accent_solid, 0.28),
+            _ => palette.card_border,
+        }
+    };
+    paint_smooth_rounded_rect(painter, rect, 12.0, pill_fill, Stroke::new(if dragging { 1.4 } else { 1.0 }, pill_border));
+}
+
+fn paint_drag_grip(painter: &egui::Painter, center: Pos2, vertical_bar: bool, active: bool, palette: &EditorPalette) {
+    let dot_color = if active { palette.text_normal } else { palette.gutter_text };
+    if vertical_bar {
+        for &dx in &[-4.0_f32, 0.0, 4.0] {
+            for &dy in &[-2.0_f32, 2.0] {
+                painter.circle_filled(Pos2::new(center.x + dx, center.y + dy), 1.1, dot_color);
+            }
+        }
+    } else {
+        for &dx in &[-2.0_f32, 2.0] {
+            for &dy in &[-4.0_f32, 0.0, 4.0] {
+                painter.circle_filled(Pos2::new(center.x + dx, center.y + dy), 1.1, dot_color);
+            }
+        }
+    }
+}
+
+fn paint_toolbar_snap_preview(ctx: &egui::Context, canvas_rect: Rect, zone: SnapZone, horiz_size: Vec2, vert_size: Vec2, palette: &EditorPalette) {
+    let (target_pos, size, label) = match zone {
+        SnapZone::Top => (ToolbarPosition::FloatingTop, horiz_size, tr("Snap Top")),
+        SnapZone::Bottom => (ToolbarPosition::FloatingBottom, horiz_size, tr("Snap Bottom")),
+        SnapZone::Left => (ToolbarPosition::FloatingLeft, vert_size, tr("Snap Left")),
+        SnapZone::Right => (ToolbarPosition::FloatingRight, vert_size, tr("Snap Right")),
+        SnapZone::None => return,
+    };
+    let center = default_pill_center(target_pos, size, canvas_rect);
+    let preview = clamp_pill_rect_in_canvas(center, size, canvas_rect);
+    let fill = Color32::from_rgba_unmultiplied(palette.accent_solid.r(), palette.accent_solid.g(), palette.accent_solid.b(), 32);
+    let stroke = Stroke::new(1.5, palette.accent_solid);
+    let _ =
+        Area::new(Id::NULL.with("textcraft_tb_snap_preview")).order(Order::Middle).interactable(false).fade_in(false).fixed_pos(preview.min).show(
+            ctx,
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(preview.size(), Sense::hover());
+                paint_smooth_rounded_rect(ui.painter(), rect, 12.0, fill, stroke);
+                if matches!(zone, SnapZone::Top | SnapZone::Bottom) {
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.5), palette.accent_text);
+                }
+            },
+        );
+}
+
+struct ToolbarButtonsParams {
+    pill_rect: Rect,
+    vertical: bool,
+    btn_px: f32,
+    gap: f32,
+    icon_px: f32,
+    color_scheme: ToolbarColorScheme,
+    tooltip_place: TooltipPlacement,
+    heading_open: bool,
+    alert_open: bool,
+}
+
+struct ToolbarButtonsOut {
+    event: Option<ToolbarEvent>,
+    heading_anchor: Option<Rect>,
+    alert_anchor: Option<Rect>,
+}
+
+fn paint_toolbar_buttons(ui: &mut Ui, items: &[ToolSlot], p: &ToolbarButtonsParams, palette: &EditorPalette) -> ToolbarButtonsOut {
+    let mut out = ToolbarButtonsOut { event: None, heading_anchor: None, alert_anchor: None };
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let mut cursor = if p.vertical { p.pill_rect.min.y + GRIP_EXTENT + 2.0 } else { p.pill_rect.min.x + GRIP_EXTENT + 2.0 };
+    let max_main = if p.vertical { p.pill_rect.max.y - PILL_PAD_MAIN } else { p.pill_rect.max.x - PILL_PAD_MAIN };
+    let mid_cross = if p.vertical { p.pill_rect.center().x } else { p.pill_rect.center().y };
+
+    for slot in items {
+        match *slot {
+            ToolSlot::Divider => {
+                if cursor + 7.0 > max_main {
+                    break;
+                }
+                let pos = snap_to_pixel(cursor + 3.5, ppp);
+                let seg = if p.vertical {
+                    [Pos2::new(mid_cross - 7.0, pos), Pos2::new(mid_cross + 7.0, pos)]
+                } else {
+                    [Pos2::new(pos, mid_cross - 7.0), Pos2::new(pos, mid_cross + 7.0)]
+                };
+                ui.painter().line_segment(seg, Stroke::new(1.0, palette.card_divider));
+                cursor += 8.0;
+            }
+            ToolSlot::IconBtn { icon, tooltip, active, has_chevron, group, action } => {
+                let main_sz = if !p.vertical && has_chevron { p.btn_px + 7.0 } else { p.btn_px };
+                let cross_sz = if p.vertical && has_chevron { p.btn_px + 6.0 } else { p.btn_px };
+                if cursor + main_sz > max_main + 1.5 {
+                    break;
+                }
+                let rect = if p.vertical {
+                    Rect::from_center_size(Pos2::new(mid_cross, cursor + main_sz * 0.5), Vec2::new(cross_sz, main_sz))
+                } else {
+                    Rect::from_center_size(Pos2::new(cursor + main_sz * 0.5, mid_cross), Vec2::new(main_sz, cross_sz))
+                };
+                let is_active = active || (icon == ToolIcon::HeadingMenu && p.heading_open) || (icon == ToolIcon::AlertMenu && p.alert_open);
+                let resp = ui.interact(rect, ui.make_persistent_id(("tb_icon", icon as u8)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_tool_button_bg(ui.painter(), rect, is_active, resp.hovered(), p.color_scheme, palette);
+                let icon_color = resolve_icon_color(group, is_active, resp.hovered(), p.color_scheme, palette);
+                let icon_center = Pos2::new(if has_chevron { rect.center().x - 3.0 } else { rect.center().x }, rect.center().y);
+                paint_tool_icon(ui.ctx(), ui.painter(), icon_center, p.icon_px, icon, icon_color);
+                if has_chevron {
+                    paint_mini_chevron(ui.painter(), Pos2::new(rect.max.x - 5.5, rect.center().y + 0.5), palette.text_muted);
+                }
+                show_codex_tooltip_placed(ui, &resp, tooltip, None, p.tooltip_place, palette);
+                if resp.clicked() {
+                    if icon == ToolIcon::HeadingMenu {
+                        let next = !p.heading_open;
+                        ctx.data_mut(|d| {
+                            d.insert_temp(Id::NULL.with(HEADING_POPUP_KEY), next);
+                            d.insert_temp(Id::NULL.with(ALERT_POPUP_KEY), false);
+                        });
+                    } else if icon == ToolIcon::AlertMenu {
+                        let next = !p.alert_open;
+                        ctx.data_mut(|d| {
+                            d.insert_temp(Id::NULL.with(ALERT_POPUP_KEY), next);
+                            d.insert_temp(Id::NULL.with(HEADING_POPUP_KEY), false);
+                        });
+                    } else {
+                        out.event = Some(action);
+                    }
+                }
+                if icon == ToolIcon::HeadingMenu {
+                    out.heading_anchor = Some(rect);
+                } else if icon == ToolIcon::AlertMenu {
+                    out.alert_anchor = Some(rect);
+                }
+                cursor += main_sz + p.gap;
+            }
+        }
+    }
+    out
+}
+
+/// Renders fixed window-level workbench controls (`[Focus]  [Source | Split | Live]  |  [Outline]`)
+/// inside the TitleBar's trailing slot (immediately left of the window caption buttons).
+///
+/// Because these controls live in the full-width TitleBar rather than inside the resizable editor
+/// tab strip, toggling Outline, Workspace Tree, or Split Preview NEVER shifts any button's position.
+pub fn show_titlebar_workbench_controls(
+    ui: &mut Ui,
+    bar_center_y: f32,
+    snap: &WorkbenchViewControlsSnapshot,
+    palette: &EditorPalette,
+) -> Option<WorkbenchViewControlEvent> {
+    let show_focus = snap.show_md_modes && snap.md_mode == MarkdownViewMode::Live;
+    let mut total_w = 0.0f32;
+    if show_focus {
+        total_w += 26.0 + 6.0;
+    }
+    if snap.show_md_modes {
+        total_w += 84.0;
+    }
+    if snap.show_md_modes && snap.show_outline_btn {
+        total_w += 11.0;
+    }
     if snap.show_outline_btn {
-        let rect = Rect::from_center_size(Pos2::new(cursor_right - 12.0, center_y), Vec2::splat(24.0));
-        let resp = ui.interact(rect, ui.make_persistent_id("tabbar_outline_btn"), Sense::click());
+        total_w += 26.0;
+    }
+    if total_w <= 0.0 {
+        return None;
+    }
+
+    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w + 4.0, 24.0), Sense::hover());
+    if ui.is_sizing_pass() {
+        return None;
+    }
+
+    let mut event = None;
+    let center_y = bar_center_y.round();
+    let mut cursor_right = bar_rect.max.x - 4.0;
+
+    // 1. Far-right fixed slot: Document Outline sidebar toggle (never moves!).
+    if snap.show_outline_btn {
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, 24.0));
+        let resp = ui.interact(rect, ui.make_persistent_id("titlebar_outline_btn"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Document Outline")));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         paint_tool_button_bg(ui.painter(), rect, snap.outline_open, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
         let color = if snap.outline_open {
             palette.accent_text
@@ -292,17 +595,38 @@ pub fn show_pane_view_controls(
         } else {
             palette.text_muted
         };
-        paint_tool_icon(ui.painter(), rect.center(), 13.0, ToolIcon::OutlineDrawer, color);
-        show_codex_tooltip_placed(ui, &resp, tr("Document Outline (Ctrl+Shift+O)"), None, TooltipPlacement::Below, palette);
+        paint_tool_icon(ui.ctx(), ui.painter(), rect.center(), 15.0, ToolIcon::OutlineDrawer, color);
+        show_codex_tooltip_placed(ui, &resp, tr("Document Outline"), Some("Ctrl+Shift+O"), TooltipPlacement::Below, palette);
         if resp.clicked() {
-            event = Some(PaneViewControlEvent::ToggleOutline);
+            event = Some(WorkbenchViewControlEvent::ToggleOutline);
         }
-        cursor_right = rect.min.x - 4.0;
+        cursor_right = rect.min.x;
     }
 
-    if snap.show_md_modes && snap.md_mode == MarkdownViewMode::Live {
-        let rect = Rect::from_center_size(Pos2::new(cursor_right - 12.0, center_y), Vec2::splat(24.0));
-        let resp = ui.interact(rect, ui.make_persistent_id("tabbar_focus_btn"), Sense::click());
+    if snap.show_md_modes && snap.show_outline_btn {
+        let sep_x = snap_to_pixel(cursor_right - 5.5, ui.ctx().pixels_per_point());
+        ui.painter().line_segment([Pos2::new(sep_x, center_y - 6.0), Pos2::new(sep_x, center_y + 6.0)], Stroke::new(1.0, palette.card_divider));
+        cursor_right -= 11.0;
+    }
+
+    // 2. Fixed Markdown 3-mode compact icon capsule (`Source | Split | Live`, always present in Source too).
+    if snap.show_md_modes {
+        let seg_w = 84.0;
+        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - seg_w * 0.5, center_y), Vec2::new(seg_w, 24.0));
+        if let Some(next_mode) = show_mode_icon_capsule(ui, seg_rect, snap.md_mode, palette) {
+            event = Some(WorkbenchViewControlEvent::SetMarkdownMode(next_mode));
+        }
+        cursor_right = seg_rect.min.x - 6.0;
+    }
+
+    // 3. Optional Focus Mode icon button (sits to the left so toggling Live never shifts mode switcher or Outline).
+    if show_focus {
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, 24.0));
+        let resp = ui.interact(rect, ui.make_persistent_id("titlebar_focus_btn"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Focus Mode")));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         paint_tool_button_bg(ui.painter(), rect, snap.focus_mode, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
         let color = if snap.focus_mode {
             palette.accent_text
@@ -311,19 +635,10 @@ pub fn show_pane_view_controls(
         } else {
             palette.text_muted
         };
-        paint_tool_icon(ui.painter(), rect.center(), 13.0, ToolIcon::FocusFrame, color);
+        paint_tool_icon(ui.ctx(), ui.painter(), rect.center(), 15.0, ToolIcon::FocusFrame, color);
         show_codex_tooltip_placed(ui, &resp, tr("Focus Mode"), None, TooltipPlacement::Below, palette);
         if resp.clicked() {
-            event = Some(PaneViewControlEvent::ToggleFocusMode);
-        }
-        cursor_right = rect.min.x - 4.0;
-    }
-
-    if snap.show_md_modes {
-        let seg_w = 160.0;
-        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - seg_w * 0.5, center_y), Vec2::new(seg_w, 24.0));
-        if let Some(next_mode) = show_mode_segmented(ui, seg_rect, snap.md_mode, 11.5, palette) {
-            event = Some(PaneViewControlEvent::SetMarkdownMode(next_mode));
+            event = Some(WorkbenchViewControlEvent::ToggleFocusMode);
         }
     }
 
@@ -332,13 +647,11 @@ pub fn show_pane_view_controls(
 
 #[derive(Clone, Copy)]
 enum ToolGroup {
-    History,
     Heading,
     Inline,
     Insert,
     Alert,
     Task,
-    View,
 }
 
 #[derive(Clone, Copy)]
@@ -354,44 +667,8 @@ fn push_divider_if_needed(slots: &mut Vec<ToolSlot>) {
 }
 
 fn build_toolbar_layout(snap: &ToolbarStateSnapshot) -> Vec<ToolSlot> {
-    let cfg = snap.config;
-    let mut slots = Vec::with_capacity(22);
-
-    if cfg.show_history {
-        slots.push(ToolSlot::IconBtn {
-            icon: ToolIcon::Undo,
-            tooltip: tr("Undo (Ctrl+Z)"),
-            active: false,
-            has_chevron: false,
-            group: ToolGroup::History,
-            action: ToolbarEvent::Undo,
-        });
-        slots.push(ToolSlot::IconBtn {
-            icon: ToolIcon::Redo,
-            tooltip: tr("Redo (Ctrl+Y)"),
-            active: false,
-            has_chevron: false,
-            group: ToolGroup::History,
-            action: ToolbarEvent::Redo,
-        });
-        if snap.is_markdown {
-            slots.push(ToolSlot::IconBtn {
-                icon: ToolIcon::ClearFormat,
-                tooltip: tr("Clear Formatting"),
-                active: false,
-                has_chevron: false,
-                group: ToolGroup::History,
-                action: ToolbarEvent::MarkdownFormat(MarkdownFormatAction::ClearFormatting),
-            });
-        }
-    }
-
-    if snap.is_markdown {
-        append_markdown_slots(&mut slots, cfg);
-    } else {
-        append_plain_text_slots(&mut slots, snap);
-    }
-
+    let mut slots = Vec::with_capacity(18);
+    append_markdown_slots(&mut slots, snap.config);
     slots
 }
 
@@ -458,6 +735,14 @@ fn append_markdown_slots(slots: &mut Vec<ToolSlot>, cfg: ToolbarConfig) {
             group: ToolGroup::Inline,
             action: ToolbarEvent::MarkdownFormat(MarkdownFormatAction::InlineCode),
         });
+        slots.push(ToolSlot::IconBtn {
+            icon: ToolIcon::ClearFormat,
+            tooltip: tr("Clear Formatting"),
+            active: false,
+            has_chevron: false,
+            group: ToolGroup::Inline,
+            action: ToolbarEvent::MarkdownFormat(MarkdownFormatAction::ClearFormatting),
+        });
     }
 
     if cfg.show_insert_blocks {
@@ -521,46 +806,15 @@ fn append_markdown_slots(slots: &mut Vec<ToolSlot>, cfg: ToolbarConfig) {
     }
 }
 
-fn append_plain_text_slots(slots: &mut Vec<ToolSlot>, snap: &ToolbarStateSnapshot) {
-    push_divider_if_needed(slots);
-    slots.push(ToolSlot::IconBtn {
-        icon: ToolIcon::Find,
-        tooltip: tr("Find (Ctrl+F)"),
-        active: false,
-        has_chevron: false,
-        group: ToolGroup::Insert,
-        action: ToolbarEvent::OpenFind,
-    });
-    if snap.allow_filter {
-        slots.push(ToolSlot::IconBtn {
-            icon: ToolIcon::Filter,
-            tooltip: tr("Live Line Filter (Ctrl+Alt+F)"),
-            active: snap.live_filter_open,
-            has_chevron: false,
-            group: ToolGroup::Insert,
-            action: ToolbarEvent::ToggleLiveFilter,
-        });
-    }
-    push_divider_if_needed(slots);
-    slots.push(ToolSlot::IconBtn {
-        icon: ToolIcon::WordWrap,
-        tooltip: tr("Toggle Word Wrap (Alt+Z)"),
-        active: snap.word_wrap,
-        has_chevron: false,
-        group: ToolGroup::View,
-        action: ToolbarEvent::ToggleWordWrap,
-    });
-}
-
-fn measure_toolbar_width(slots: &[ToolSlot], btn_px: f32, gap: f32) -> f32 {
-    let mut w = 14.0f32;
+fn measure_toolbar_main(slots: &[ToolSlot], btn_px: f32, gap: f32, vertical: bool) -> f32 {
+    let mut span = PILL_PAD_MAIN + 4.0;
     for slot in slots {
         match *slot {
-            ToolSlot::Divider => w += 8.0,
-            ToolSlot::IconBtn { has_chevron, .. } => w += if has_chevron { btn_px + 7.0 + gap } else { btn_px + gap },
+            ToolSlot::Divider => span += 8.0,
+            ToolSlot::IconBtn { has_chevron, .. } => span += if !vertical && has_chevron { btn_px + 7.0 + gap } else { btn_px + gap },
         }
     }
-    w
+    span
 }
 
 fn paint_tool_button_bg(painter: &egui::Painter, rect: Rect, active: bool, hovered: bool, scheme: ToolbarColorScheme, palette: &EditorPalette) {
@@ -597,7 +851,6 @@ fn resolve_icon_color(group: ToolGroup, active: bool, hovered: bool, scheme: Too
             }
         }
         ToolbarColorScheme::SemanticColor => match group {
-            ToolGroup::History | ToolGroup::View => palette.text_normal,
             ToolGroup::Heading => palette.accent_text,
             ToolGroup::Inline => palette.syntax_color(textcraft_syntax::HighlightRole::Function),
             ToolGroup::Insert => palette.syntax_color(textcraft_syntax::HighlightRole::Type),
@@ -607,29 +860,40 @@ fn resolve_icon_color(group: ToolGroup, active: bool, hovered: bool, scheme: Too
     }
 }
 
-fn show_mode_segmented(ui: &mut Ui, rect: Rect, active_mode: MarkdownViewMode, icon_sz: f32, palette: &EditorPalette) -> Option<MarkdownViewMode> {
+/// Sleek, icon-only 3-state Markdown view mode capsule (`Source | Split | Live`) for the TitleBar.
+fn show_mode_icon_capsule(ui: &mut Ui, rect: Rect, active_mode: MarkdownViewMode, palette: &EditorPalette) -> Option<MarkdownViewMode> {
     let mut picked = None;
     paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.gutter_bg, Stroke::new(1.0, palette.card_divider));
     let inner = rect.shrink(2.0);
     let modes = [
-        (MarkdownViewMode::Source, ToolIcon::ModeSource, tr("Source")),
-        (MarkdownViewMode::Split, ToolIcon::ModeSplit, tr("Split")),
-        (MarkdownViewMode::Live, ToolIcon::ModeLive, tr("Live")),
+        (MarkdownViewMode::Source, ToolIcon::ModeSource, tr("Source Mode"), None),
+        (MarkdownViewMode::Split, ToolIcon::ModeSplit, tr("Split Preview"), Some("Ctrl+Shift+V")),
+        (MarkdownViewMode::Live, ToolIcon::ModeLive, tr("Live WYSIWYG"), None),
     ];
-    let seg_w = inner.width() / 3.0;
-    for (idx, (mode, icon, label)) in modes.into_iter().enumerate() {
-        let seg_rect = Rect::from_min_size(Pos2::new(inner.min.x + idx as f32 * seg_w, inner.min.y), Vec2::new(seg_w, inner.height()));
+    let seg_gap = 2.0;
+    let seg_w = (inner.width() - seg_gap * 2.0) / 3.0;
+    for (idx, (mode, icon, tip, shortcut)) in modes.into_iter().enumerate() {
+        let seg_rect = Rect::from_min_size(Pos2::new(inner.min.x + idx as f32 * (seg_w + seg_gap), inner.min.y), Vec2::new(seg_w, inner.height()));
         let is_active = active_mode == mode;
-        let resp = ui.interact(seg_rect, ui.make_persistent_id(("tb_md_mode", idx)), Sense::click());
+        let resp = ui.interact(seg_rect, ui.make_persistent_id(("titlebar_md_mode", idx)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         if is_active {
             paint_smooth_rounded_rect(ui.painter(), seg_rect, UiRadius::SM, palette.card_bg, Stroke::new(1.0, palette.card_border));
         } else if resp.hovered() {
             paint_smooth_rounded_rect(ui.painter(), seg_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
         }
-        let color = if is_active { palette.accent_text } else { palette.text_muted };
-        let icon_pos = Pos2::new(seg_rect.min.x + 11.0, seg_rect.center().y);
-        paint_tool_icon(ui.painter(), icon_pos, icon_sz, icon, color);
-        ui.painter().text(Pos2::new(seg_rect.min.x + 21.0, seg_rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), color);
+        let color = if is_active {
+            palette.accent_text
+        } else if resp.hovered() {
+            palette.text_normal
+        } else {
+            palette.text_muted
+        };
+        paint_tool_icon(ui.ctx(), ui.painter(), seg_rect.center(), 14.0, icon, color);
+        show_codex_tooltip_placed(ui, &resp, tip, shortcut, TooltipPlacement::Below, palette);
         if resp.clicked() {
             picked = Some(mode);
         }
@@ -637,10 +901,32 @@ fn show_mode_segmented(ui: &mut Ui, rect: Rect, active_mode: MarkdownViewMode, i
     picked
 }
 
-fn show_heading_popup(ctx: &egui::Context, anchor: Rect, open_above: bool, palette: &EditorPalette) -> Option<u8> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupSide {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+fn clamped_popup_pos(anchor: Rect, popup_size: Vec2, side: PopupSide, screen: Rect) -> Pos2 {
+    let raw = match side {
+        PopupSide::Above => Pos2::new(anchor.min.x, anchor.min.y - popup_size.y - 6.0),
+        PopupSide::Below => Pos2::new(anchor.min.x, anchor.max.y + 6.0),
+        PopupSide::Left => Pos2::new(anchor.min.x - popup_size.x - 6.0, anchor.center().y - popup_size.y * 0.5),
+        PopupSide::Right => Pos2::new(anchor.max.x + 6.0, anchor.center().y - popup_size.y * 0.5),
+    };
+    let min_x = screen.min.x + 8.0;
+    let min_y = screen.min.y + 8.0;
+    let max_x = (screen.max.x - popup_size.x - 8.0).max(min_x);
+    let max_y = (screen.max.y - popup_size.y - 8.0).max(min_y);
+    Pos2::new(raw.x.clamp(min_x, max_x).round(), raw.y.clamp(min_y, max_y).round())
+}
+
+fn show_heading_popup(ctx: &egui::Context, anchor: Rect, side: PopupSide, palette: &EditorPalette) -> Option<u8> {
     let mut picked = None;
-    let pos = if open_above { Pos2::new(anchor.min.x, anchor.min.y - 196.0) } else { Pos2::new(anchor.min.x, anchor.max.y + 6.0) };
-    let area = Area::new(egui::Id::NULL.with("textcraft_tb_heading_menu")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    let pos = clamped_popup_pos(anchor, Vec2::new(158.0, 192.0), side, ctx.content_rect());
+    let area = Area::new(Id::NULL.with("textcraft_tb_heading_menu")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         Frame::NONE
             .fill(palette.card_bg)
             .stroke(Stroke::new(1.0, palette.card_border))
@@ -685,10 +971,10 @@ fn show_heading_popup(ctx: &egui::Context, anchor: Rect, open_above: bool, palet
     picked
 }
 
-fn show_alert_popup(ctx: &egui::Context, anchor: Rect, open_above: bool, palette: &EditorPalette) -> Option<AlertKind> {
+fn show_alert_popup(ctx: &egui::Context, anchor: Rect, side: PopupSide, palette: &EditorPalette) -> Option<AlertKind> {
     let mut picked = None;
-    let pos = if open_above { Pos2::new(anchor.min.x, anchor.min.y - 148.0) } else { Pos2::new(anchor.min.x, anchor.max.y + 6.0) };
-    let area = Area::new(egui::Id::NULL.with("textcraft_tb_alert_menu")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    let pos = clamped_popup_pos(anchor, Vec2::new(154.0, 144.0), side, ctx.content_rect());
+    let area = Area::new(Id::NULL.with("textcraft_tb_alert_menu")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         Frame::NONE
             .fill(palette.card_bg)
             .stroke(Stroke::new(1.0, palette.card_border))
@@ -738,173 +1024,38 @@ fn paint_mini_chevron(painter: &egui::Painter, c: Pos2, color: Color32) {
     painter.line_segment([Pos2::new(c.x, c.y + 1.3), Pos2::new(c.x + 2.3, c.y - 1.1)], s);
 }
 
-/// Paints crisp pixel-snapped vector toolbar icons scaled cleanly to `sz`.
-pub fn paint_tool_icon(painter: &egui::Painter, c: Pos2, sz: f32, icon: ToolIcon, color: Color32) {
-    let r = sz * 0.44;
-    let st = Stroke::new((sz * 0.10).clamp(1.25, 1.65), color);
-    match icon {
-        ToolIcon::Undo => {
-            painter.line_segment([Pos2::new(c.x - r, c.y - r * 0.18), Pos2::new(c.x + r * 0.45, c.y - r * 0.18)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.45, c.y - r * 0.18), Pos2::new(c.x + r * 0.85, c.y + r * 0.25)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.85, c.y + r * 0.25), Pos2::new(c.x + r * 0.45, c.y + r * 0.72)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.45, c.y + r * 0.72), Pos2::new(c.x - r * 0.35, c.y + r * 0.72)], st);
-            painter.line_segment([Pos2::new(c.x - r, c.y - r * 0.18), Pos2::new(c.x - r * 0.38, c.y - r * 0.75)], st);
-            painter.line_segment([Pos2::new(c.x - r, c.y - r * 0.18), Pos2::new(c.x - r * 0.38, c.y + r * 0.38)], st);
-        }
-        ToolIcon::Redo => {
-            painter.line_segment([Pos2::new(c.x + r, c.y - r * 0.18), Pos2::new(c.x - r * 0.45, c.y - r * 0.18)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.45, c.y - r * 0.18), Pos2::new(c.x - r * 0.85, c.y + r * 0.25)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.85, c.y + r * 0.25), Pos2::new(c.x - r * 0.45, c.y + r * 0.72)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.45, c.y + r * 0.72), Pos2::new(c.x + r * 0.35, c.y + r * 0.72)], st);
-            painter.line_segment([Pos2::new(c.x + r, c.y - r * 0.18), Pos2::new(c.x + r * 0.38, c.y - r * 0.75)], st);
-            painter.line_segment([Pos2::new(c.x + r, c.y - r * 0.18), Pos2::new(c.x + r * 0.38, c.y + r * 0.38)], st);
-        }
-        ToolIcon::ClearFormat => {
-            let poly = vec![
-                Pos2::new(c.x - r * 0.2, c.y - r * 0.85),
-                Pos2::new(c.x + r * 0.9, c.y - r * 0.05),
-                Pos2::new(c.x + r * 0.1, c.y + r * 0.8),
-                Pos2::new(c.x - r * 0.85, c.y + r * 0.8),
-                Pos2::new(c.x - r * 0.95, c.y + r * 0.2),
-            ];
-            painter.add(egui::epaint::PathShape::closed_line(poly, st));
-            painter.line_segment([Pos2::new(c.x - r * 0.55, c.y - r * 0.1), Pos2::new(c.x + r * 0.4, c.y + r * 0.5)], st);
-        }
-        ToolIcon::Heading2 => paint_typo_glyph(painter, c, sz, "H2", color, false),
-        ToolIcon::Heading3 => paint_typo_glyph(painter, c, sz, "H3", color, false),
-        ToolIcon::HeadingMenu => paint_typo_glyph(painter, c, sz, "Hn", color, false),
-        ToolIcon::Bold => paint_typo_glyph(painter, c, sz + 1.0, "B", color, true),
-        ToolIcon::Italic => {
-            let h = r * 0.82;
-            let lean = r * 0.25;
-            painter.line_segment([Pos2::new(c.x - r * 0.25 + lean, c.y - h), Pos2::new(c.x + r * 0.45 + lean, c.y - h)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.1 + lean, c.y - h), Pos2::new(c.x - r * 0.1 - lean, c.y + h)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.45 - lean, c.y + h), Pos2::new(c.x + r * 0.25 - lean, c.y + h)], st);
-        }
-        ToolIcon::Strike => {
-            paint_typo_glyph(painter, c, sz, "S", color, false);
-            painter.line_segment([Pos2::new(c.x - r * 0.95, c.y + 0.5), Pos2::new(c.x + r * 0.95, c.y + 0.5)], st);
-        }
-        ToolIcon::InlineCode | ToolIcon::ModeSource => {
-            painter.line_segment([Pos2::new(c.x - r * 0.35, c.y - r * 0.6), Pos2::new(c.x - r * 0.95, c.y)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.95, c.y), Pos2::new(c.x - r * 0.35, c.y + r * 0.6)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.18, c.y - r * 0.72), Pos2::new(c.x - r * 0.18, c.y + r * 0.72)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.35, c.y - r * 0.6), Pos2::new(c.x + r * 0.95, c.y)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.95, c.y), Pos2::new(c.x + r * 0.35, c.y + r * 0.6)], st);
-        }
-        ToolIcon::Link => {
-            let b1 = Rect::from_center_size(Pos2::new(c.x - r * 0.28, c.y + r * 0.2), Vec2::new(r * 1.15, r * 0.68));
-            let b2 = Rect::from_center_size(Pos2::new(c.x + r * 0.28, c.y - r * 0.2), Vec2::new(r * 1.15, r * 0.68));
-            painter.rect_stroke(b1, CornerRadius::same(4), st, egui::StrokeKind::Inside);
-            painter.rect_stroke(b2, CornerRadius::same(4), st, egui::StrokeKind::Inside);
-        }
-        ToolIcon::Table => {
-            let box_r = Rect::from_center_size(c, Vec2::splat(r * 1.85));
-            painter.rect_stroke(box_r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            let y1 = box_r.min.y + box_r.height() * 0.36;
-            let y2 = box_r.min.y + box_r.height() * 0.68;
-            let x1 = box_r.min.x + box_r.width() * 0.36;
-            let x2 = box_r.min.x + box_r.width() * 0.68;
-            painter.line_segment([Pos2::new(box_r.min.x + 1.0, y1), Pos2::new(box_r.max.x - 1.0, y1)], st);
-            painter.line_segment([Pos2::new(box_r.min.x + 1.0, y2), Pos2::new(box_r.max.x - 1.0, y2)], st);
-            painter.line_segment([Pos2::new(x1, box_r.min.y + 1.0), Pos2::new(x1, box_r.max.y - 1.0)], st);
-            painter.line_segment([Pos2::new(x2, box_r.min.y + 1.0), Pos2::new(x2, box_r.max.y - 1.0)], st);
-        }
-        ToolIcon::TaskCheck => {
-            painter.circle_stroke(c, r * 0.92, st);
-            painter.line_segment([Pos2::new(c.x - r * 0.42, c.y + r * 0.04), Pos2::new(c.x - r * 0.08, c.y + r * 0.38)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.08, c.y + r * 0.38), Pos2::new(c.x + r * 0.48, c.y - r * 0.32)], st);
-        }
-        ToolIcon::AlertMenu => {
-            let box_r = Rect::from_center_size(Pos2::new(c.x, c.y - r * 0.1), Vec2::new(r * 1.85, r * 1.5));
-            painter.rect_stroke(box_r, CornerRadius::same(3), st, egui::StrokeKind::Inside);
-            painter.line_segment([Pos2::new(c.x, box_r.min.y + 2.5), Pos2::new(c.x, box_r.center().y + 0.8)], st);
-            painter.circle_filled(Pos2::new(c.x, box_r.max.y - 2.6), 0.95, color);
-        }
-        ToolIcon::CodeBlock => {
-            let box_r = Rect::from_center_size(c, Vec2::splat(r * 1.85));
-            painter.rect_stroke(box_r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            painter.line_segment([Pos2::new(c.x - r * 0.15, c.y - r * 0.36), Pos2::new(c.x - r * 0.52, c.y)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.52, c.y), Pos2::new(c.x - r * 0.15, c.y + r * 0.36)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.15, c.y - r * 0.36), Pos2::new(c.x + r * 0.52, c.y)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.52, c.y), Pos2::new(c.x + r * 0.15, c.y + r * 0.36)], st);
-        }
-        ToolIcon::BulletList => {
-            for &dy in &[-r * 0.58, 0.0, r * 0.58] {
-                painter.circle_filled(Pos2::new(c.x - r * 0.72, c.y + dy), 1.25, color);
-                painter.line_segment([Pos2::new(c.x - r * 0.25, c.y + dy), Pos2::new(c.x + r * 0.92, c.y + dy)], st);
-            }
-        }
-        ToolIcon::Quote => {
-            painter.line_segment([Pos2::new(c.x - r * 0.75, c.y - r * 0.72), Pos2::new(c.x - r * 0.75, c.y + r * 0.72)], Stroke::new(2.2, color));
-            for &dy in &[-r * 0.42, 0.0, r * 0.42] {
-                painter.line_segment([Pos2::new(c.x - r * 0.2, c.y + dy), Pos2::new(c.x + r * 0.85, c.y + dy)], st);
-            }
-        }
-        ToolIcon::Find => {
-            let lens = Pos2::new(c.x - r * 0.18, c.y - r * 0.18);
-            painter.circle_stroke(lens, r * 0.64, st);
-            painter.line_segment([Pos2::new(lens.x + r * 0.46, lens.y + r * 0.46), Pos2::new(c.x + r * 0.88, c.y + r * 0.88)], st);
-        }
-        ToolIcon::Filter => {
-            let pts = vec![
-                Pos2::new(c.x - r * 0.9, c.y - r * 0.7),
-                Pos2::new(c.x + r * 0.9, c.y - r * 0.7),
-                Pos2::new(c.x + r * 0.2, c.y + r * 0.05),
-                Pos2::new(c.x + r * 0.2, c.y + r * 0.82),
-                Pos2::new(c.x - r * 0.2, c.y + r * 0.62),
-                Pos2::new(c.x - r * 0.2, c.y + r * 0.05),
-            ];
-            painter.add(egui::epaint::PathShape::closed_line(pts, st));
-        }
-        ToolIcon::QuickSwitch => {
-            let back = Rect::from_center_size(Pos2::new(c.x + r * 0.22, c.y - r * 0.22), Vec2::splat(r * 1.35));
-            let front = Rect::from_center_size(Pos2::new(c.x - r * 0.22, c.y + r * 0.22), Vec2::splat(r * 1.35));
-            painter.rect_stroke(back, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            painter.rect_stroke(front, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-        }
-        ToolIcon::WordWrap => {
-            painter.line_segment([Pos2::new(c.x - r * 0.85, c.y - r * 0.55), Pos2::new(c.x + r * 0.85, c.y - r * 0.55)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.85, c.y), Pos2::new(c.x + r * 0.65, c.y)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.65, c.y), Pos2::new(c.x + r * 0.65, c.y + r * 0.55)], st);
-            painter.line_segment([Pos2::new(c.x + r * 0.65, c.y + r * 0.55), Pos2::new(c.x + r * 0.1, c.y + r * 0.55)], st);
-            painter.line_segment([Pos2::new(c.x - r * 0.85, c.y + r * 0.55), Pos2::new(c.x - r * 0.25, c.y + r * 0.55)], st);
-        }
-        ToolIcon::SplitRight | ToolIcon::ModeSplit => {
-            let box_r = Rect::from_center_size(c, Vec2::new(r * 1.9, r * 1.65));
-            painter.rect_stroke(box_r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            painter.line_segment([Pos2::new(c.x, box_r.min.y + 1.0), Pos2::new(c.x, box_r.max.y - 1.0)], st);
-        }
-        ToolIcon::ModeLive => {
-            painter.circle_stroke(c, r * 0.88, st);
-            painter.circle_filled(c, r * 0.34, color);
-        }
-        ToolIcon::FocusFrame => {
-            let b = r * 0.82;
-            let t = r * 0.42;
-            for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let corner = Pos2::new(c.x + sx * b, c.y + sy * b);
-                painter.line_segment([corner, Pos2::new(corner.x - sx * t, corner.y)], st);
-                painter.line_segment([corner, Pos2::new(corner.x, corner.y - sy * t)], st);
-            }
-        }
-        ToolIcon::OutlineDrawer => {
-            let box_r = Rect::from_center_size(c, Vec2::new(r * 1.9, r * 1.65));
-            painter.rect_stroke(box_r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            let split_x = box_r.max.x - box_r.width() * 0.36;
-            painter.line_segment([Pos2::new(split_x, box_r.min.y + 1.0), Pos2::new(split_x, box_r.max.y - 1.0)], st);
-            painter.line_segment([Pos2::new(box_r.min.x + 2.5, c.y - r * 0.28), Pos2::new(split_x - 2.5, c.y - r * 0.28)], st);
-            painter.line_segment([Pos2::new(box_r.min.x + 2.5, c.y + r * 0.28), Pos2::new(split_x - 2.5, c.y + r * 0.28)], st);
+/// Maps a semantic [`ToolIcon`] onto its official Lucide 24×24 SVG icon.
+impl ToolIcon {
+    #[must_use]
+    pub const fn to_lucide(self) -> LucideIcon {
+        match self {
+            Self::ClearFormat => LucideIcon::RemoveFormatting,
+            Self::Heading2 => LucideIcon::Heading2,
+            Self::Heading3 => LucideIcon::Heading3,
+            Self::HeadingMenu => LucideIcon::Heading,
+            Self::Bold => LucideIcon::Bold,
+            Self::Italic => LucideIcon::Italic,
+            Self::Strike => LucideIcon::Strikethrough,
+            Self::InlineCode => LucideIcon::Code,
+            Self::Link => LucideIcon::Link2,
+            Self::Table => LucideIcon::Table2,
+            Self::TaskCheck => LucideIcon::ListChecks,
+            Self::AlertMenu => LucideIcon::MessageSquareWarning,
+            Self::CodeBlock => LucideIcon::SquareCode,
+            Self::BulletList => LucideIcon::List,
+            Self::Quote => LucideIcon::Quote,
+            Self::ModeSplit => LucideIcon::Columns2,
+            Self::ModeSource => LucideIcon::CodeXml,
+            Self::ModeLive => LucideIcon::BookOpen,
+            Self::FocusFrame => LucideIcon::Focus,
+            Self::OutlineDrawer => LucideIcon::PanelRight,
         }
     }
 }
 
-fn paint_typo_glyph(painter: &egui::Painter, c: Pos2, sz: f32, text: &str, color: Color32, bold: bool) {
-    let font_size = (sz * 0.88).clamp(11.0, 14.5);
-    painter.text(c, Align2::CENTER_CENTER, text, FontId::proportional(font_size), color);
-    if bold {
-        painter.text(Pos2::new(c.x + 0.55, c.y), Align2::CENTER_CENTER, text, FontId::proportional(font_size), color);
-    }
+/// Paints a crisp DPI-aware Lucide SVG toolbar icon centered at `c` with logical size `sz`.
+pub fn paint_tool_icon(ctx: &egui::Context, painter: &egui::Painter, c: Pos2, sz: f32, icon: ToolIcon, color: Color32) {
+    paint_lucide_icon(ctx, painter, c, sz, icon.to_lucide(), color);
 }
 
 #[cfg(test)]
@@ -914,18 +1065,73 @@ mod tests {
     use super::{ToolbarStateSnapshot, build_toolbar_layout, should_show_toolbar};
 
     #[test]
-    fn visibility_and_group_toggles_adapt_cleanly_between_markdown_and_plain_text() {
+    fn visibility_and_group_toggles_adapt_cleanly_between_live_and_hidden() {
         let mut cfg = ToolbarConfig::default();
-        assert!(!should_show_toolbar(cfg, false, false));
-        assert!(should_show_toolbar(cfg, true, false));
+        assert!(!should_show_toolbar(cfg, false));
+        assert!(should_show_toolbar(cfg, true));
 
-        cfg.visibility = ToolbarVisibility::Always;
-        assert!(should_show_toolbar(cfg, false, false));
+        cfg.visibility = ToolbarVisibility::Hidden;
+        assert!(!should_show_toolbar(cfg, true));
 
-        let md_snap = ToolbarStateSnapshot { config: cfg, is_markdown: true, word_wrap: true, live_filter_open: false, allow_filter: true };
+        cfg.visibility = ToolbarVisibility::LiveOnly;
+        let md_snap = ToolbarStateSnapshot { config: cfg };
         let md_full = build_toolbar_layout(&md_snap).len();
         cfg.show_insert_blocks = false;
-        let md_trimmed = build_toolbar_layout(&ToolbarStateSnapshot { config: cfg, ..md_snap }).len();
+        let md_trimmed = build_toolbar_layout(&ToolbarStateSnapshot { config: cfg }).len();
         assert!(md_trimmed < md_full);
+    }
+
+    #[test]
+    fn floating_toolbar_snaps_to_all_four_edges_and_stays_inside_canvas() {
+        use egui::{Pos2, Rect, Vec2};
+
+        use crate::storage::ToolbarPosition;
+
+        let canvas = Rect::from_min_max(Pos2::new(100.0, 60.0), Pos2::new(1100.0, 760.0));
+        let horiz = Vec2::new(320.0, 37.0);
+        let vert = Vec2::new(43.0, 320.0);
+
+        // Near all 4 edges snaps cleanly to Top / Bottom / Left / Right.
+        assert_eq!(
+            super::commit_toolbar_drop(Pos2::new(560.0, 95.0), canvas, ToolbarPosition::FloatingBottom),
+            super::ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingTop, floating_anchor: None }
+        );
+        assert_eq!(
+            super::commit_toolbar_drop(Pos2::new(560.0, 710.0), canvas, ToolbarPosition::FloatingTop),
+            super::ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingBottom, floating_anchor: None }
+        );
+        assert_eq!(
+            super::commit_toolbar_drop(Pos2::new(140.0, 360.0), canvas, ToolbarPosition::FloatingBottom),
+            super::ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingLeft, floating_anchor: None }
+        );
+        assert_eq!(
+            super::commit_toolbar_drop(Pos2::new(1040.0, 360.0), canvas, ToolbarPosition::FloatingBottom),
+            super::ToolbarEvent::MoveToolbar { position: ToolbarPosition::FloatingRight, floating_anchor: None }
+        );
+
+        // Left & Right resolve to vertical pills; Top & Bottom resolve to horizontal pills.
+        for (pos, expect_vert) in [
+            (ToolbarPosition::FloatingTop, false),
+            (ToolbarPosition::FloatingBottom, false),
+            (ToolbarPosition::FloatingLeft, true),
+            (ToolbarPosition::FloatingRight, true),
+        ] {
+            let cfg = ToolbarConfig { position: pos, floating_anchor: None, ..ToolbarConfig::default() };
+            let (rect, vertical, _) = super::resolve_floating_rect(cfg, canvas, super::ToolbarDragState::default(), horiz, vert);
+            assert_eq!(vertical, expect_vert);
+            assert!(canvas.contains_rect(rect));
+        }
+
+        // Mid-canvas drop preserves custom normalized anchor and clamps cleanly inside canvas.
+        let free = super::commit_toolbar_drop(Pos2::new(450.0, 340.0), canvas, ToolbarPosition::FloatingLeft);
+        let super::ToolbarEvent::MoveToolbar { position, floating_anchor } = free else {
+            panic!("expected MoveToolbar event");
+        };
+        assert_eq!(position, ToolbarPosition::FloatingLeft);
+        let anchor = floating_anchor.expect("custom floating anchor");
+        let cfg = ToolbarConfig { position, floating_anchor: Some(anchor), ..ToolbarConfig::default() };
+        let (rect, vertical, _) = super::resolve_floating_rect(cfg, canvas, super::ToolbarDragState::default(), horiz, vert);
+        assert!(vertical);
+        assert!(canvas.contains_rect(rect));
     }
 }

@@ -13,7 +13,6 @@ use textcraft_syntax::available_languages;
 use crate::display::{hairline_stroke_width, snap_to_pixel, snap_to_pixel_center};
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt};
-use crate::markdown::parser::MarkdownStats;
 use crate::notifications::paint_bell_glyph;
 use crate::palette::EditorPalette;
 use crate::storage::WorkbenchTier;
@@ -100,8 +99,6 @@ pub struct StatusBarSnapshot<'a> {
     pub active_task_progress: Option<f32>,
     /// Active progressive workbench mode (`Minimal`, `Standard`, or `Workspace`).
     pub workbench_tier: WorkbenchTier,
-    /// Optional Markdown word/reading-time statistics (displayed cleanly beside line/char counts).
-    pub md_stats: Option<MarkdownStats>,
 }
 
 /// User interaction emitted by the bottom status bar.
@@ -191,14 +188,6 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
     let chars_s = snap.chars.to_string();
     let stats_label = tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)]);
     paint_right_text(ui, &mut right_x, center_y, &stats_label, 0.0, palette.text_muted);
-
-    if let Some(md) = snap.md_stats {
-        advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_TEXT_GAP, palette);
-        let words_s = md.words.to_string();
-        let mins_s = md.read_minutes.to_string();
-        let md_label = tr_fmt("{words} words · {min} min", &[("words", &words_s), ("min", &mins_s)]);
-        paint_right_text(ui, &mut right_x, center_y, &md_label, 0.0, palette.text_muted);
-    }
 
     advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_TEXT_GAP, palette);
     let caret_label = format_caret_label(snap);

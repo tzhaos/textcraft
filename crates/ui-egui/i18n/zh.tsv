@@ -326,7 +326,7 @@
 	Choose an OS-installed monospace font for the editor canvas.	从本机已安装的等宽字体中选择编辑器渲染字体。
 	System Default	系统默认
 	Font Size	字号
-	Editor monospace typography size (9–32 pt).	编辑器等宽字体大小（9–32 pt）。
+	Editor monospace typography size (10–48 pt, 0.5 pt steps).	编辑器等宽字体大小（10–48 pt，每次 0.5 pt 精细步进）。
 	Decrease Font Size	减小字号
 	Increase Font Size	增大字号
 	Reset to 14 pt	重置为 14 pt
@@ -694,7 +694,7 @@
 	Headings (H2, H3, Hn)	标题层级 (H2 / H3 / Hn)
 	Quick heading level buttons and H1–H6 dropdown picker.	快捷二级/三级标题按钮与 H1–H6 下拉菜单。
 	Inline Formatting	行内格式
-	Bold, Italic, Strikethrough, and Inline Code buttons.	加粗、斜体、删除线与行内代码图标。
+	Bold, Italic, Strikethrough, Inline Code, and Clear Formatting buttons.	加粗、斜体、删除线、行内代码与清除格式按钮。
 	Block Insertion	块级插入工具
 	Link, Table, Task List, Alert callouts, Code Block, List, and Blockquote icons.	链接、表格、任务列表、Alerts 提示框、代码块、列表与引用图标。
 	View Mode Switcher	视图模式切换器
@@ -755,3 +755,49 @@
 	Clear Bookmarks	清除书签
 	Reveal in Explorer	在资源管理器中显示
 	Windows Context Menu	Windows 右键菜单
+	Appearance & Theme	外观与主题
+	Mouse Wheel Zoom (Ctrl + Wheel)	鼠标滚轮缩放字号 (Ctrl + 滚轮)
+	Hold Ctrl and scroll the mouse wheel over the editor to resize font size.	在编辑区按住 Ctrl 并滚动鼠标滚轮，实时放大或缩小字体。
+	Middle-Click Reset Zoom (Ctrl + Middle Click)	中键重置字号 (Ctrl + 中键)
+	Press Ctrl + Middle Mouse Button in the editor to reset font size back to 14 pt.	在编辑区按住 Ctrl 并点击鼠标中键，一键恢复默认 14 pt 字号。
+	Zoom reset to 100% (14 pt)	字号已重置为 100% (14 pt)
+	Floating Right	右侧悬浮
+	Live Mode Only	仅即时模式
+	Show the floating toolbar only in Live WYSIWYG mode so plain-text and source editors stay unobstructed.	仅在所见即所得（即时）模式下显示悬浮工具栏，避免遮挡纯文本和源码编辑区。
+	Top	顶部
+	Bottom	底部
+	Left	左侧
+	Right	右侧
+	Float over the Live WYSIWYG canvas at Top, Bottom, Left, or Right; drag its grip handle anywhere to reposition or snap.	悬浮在所见即所得画布的上、下、左、右四侧；拖动把手可自由移动或自动贴边吸附。
+	Reset Position	重置位置
+	Drag to move (snaps to Top, Bottom, Left, or Right; double-click to flip)	拖动以移动工具栏（贴近上/下/左/右边缘自动吸附，双击切换横竖停靠）
+	Snap Top	吸附到顶部
+	Snap Bottom	吸附到底部
+	Snap Left	吸附到左侧
+	Snap Right	吸附到右侧
+	Start writing Markdown… (# Heading, **bold**, - list, ```code)	开始写作 Markdown…（支持 # 标题、**加粗**、- 列表、```代码）
+	Click to continue writing…	点击此处继续写作…
+	Ctrl+Enter to exit	Ctrl+Enter 退出块
+	+ Row	+ 行
+	+ Column	+ 列
+	- Row	- 行
+	Source Mode	源码模式
+	Markdown Style	Markdown 渲染风格
+	Minimal Prose	极简阅读
+	Choose the visual typography and card theme for Markdown Split Preview and Live WYSIWYG.	选择 Markdown 分屏预览与所见即所得的排版及卡片视觉风格。
+	Bookmarks	书签
+	Hide Panel	隐藏面板
+	Float Panel	浮动窗口
+	Dock Panel	停靠面板
+	Auto-Hide Panel	自动隐藏（取消固定）
+	Pin (Dock) Panel	固定停靠
+	Dock Left	停靠到左侧
+	Dock Right	停靠到右侧
+	Dock Top	停靠到顶部
+	Dock Bottom	停靠到底部
+	Float Window	浮动窗口
+	Toggle Here	切换当前行书签
+	Clear	清空
+	No bookmarks in this document. Press Ctrl+F2 to add one.	当前文档暂无书签，按 Ctrl+F2 可在光标行添加书签。
+	(blank line)	（空行）
+	Search in folder…	在文件夹中搜索…

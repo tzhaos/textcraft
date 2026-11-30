@@ -13,7 +13,7 @@ use crate::editor_view::EditorConfig;
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
-use crate::storage::WorkbenchTier;
+use crate::storage::{MarkdownStylePreset, WorkbenchTier};
 use crate::ui_kit::{
     UiRadius, UiType, clean_menu_label, compute_rect_popup_pos, compute_submenu_pos, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect,
     update_temp_state,
@@ -98,8 +98,10 @@ pub enum MenuAction {
     ToggleOutline,
     /// Toggle the live Markdown split preview pane (`Ctrl+Shift+V`).
     ToggleMarkdownPreview,
-    /// Toggle Typora-style single-canvas Markdown Live WYSIWYG mode.
+    /// Toggle single-canvas Markdown Live WYSIWYG mode.
     ToggleMarkdownLive,
+    /// Switch the Markdown visual rendering preset (`GitHub`, `Antigravity`, `MinimalProse`).
+    SetMarkdownStyle(MarkdownStylePreset),
     /// Toggle Rainbow CSV/TSV column coloring.
     ToggleRainbowCsv,
     /// Split the active pane in `SplitDirection`.
@@ -182,8 +184,10 @@ pub struct MenuBarSnapshot<'a> {
     pub outline_open: bool,
     /// Whether the live Markdown split preview pane is open.
     pub markdown_preview_open: bool,
-    /// Whether Typora-style Markdown Live WYSIWYG mode is active.
+    /// Whether Markdown Live WYSIWYG mode is active.
     pub markdown_live_open: bool,
+    /// Active Markdown rendering style preset (`GitHub`, `Antigravity`, `MinimalProse`).
+    pub markdown_style: MarkdownStylePreset,
     /// Whether Rainbow CSV/TSV column highlighting is enabled.
     pub rainbow_csv_enabled: bool,
     /// Active progressive on-demand workbench tier (`Minimal` / `Standard` / `Workspace`).
@@ -228,7 +232,7 @@ impl<T> MenuRow<T> {
     }
 }
 
-/// One top-level menu in the unified MenuBar (`File`, `Edit`, `Search`, `View`, `Theme`).
+/// One top-level menu in the unified MenuBar (`File`, `Edit`, `Search`, `View`).
 pub struct TopMenu<T> {
     /// Display title (accelerator `&` stripped cleanly).
     pub title: String,
@@ -482,6 +486,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                     ],
                 ),
                 MenuRow::action(tr("Customize Toolbar…"), "", MenuAction::OpenToolbarSettings),
+                MenuRow::submenu(tr("Appearance & Theme"), true, theme_items),
                 MenuRow::Divider,
                 MenuRow::Action {
                     label: clean_menu_label(tr("Document Outline")),
@@ -492,6 +497,30 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 },
                 MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
                 MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
+                MenuRow::submenu(
+                    tr("Markdown Style"),
+                    true,
+                    vec![
+                        MenuRow::check(
+                            "GitHub",
+                            "",
+                            snap.markdown_style == MarkdownStylePreset::GitHub,
+                            MenuAction::SetMarkdownStyle(MarkdownStylePreset::GitHub),
+                        ),
+                        MenuRow::check(
+                            "Antigravity",
+                            "",
+                            snap.markdown_style == MarkdownStylePreset::Antigravity,
+                            MenuAction::SetMarkdownStyle(MarkdownStylePreset::Antigravity),
+                        ),
+                        MenuRow::check(
+                            tr("Minimal Prose"),
+                            "",
+                            snap.markdown_style == MarkdownStylePreset::MinimalProse,
+                            MenuAction::SetMarkdownStyle(MarkdownStylePreset::MinimalProse),
+                        ),
+                    ],
+                ),
                 MenuRow::check(tr("Rainbow CSV Columns"), "", snap.rainbow_csv_enabled, MenuAction::ToggleRainbowCsv),
                 MenuRow::Divider,
                 MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
@@ -544,7 +573,6 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::action(tr("&Reset Zoom"), "Ctrl+0", MenuAction::ZoomReset),
             ],
         },
-        TopMenu { title: tr("&Theme").to_owned(), items: theme_items },
     ]
 }
 
