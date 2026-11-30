@@ -190,6 +190,31 @@ impl<A: ShellApp> eframe::App for NativeShellDriver<A> {
     }
 }
 
+/// Clamps requested `wgpu::Limits` against the limits actually supported by an adapter.
+///
+/// `egui-wgpu` defaults to requesting `wgpu::Limits::default()` (`max_color_attachments = 8`,
+/// `max_storage_buffers_per_shader_stage = 8`, `max_storage_textures_per_shader_stage = 4`),
+/// even though `egui` only needs one color attachment and no storage bindings. On Vulkan drivers
+/// that report a low `maxFragmentCombinedOutputResources` (such as Lisuan 7G100, where `wgpu-hal`
+/// caps those limits to `2 / 3 / 3`), requesting unclamped defaults fails `request_device`.
+fn clamp_wgpu_limits(requested: eframe::wgpu::Limits, supported: &eframe::wgpu::Limits) -> eframe::wgpu::Limits {
+    requested.or_worse_values_from(supported)
+}
+
+/// Wraps `WgpuSetup::CreateNew::device_descriptor` so requested device limits never exceed the
+/// selected adapter's reported limits.
+fn clamp_wgpu_setup_device_limits(wgpu_setup: &mut eframe::egui_wgpu::WgpuSetup) {
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create_new) = wgpu_setup {
+        let base_descriptor = Arc::clone(&create_new.device_descriptor);
+        create_new.device_descriptor = Arc::new(move |adapter| {
+            let mut desc = base_descriptor(adapter);
+            let supported = adapter.limits();
+            desc.required_limits = clamp_wgpu_limits(desc.required_limits, &supported);
+            desc
+        });
+    }
+}
+
 /// Launches the TextCraft native desktop window with the embedded 256×256 Notebook+Pencil icon
 /// attached directly to `eframe::NativeOptions::viewport` so Windows sets both `ICON_BIG`
 /// (Taskbar / Alt+Tab) and `ICON_SMALL` (title bar) at window creation time.
@@ -202,6 +227,7 @@ pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
         default_settings_path().as_deref().map_or_else(PersistedSettings::default, load_persisted_settings).prefs
     };
     native.wgpu_options.surface = startup_prefs.refresh_rate_mode.to_surface_config();
+    clamp_wgpu_setup_device_limits(&mut native.wgpu_options.wgpu_setup);
     let display_telemetry = DisplayTelemetry::new();
     native.viewport_hooks = Some(display_telemetry.hook());
     if let Some(icon) = app_icon::decode_embedded_icon() {
@@ -3665,5 +3691,28 @@ mod tests {
         assert_eq!(cfg.cursor_style, crate::editor_view::CursorStyle::Block);
         assert_eq!(cfg.large_file_threshold_mib, 32);
         assert_eq!(loaded.prefs, custom_prefs);
+    }
+
+    #[test]
+    fn clamp_wgpu_limits_fits_constrained_vulkan_adapters() {
+        let requested = eframe::wgpu::Limits { max_texture_dimension_2d: 8192, ..eframe::wgpu::Limits::default() };
+        let lisuan_like = eframe::wgpu::Limits {
+            max_color_attachments: 2,
+            max_storage_textures_per_shader_stage: 3,
+            max_storage_buffers_per_shader_stage: 3,
+            max_color_attachment_bytes_per_sample: 32,
+            ..eframe::wgpu::Limits::default()
+        };
+        assert!(!requested.check_limits(&lisuan_like));
+
+        let clamped = super::clamp_wgpu_limits(requested.clone(), &lisuan_like);
+        assert!(clamped.check_limits(&lisuan_like));
+        assert_eq!(clamped.max_color_attachments, 2);
+        assert_eq!(clamped.max_storage_textures_per_shader_stage, 3);
+        assert_eq!(clamped.max_storage_buffers_per_shader_stage, 3);
+
+        // Compliant adapters keep the full requested limits unchanged.
+        let compliant = eframe::wgpu::Limits { max_texture_dimension_2d: 16384, ..eframe::wgpu::Limits::default() };
+        assert_eq!(super::clamp_wgpu_limits(requested.clone(), &compliant), requested);
     }
 }
