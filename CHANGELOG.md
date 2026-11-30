@@ -3,6 +3,12 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.5.1] - 2026-11-30
+
+### Changed — Editable-Surface Toolbox Scoping & Tab-Bar View Controls
+- **Scoped Formatting Toolbox Strictly to Editable Canvas**: removed the top full-width toolbar band above the tab bar; the floating/docked vector-icon toolbox now renders exclusively inside the active editable document surface (below the tab strip in Source/Split/Live modes) and automatically hides on read-only files, Settings, read-only Markdown preview panes, Document Outline, and the Workspace File Tree, with adaptive compact spacing on narrow split panes.
+- **Separated Document View Controls & Reading Stats**: relocated `Source | Split | Live`, `Focus Mode`, and `Document Outline` controls cleanly to the right edge of the active tab bar (including Live WYSIWYG mode), moved Markdown word count & reading time into the bottom status bar, and trimmed `Settings -> Toolbar` to the 4 pure editing-toolbox feature groups.
+
 ## [1.5.0] - 2026-11-30
 
 ### Added — Progressive Three-Tier Architecture, Customizable Vector-Icon Toolbar & Visual Layout Polish
