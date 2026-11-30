@@ -91,6 +91,8 @@ pub enum MenuAction {
     ToggleOutline,
     /// Toggle the live Markdown split preview pane (`Ctrl+Shift+V`).
     ToggleMarkdownPreview,
+    /// Toggle Typora-style single-canvas Markdown Live WYSIWYG mode.
+    ToggleMarkdownLive,
     /// Toggle Rainbow CSV/TSV column coloring.
     ToggleRainbowCsv,
     /// Split the active pane in `SplitDirection`.
@@ -173,6 +175,8 @@ pub struct MenuBarSnapshot<'a> {
     pub outline_open: bool,
     /// Whether the live Markdown split preview pane is open.
     pub markdown_preview_open: bool,
+    /// Whether Typora-style Markdown Live WYSIWYG mode is active.
+    pub markdown_live_open: bool,
     /// Whether Rainbow CSV/TSV column highlighting is enabled.
     pub rainbow_csv_enabled: bool,
 }
@@ -446,6 +450,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::Divider,
                 MenuRow::check(tr("Document Outline"), "Ctrl+Shift+O", snap.outline_open, MenuAction::ToggleOutline),
                 MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
+                MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
                 MenuRow::check(tr("Rainbow CSV Columns"), "", snap.rainbow_csv_enabled, MenuAction::ToggleRainbowCsv),
                 MenuRow::Divider,
                 MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),

@@ -70,6 +70,55 @@ static MONO_BYTES_CACHE: OnceLock<Mutex<HashMap<String, Arc<FontData>>>> = OnceL
 static CJK_FONT_DATA: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
 static CJK_WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
 
+struct MdFontBundle {
+    bold_latin: Option<Arc<FontData>>,
+    bold_cjk: Option<Arc<FontData>>,
+    italic_latin: Option<Arc<FontData>>,
+}
+
+static MD_FONT_DATA: OnceLock<MdFontBundle> = OnceLock::new();
+static MD_WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Named `egui::FontFamily` registered lazily on first Markdown activation for true Bold text.
+pub const MD_BOLD_FAMILY: &str = "md_bold";
+/// Named `egui::FontFamily` registered lazily on first Markdown activation for true Italic text.
+pub const MD_ITALIC_FAMILY: &str = "md_italic";
+
+#[cfg(windows)]
+const BOLD_LATIN_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"];
+#[cfg(windows)]
+const BOLD_CJK_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\msyhbd.ttc", r"C:\Windows\Fonts\Dengb.ttf"];
+#[cfg(windows)]
+const ITALIC_LATIN_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\segoeuii.ttf", r"C:\Windows\Fonts\ariali.ttf"];
+
+#[cfg(not(windows))]
+const BOLD_LATIN_CANDIDATES: &[&str] = &["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/SFNS.ttf"];
+#[cfg(not(windows))]
+const BOLD_CJK_CANDIDATES: &[&str] = &[];
+#[cfg(not(windows))]
+const ITALIC_LATIN_CANDIDATES: &[&str] = &["/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"];
+
+fn load_font_first(paths: &[&str], yahei_ui_index: bool) -> Option<Arc<FontData>> {
+    for raw in paths {
+        if let Ok(bytes) = std::fs::read(Path::new(raw)) {
+            let mut data = FontData::from_owned(bytes);
+            if yahei_ui_index && raw.to_ascii_lowercase().ends_with("msyhbd.ttc") {
+                data.index = 1;
+            }
+            return Some(Arc::new(data));
+        }
+    }
+    None
+}
+
+fn load_md_font_bundle() -> MdFontBundle {
+    MdFontBundle {
+        bold_latin: load_font_first(BOLD_LATIN_CANDIDATES, false),
+        bold_cjk: load_font_first(BOLD_CJK_CANDIDATES, true),
+        italic_latin: load_font_first(ITALIC_LATIN_CANDIDATES, false),
+    }
+}
+
 /// Returns all OS-installed monospace fonts discovered on this machine (cached once).
 #[must_use]
 pub fn available_mono_fonts() -> &'static [OsFontChoice] {
@@ -219,4 +268,99 @@ pub fn ensure_os_fonts_installed(ctx: &Context, preferred_mono: &str) {
 #[cfg(feature = "snapshot")]
 pub fn preload_cjk_sync() {
     let _ = CJK_FONT_DATA.get_or_init(load_first_cjk);
+    let _ = MD_FONT_DATA.get_or_init(load_md_font_bundle);
+}
+
+const MD_BOLD_READY_KEY: &str = "textcraft_md_bold_ready";
+const MD_ITALIC_READY_KEY: &str = "textcraft_md_italic_ready";
+
+/// Lazily loads OS Bold & Italic fonts on a background thread ONLY when the user opens a Markdown
+/// document — keeping cold startup and plain-text `.txt`/`.log` memory footprint strictly zero-cost.
+pub fn ensure_markdown_typography_installed(ctx: &Context) {
+    let done_flag = Id::NULL.with("textcraft_md_typography_installed");
+    if ctx.data(|d| d.get_temp::<bool>(done_flag).unwrap_or(false)) {
+        return;
+    }
+
+    if let Some(bundle) = MD_FONT_DATA.get() {
+        ctx.data_mut(|d| d.insert_temp(done_flag, true));
+        let mut mutated = false;
+        let bold_family = FontFamily::Name(Arc::from(MD_BOLD_FAMILY));
+        let italic_family = FontFamily::Name(Arc::from(MD_ITALIC_FAMILY));
+
+        if let Some(bold_latin) = &bundle.bold_latin {
+            ctx.add_font(FontInsert::new(
+                "os_md_bold_latin",
+                (**bold_latin).clone(),
+                vec![InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Highest }],
+            ));
+            if let Some(bold_cjk) = &bundle.bold_cjk {
+                ctx.add_font(FontInsert::new(
+                    "os_md_bold_cjk",
+                    (**bold_cjk).clone(),
+                    vec![InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Lowest }],
+                ));
+            } else if let Some(Some(cjk)) = CJK_FONT_DATA.get() {
+                ctx.add_font(FontInsert::new(
+                    "os_md_bold_cjk_fallback",
+                    (**cjk).clone(),
+                    vec![InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Lowest }],
+                ));
+            }
+            ctx.data_mut(|d| d.insert_temp(Id::NULL.with(MD_BOLD_READY_KEY), true));
+            mutated = true;
+        }
+
+        if let Some(italic_latin) = &bundle.italic_latin {
+            ctx.add_font(FontInsert::new(
+                "os_md_italic_latin",
+                (**italic_latin).clone(),
+                vec![InsertFontFamily { family: italic_family.clone(), priority: FontPriority::Highest }],
+            ));
+            if let Some(Some(cjk)) = CJK_FONT_DATA.get() {
+                ctx.add_font(FontInsert::new(
+                    "os_md_italic_cjk_fallback",
+                    (**cjk).clone(),
+                    vec![InsertFontFamily { family: italic_family, priority: FontPriority::Lowest }],
+                ));
+            }
+            ctx.data_mut(|d| d.insert_temp(Id::NULL.with(MD_ITALIC_READY_KEY), true));
+            mutated = true;
+        }
+
+        if mutated {
+            record_font_mutation(ctx);
+        }
+        return;
+    }
+
+    if !MD_WARMUP_STARTED.swap(true, Ordering::AcqRel) {
+        let repaint_ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("textcraft-md-fonts".to_owned()).spawn(move || {
+            let _ = MD_FONT_DATA.get_or_init(load_md_font_bundle);
+            repaint_ctx.request_repaint();
+        });
+    }
+}
+
+/// Returns the true Bold [`egui::FontId`] when Markdown typography has finished lazy loading,
+/// falling back safely to proportional font before load completes.
+#[must_use]
+pub fn md_bold_font(ctx: &Context, size: f32) -> egui::FontId {
+    if ctx.data(|d| d.get_temp::<bool>(Id::NULL.with(MD_BOLD_READY_KEY)).unwrap_or(false)) {
+        egui::FontId::new(size, FontFamily::Name(Arc::from(MD_BOLD_FAMILY)))
+    } else {
+        egui::FontId::proportional(size)
+    }
+}
+
+/// Returns the true Italic [`egui::FontId`] when Markdown typography has finished lazy loading,
+/// falling back safely to proportional font before load completes.
+#[must_use]
+pub fn md_italic_font(ctx: &Context, size: f32) -> egui::FontId {
+    if ctx.data(|d| d.get_temp::<bool>(Id::NULL.with(MD_ITALIC_READY_KEY)).unwrap_or(false)) {
+        egui::FontId::new(size, FontFamily::Name(Arc::from(MD_ITALIC_FAMILY)))
+    } else {
+        egui::FontId::proportional(size)
+    }
 }

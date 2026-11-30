@@ -16,7 +16,7 @@ pub mod editor_view;
 pub mod fonts;
 pub mod i18n;
 pub mod live_filter;
-pub mod markdown_preview;
+pub mod markdown;
 pub mod menu_bar;
 pub mod notifications;
 pub mod outline_view;
@@ -80,7 +80,8 @@ use crate::display::DisplayTelemetry;
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
 use crate::live_filter::{LiveFilterEvent, LiveFilterState, show_live_filter_bar};
-use crate::markdown_preview::{MarkdownPreviewEvent, MarkdownPreviewState, show_markdown_preview};
+use crate::markdown::parser::toggle_task_checkbox_in_line;
+use crate::markdown::{MarkdownFormatAction, MarkdownViewMode, MarkdownWorkbench, MarkdownWorkbenchEvent, apply_format_to_selection};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
 use crate::notifications::{NotificationActionId, NotificationCenter};
 use crate::outline_view::{OutlinePanelEvent, OutlinePanelState, show_outline_panel};
@@ -270,7 +271,8 @@ pub struct TextCraftApp {
     updater: AppUpdater,
     live_filter: LiveFilterState,
     outline: OutlinePanelState,
-    markdown_preview: MarkdownPreviewState,
+    /// Lazily-allocated MarkCraft Markdown subsystem (`None` until a Markdown document is opened).
+    markdown: Option<Box<MarkdownWorkbench>>,
     quick_switcher: QuickSwitcherState,
     mru_tabs: Vec<DocumentId>,
 }
@@ -427,7 +429,7 @@ impl TextCraftApp {
             updater: AppUpdater::new(disable_auto_update),
             live_filter: LiveFilterState::default(),
             outline: OutlinePanelState::default(),
-            markdown_preview: MarkdownPreviewState::default(),
+            markdown: None,
             quick_switcher: QuickSwitcherState::default(),
             mru_tabs: vec![initial_doc],
         }
@@ -566,10 +568,22 @@ impl TextCraftApp {
         self.diagnostics.record(LogCategory::UiAction, "find.close", "closed");
     }
 
-    /// Toggles Markdown Live Preview and Single-File Outline panes during headless screenshot automation.
+    /// Toggles Markdown Split Preview and Single-File Outline panes during headless screenshot automation.
     pub fn set_preview_and_outline_for_automation(&mut self, preview: bool, outline: bool) {
-        self.markdown_preview.open = preview;
+        if preview {
+            let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            md.mode = MarkdownViewMode::Split;
+        } else if let Some(md) = self.markdown.as_mut() {
+            md.mode = MarkdownViewMode::Source;
+        }
         self.outline.open = outline;
+    }
+
+    /// Switches Markdown mode (`Source`, `Split`, `Live`) during headless screenshot automation.
+    pub fn set_markdown_mode_for_automation(&mut self, mode: MarkdownViewMode, focus_mode: bool) {
+        let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+        md.mode = mode;
+        md.focus_mode = focus_mode;
     }
 
     /// Convenience constructor opening `initial_files` with default session persistence enabled.
@@ -1320,6 +1334,21 @@ impl TextCraftApp {
                 .collect()
         });
         for (key, modifiers) in pressed {
+            let cmd = modifiers.command || modifiers.ctrl;
+            let active_is_md = self.engine.active_document().is_some_and(MarkdownWorkbench::is_markdown_doc);
+            if active_is_md && cmd && !modifiers.alt {
+                let md_fmt = match (key, modifiers.shift) {
+                    (Key::B, false) => Some(MarkdownFormatAction::Bold),
+                    (Key::I, false) => Some(MarkdownFormatAction::Italic),
+                    (Key::K, false) => Some(MarkdownFormatAction::Link),
+                    (Key::X, true) => Some(MarkdownFormatAction::Strike),
+                    _ => None,
+                };
+                if let Some(fmt_action) = md_fmt {
+                    self.apply_markdown_format(fmt_action);
+                    continue;
+                }
+            }
             let sctx = ShortcutContext { find_open: self.find_replace.open, goto_open: self.goto_line.open, diff_open: self.diff_session.is_some() };
             if let Some(action) = self.keymap.resolve(key, modifiers, sctx) {
                 self.apply_menu_action(ctx, action);
@@ -1446,7 +1475,12 @@ impl TextCraftApp {
                 self.outline.open = !self.outline.open;
             }
             MenuAction::ToggleMarkdownPreview => {
-                self.markdown_preview.open = !self.markdown_preview.open;
+                let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+                md.mode = if md.mode == MarkdownViewMode::Split { MarkdownViewMode::Source } else { MarkdownViewMode::Split };
+            }
+            MenuAction::ToggleMarkdownLive => {
+                let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+                md.mode = if md.mode == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live };
             }
             MenuAction::ToggleRainbowCsv => {
                 self.prefs.rainbow_csv_enabled = !self.prefs.rainbow_csv_enabled;
@@ -1786,6 +1820,7 @@ impl TextCraftApp {
             PaletteCommand::ToggleLiveFilter => self.apply_menu_action(ctx, MenuAction::ToggleLiveFilter),
             PaletteCommand::ToggleOutline => self.apply_menu_action(ctx, MenuAction::ToggleOutline),
             PaletteCommand::ToggleMarkdownPreview => self.apply_menu_action(ctx, MenuAction::ToggleMarkdownPreview),
+            PaletteCommand::ToggleMarkdownLive => self.apply_menu_action(ctx, MenuAction::ToggleMarkdownLive),
             PaletteCommand::ToggleRainbowCsv => self.apply_menu_action(ctx, MenuAction::ToggleRainbowCsv),
             PaletteCommand::Base64Encode => self.apply_menu_action(ctx, MenuAction::Command(Command::Base64Transform { encode: true })),
             PaletteCommand::Base64Decode => self.apply_menu_action(ctx, MenuAction::Command(Command::Base64Transform { encode: false })),
@@ -2188,7 +2223,8 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
         has_macro: app.macro_recorder.has_macro(),
         live_filter_open: app.live_filter.open,
         outline_open: app.outline.open,
-        markdown_preview_open: app.markdown_preview.open,
+        markdown_preview_open: app.markdown.as_deref().is_some_and(|m| m.mode == MarkdownViewMode::Split),
+        markdown_live_open: app.markdown.as_deref().is_some_and(|m| m.mode == MarkdownViewMode::Live),
         rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
     });
     // TitleBar spans `title_slot_rect` (34px) with a 1px bottom divider; centering on its
@@ -2324,6 +2360,27 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 
     show_external_change_banner(ui, app);
 
+    let egui_ctx = ui.ctx().clone();
+    let active_is_md = app.engine.active_document().is_some_and(MarkdownWorkbench::is_markdown_doc);
+    let any_open_md = app.engine.documents().iter().any(MarkdownWorkbench::is_markdown_doc);
+    let explicit_md_open = app.markdown.as_deref().is_some_and(|m| m.mode != MarkdownViewMode::Source);
+
+    // On-demand lazy activation & automatic reclamation: zero Markdown RAM when no `.md` tabs exist.
+    if !any_open_md && !explicit_md_open {
+        if let Some(mut md) = app.markdown.take() {
+            md.evict_caches();
+        }
+    } else if active_is_md || explicit_md_open {
+        let mut bar_event = None;
+        if let Some(doc) = app.engine.active_document() {
+            let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            bar_event = md.show_context_bar(ui, doc, app.outline.open, &palette);
+        }
+        if let Some(ev) = bar_event {
+            handle_markdown_event(app, &egui_ctx, ev);
+        }
+    }
+
     if let Some(doc) = app.engine.active_document() {
         let doc_id = doc.id;
         let total_lines = doc.buffer.len_lines();
@@ -2347,7 +2404,6 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
         app.shell_status = Some(query_shell_integration_status());
     }
     let shell_status = app.shell_status.clone().unwrap_or(ShellIntegrationStatus::NotRegistered);
-    let egui_ctx = ui.ctx().clone();
     let events = render_workspace_with_side_panes(ui, app, &palette, search_doc_id, shell_status);
     for event in events {
         match event {
@@ -2519,69 +2575,92 @@ fn render_workspace_with_side_panes(
     search_doc_id: Option<DocumentId>,
     shell_status: ShellIntegrationStatus,
 ) -> Vec<SplitUiEvent> {
+    let egui_ctx = ui.ctx().clone();
     let mut jump_line_req: Option<usize> = None;
+    let mut md_events: Vec<MarkdownWorkbenchEvent> = Vec::new();
     let total_rect = ui.available_rect_before_wrap();
+    let active_is_md = app.engine.active_document().is_some_and(MarkdownWorkbench::is_markdown_doc);
+    let md_mode = app
+        .markdown
+        .as_deref()
+        .map_or(MarkdownViewMode::Source, |m| if active_is_md || m.mode != MarkdownViewMode::Source { m.mode } else { MarkdownViewMode::Source });
+    let show_live = md_mode == MarkdownViewMode::Live && app.split.active_doc_id() != Some(SETTINGS_DOC_ID);
+    let show_split_preview = md_mode == MarkdownViewMode::Split && app.split.active_doc_id() != Some(SETTINGS_DOC_ID);
+
     let outline_w = if app.outline.open { 244.0_f32.min(total_rect.width() * 0.30).max(160.0) } else { 0.0 };
     let rem_after_outline = (total_rect.width() - outline_w).max(200.0);
-    let preview_w = if app.markdown_preview.open { (rem_after_outline * 0.45).clamp(220.0, 620.0) } else { 0.0 };
-    let editor_w = (total_rect.width() - outline_w - preview_w).max(160.0);
+    let preview_w = if show_split_preview { (rem_after_outline * 0.48).clamp(240.0, 680.0) } else { 0.0 };
+    let primary_w = (total_rect.width() - outline_w - preview_w).max(160.0);
 
-    let editor_rect = egui::Rect::from_min_size(total_rect.min, egui::Vec2::new(editor_w, total_rect.height()));
-    let live_filter = search_doc_id.and_then(|id| app.live_filter.active_lines_for(id).map(|lines| (id, lines)));
-    let split_ctx = SplitRenderContext {
-        documents: app.engine.documents(),
-        palette,
-        config: app.editor_config,
-        search_matches: &app.find_replace.matches,
-        active_match: app.find_replace.active_match,
-        search_doc_id,
-        live_filter,
-        rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
-        settings: SettingsSnapshot {
-            active_section: app.settings_section,
-            language: crate::i18n::language_pref(),
-            theme_id: app.env.theme_id().clone(),
-            mode: app.env.mode,
-            contrast: app.env.contrast,
-            accent_preset: app.accent_preset.clone(),
-            density: app.env.density,
-            font_family: app.font_family.clone(),
-            editor: app.editor_config,
-            prefs: app.prefs,
-            display: app.display.snapshot(),
-            keymap: app.keymap.clone(),
-            recent_files_count: app.recent_files.len(),
-            shell_status,
-            shell_feedback: app.shell_feedback.clone(),
-        },
-    };
-    let events = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(editor_rect).id_salt("textcraft_main_split_pane"), |ui| {
-            ui.set_clip_rect(editor_rect);
-            show_split_workspace(ui, &mut app.split, &split_ctx)
-        })
-        .inner;
+    let primary_rect = egui::Rect::from_min_size(total_rect.min, egui::Vec2::new(primary_w, total_rect.height()));
+    let mut events = Vec::new();
 
-    let mut right_cursor_x = editor_rect.max.x;
-    if app.markdown_preview.open && preview_w > 0.0 {
+    if show_live {
+        if let Some(doc) = app.engine.active_document()
+            && let Some(md) = app.markdown.as_mut()
+        {
+            let evs = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(primary_rect).id_salt("textcraft_markdown_live_pane"), |ui| {
+                    ui.set_clip_rect(primary_rect);
+                    md.show_live_wysiwyg(ui, doc, palette)
+                })
+                .inner;
+            md_events.extend(evs);
+        }
+    } else {
+        let live_filter = search_doc_id.and_then(|id| app.live_filter.active_lines_for(id).map(|lines| (id, lines)));
+        let split_ctx = SplitRenderContext {
+            documents: app.engine.documents(),
+            palette,
+            config: app.editor_config,
+            search_matches: &app.find_replace.matches,
+            active_match: app.find_replace.active_match,
+            search_doc_id,
+            live_filter,
+            rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
+            settings: SettingsSnapshot {
+                active_section: app.settings_section,
+                language: crate::i18n::language_pref(),
+                theme_id: app.env.theme_id().clone(),
+                mode: app.env.mode,
+                contrast: app.env.contrast,
+                accent_preset: app.accent_preset.clone(),
+                density: app.env.density,
+                font_family: app.font_family.clone(),
+                editor: app.editor_config,
+                prefs: app.prefs,
+                display: app.display.snapshot(),
+                keymap: app.keymap.clone(),
+                recent_files_count: app.recent_files.len(),
+                shell_status,
+                shell_feedback: app.shell_feedback.clone(),
+            },
+        };
+        events = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(primary_rect).id_salt("textcraft_main_split_pane"), |ui| {
+                ui.set_clip_rect(primary_rect);
+                show_split_workspace(ui, &mut app.split, &split_ctx)
+            })
+            .inner;
+    }
+
+    let mut right_cursor_x = primary_rect.max.x;
+    if show_split_preview && preview_w > 0.0 {
         let preview_rect = egui::Rect::from_min_size(egui::pos2(right_cursor_x, total_rect.min.y), egui::Vec2::new(preview_w, total_rect.height()));
         ui.painter().line_segment(
             [egui::pos2(right_cursor_x, total_rect.min.y), egui::pos2(right_cursor_x, total_rect.max.y)],
             egui::Stroke::new(1.0, palette.gutter_divider),
         );
-        if let Some(doc) = app.engine.active_document() {
-            let doc_id = doc.id;
-            let rev = doc.buffer.revision();
-            let text = doc.buffer.text();
-            let ev = ui
+        if let Some(doc) = app.engine.active_document()
+            && let Some(md) = app.markdown.as_mut()
+        {
+            let evs = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
                     ui.set_clip_rect(preview_rect);
-                    show_markdown_preview(ui, &mut app.markdown_preview, doc_id, rev, &text, palette)
+                    md.show_split_preview(ui, doc, palette)
                 })
                 .inner;
-            if ev == Some(MarkdownPreviewEvent::Close) {
-                app.markdown_preview.open = false;
-            }
+            md_events.extend(evs);
         }
         right_cursor_x = preview_rect.max.x;
     }
@@ -2609,10 +2688,79 @@ fn render_workspace_with_side_panes(
     }
 
     let _ = ui.allocate_rect(total_rect, egui::Sense::hover());
+    for ev in md_events {
+        handle_markdown_event(app, &egui_ctx, ev);
+    }
     if let Some(line) = jump_line_req {
         jump_to_line(app, line);
     }
     events
+}
+
+impl TextCraftApp {
+    fn apply_markdown_format(&mut self, action: MarkdownFormatAction) {
+        let Some(doc) = self.engine.active_document() else {
+            return;
+        };
+        let sel = doc.buffer.selections().primary();
+        let selected = if sel.is_empty() { String::new() } else { doc.buffer.slice(sel.start(), sel.end()).unwrap_or_default() };
+        let replacement = apply_format_to_selection(action, &selected);
+        self.run_command(Command::EditSelections { text: replacement });
+    }
+}
+
+fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: MarkdownWorkbenchEvent) {
+    match event {
+        MarkdownWorkbenchEvent::ToggleCheckbox { line } => {
+            if let Some(doc) = app.engine.active_document()
+                && let Some(raw_line) = doc.buffer.line_without_eol(line)
+                && let Some(updated) = toggle_task_checkbox_in_line(&raw_line)
+                && let Ok(start) = doc.buffer.line_to_char(line)
+            {
+                let end = start + raw_line.chars().count();
+                app.run_command(Command::ReplaceRange { start, end, text: updated });
+            }
+        }
+        MarkdownWorkbenchEvent::ReplaceLineRange { start_line, end_line, new_text } => {
+            if let Some(doc) = app.engine.active_document()
+                && let Ok(start) = doc.buffer.line_to_char(start_line)
+            {
+                let clamped_end_line = end_line.min(doc.buffer.len_lines().saturating_sub(1));
+                let end_line_start = doc.buffer.line_to_char(clamped_end_line).unwrap_or(start);
+                let end_line_len = doc.buffer.line_len_chars_without_eol(clamped_end_line).unwrap_or(0);
+                let end = end_line_start.saturating_add(end_line_len).min(doc.buffer.len_chars());
+                let eol = doc.buffer.line_ending().as_str();
+                let normalized = if eol == "\n" { new_text } else { new_text.replace('\n', eol) };
+                app.run_command(Command::ReplaceRange { start, end, text: normalized });
+            }
+        }
+        MarkdownWorkbenchEvent::AppendBlankParagraph => {
+            if let Some(doc) = app.engine.active_document() {
+                let len = doc.buffer.len_chars();
+                let eol = doc.buffer.line_ending().as_str();
+                let prefix = if len == 0 { "" } else { eol };
+                let insertion = format!("{prefix}{eol}");
+                app.run_command(Command::InsertText { char_idx: len, text: insertion });
+            }
+        }
+        MarkdownWorkbenchEvent::Format(action) => app.apply_markdown_format(action),
+        MarkdownWorkbenchEvent::OpenLink(url) => {
+            if url.starts_with("http://") || url.starts_with("https://") {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            } else if let Some(base) = app.engine.active_document().and_then(|d| d.path.as_deref()).and_then(std::path::Path::parent) {
+                let target = base.join(&url);
+                if target.is_file() {
+                    app.open_file_smart(ctx, target);
+                }
+            }
+        }
+        MarkdownWorkbenchEvent::ToggleOutline => {
+            app.outline.open = !app.outline.open;
+        }
+        MarkdownWorkbenchEvent::CopiedCode => {
+            app.status_note = tr("Copied code block").to_owned();
+        }
+    }
 }
 
 fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {

@@ -67,9 +67,16 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
       <strong>ArtCraft Suite Themes &amp; Adaptive DPI/Hz.</strong> Deep Indigo default accent, per-monitor DPI pixel snapping, 60–240+ Hz adaptive fluidity, interactive Shortcuts editor, and full English / Simplified Chinese UI.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/en/tour-preview-outline.png" alt="Markdown Live Split Preview and Single-File Document Outline" width="100%">
+      <img src="docs/images/en/tour-preview-outline.png" alt="Antigravity-grade Markdown Split Preview with Alerts, Syntect code cards, aligned tables, and Outline" width="100%">
       <br>
-      <strong>Markdown Live Preview &amp; Single-File Outline.</strong> Real-time side-by-side Markdown rendering (<code>Ctrl+Shift+V</code>) paired with a collapsible Document Outline (<code>Ctrl+Shift+O</code>) for Markdown, JSON, TOML, logs, and code — plus <code>Ctrl+Alt+F</code> Live Line Filter, Rainbow CSV, and <code>Ctrl+P</code> Quick Switcher.
+      <strong>Antigravity-Grade Markdown &amp; Outline.</strong> Lazily activated only on <code>.md</code> files (zero overhead on <code>.txt</code>): true Bold/Italic typography, 5 semantic Alerts, <code>syntect</code> code cards with 1-click Copy, aligned tables, local PNG images, interactive checkboxes, and Single-File Outline.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="docs/images/en/tour-markdown-live.png" alt="Typora-style single-canvas Markdown Live WYSIWYG mode" width="100%">
+      <br>
+      <strong>Typora-Style Live WYSIWYG Mode.</strong> Switch seamlessly between <code>Source</code>, <code>Split Preview</code>, and <code>Live WYSIWYG</code> — click any rendered block to edit its raw Markdown inline, with Focus dimming, word count &amp; reading time, and <code>Ctrl+B</code> / <code>Ctrl+I</code> / <code>Ctrl+K</code> shortcuts.
     </td>
   </tr>
 </table>

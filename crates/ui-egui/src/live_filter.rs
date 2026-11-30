@@ -5,7 +5,7 @@
 
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::text::TextField;
-use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke, Ui, Vec2};
+use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, Stroke, Ui, Vec2};
 use textcraft_buffer::TextBuffer;
 use textcraft_engine::DocumentId;
 use textcraft_search::{SearchMode, SearchOptions, compile_pattern};
@@ -141,9 +141,16 @@ pub fn show_live_filter_bar(ui: &mut Ui, state: &mut LiveFilterState, total_line
         return Some(LiveFilterEvent::Close);
     }
 
-    let frame = Frame::NONE.fill(palette.chrome_bg).stroke(Stroke::new(1.0, palette.gutter_divider)).inner_margin(Margin::symmetric(10, 5));
+    let bar_h = 34.0;
+    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
+    ui.painter().rect_filled(bar_rect, 0.0, palette.chrome_bg);
+    ui.painter().line_segment(
+        [egui::pos2(bar_rect.min.x, bar_rect.max.y), egui::pos2(bar_rect.max.x, bar_rect.max.y)],
+        Stroke::new(1.0, palette.gutter_divider),
+    );
+    let inner_rect = bar_rect.shrink2(Vec2::new(10.0, 4.0));
 
-    frame.show(ui, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new(tr("Live Filter")).size(12.0).strong().color(palette.accent_text));

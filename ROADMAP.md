@@ -79,9 +79,13 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Unified Quick Switcher (`Ctrl+P`) & MRU Tab Cycle (`Ctrl+Tab`)**: fuzzy switching across MRU open tabs, recent files, and sibling files in the active folder
 - [x] **Expanded Pure-Text Toolbox**: numeric line sort (asc/desc), trim leading whitespace, join lines (`Ctrl+J`), sequential line numbering, and pretty TOML formatting (GUI + Command Palette + MCP)
 
+## v1.4 — MarkCraft Fusion: AGY Visuals, Typora Live WYSIWYG & On-Demand Lazy Loading (Complete)
+> **Single-App Zero-Bloat Architecture:** MarkCraft is fused directly into TextCraft as an **on-demand lazy subsystem (`Option<Box<MarkdownWorkbench>>`)**. Opening `.txt`, `.log`, `.json`, `.csv`, or source files allocates **zero** Markdown AST, Bold/Italic font, or PNG texture memory and keeps cold startup instantaneous. Opening a `.md` file lazily activates the full MarkCraft experience and reclaims caches automatically when all Markdown tabs close.
+- [x] **Antigravity (AGY) Visual Rendering**: lazy background-loaded true Bold/Italic OS typography, 5 semantic GitHub/AGY Alert cards (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), `syntect` syntax-highlighted code cards with language header + 1-click Copy, proportional column-aligned GFM tables, inline & display math typography (`$...$` / `$$...$$`), YAML frontmatter pill, clickable external/relative links, and bounded-LRU local PNG image rendering
+- [x] **Typora-Style Live WYSIWYG & Formatting**: 3-mode Markdown bar (`Source` | `Split Preview` | `Live WYSIWYG`), click-any-block seamless inline source editing with Focus Mode dimming, interactive vector task checkboxes writing back cleanly (`Ctrl+Z` undoable), live word count & reading time, and Markdown-scoped shortcuts (`Ctrl+B`, `Ctrl+I`, `Ctrl+K`, `Ctrl+Shift+X`) plus 1-click Task/Table/Alert triggers
+
 ---
 
-## Crafts Text & Knowledge Ecosystem (Post-1.0 Shared Core Reuse)
-- **MarkCraft**: Dedicated Markdown authoring & live-preview workbench reusing TextCraft's `buffer`, `encoding`, `search`, `split`, and `EditorView`.
-- **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) reusing TextCraft's `encoding`/`search` core alongside `craft-pdf`.
+## Crafts Ecosystem (Post-1.4 Shared Core Reuse)
+- **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) reusing TextCraft's `encoding`/`search`/`markdown` core alongside `craft-pdf`.
 - **NoteCraft**: Local-first note-taking and knowledge workspace built atop the shared Crafts text/Markdown/search engine.

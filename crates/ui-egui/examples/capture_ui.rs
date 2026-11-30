@@ -13,6 +13,7 @@ use craft_theme::{ContrastChoice, ModeChoice, ThemeId};
 use textcraft_engine::Command;
 use textcraft_ui_egui::automation::UiDriver;
 use textcraft_ui_egui::i18n::{LanguagePref, set_language_pref};
+use textcraft_ui_egui::markdown::MarkdownViewMode;
 use textcraft_ui_egui::notifications::{NotificationAction, NotificationActionId, NotificationSpec, NotificationTone};
 use textcraft_ui_egui::panels::SearchStudioTab;
 use textcraft_ui_egui::split::SplitDirection;
@@ -370,7 +371,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         if is_zh {
             notifs.push_success("PDF 导出完成", "已导出 4 页到 PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.3.0", "正在下载并准备校验更新包…")
+                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.4.0", "正在下载并准备校验更新包…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("取消", NotificationActionId::UpdateCancelDownload)]),
@@ -378,7 +379,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         } else {
             notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.3.0", "Downloading and verifying release package…")
+                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.4.0", "Downloading and verifying release package…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
@@ -395,7 +396,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         let notifs = driver.app_mut().notifications_mut_for_automation();
         if is_zh {
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Success, "新版本 v1.3.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+                NotificationSpec::new(NotificationTone::Success, "新版本 v1.4.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
                     .with_key("textcraft_updater")
                     .with_persistent(true)
                     .with_actions(vec![
@@ -407,7 +408,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
             notifs.upsert(
                 NotificationSpec::new(
                     NotificationTone::Success,
-                    "Update v1.3.0 ready to install",
+                    "Update v1.4.0 ready to install",
                     "Verified with SHA-256. Restart TextCraft to complete the update.",
                 )
                 .with_key("textcraft_updater")
@@ -452,21 +453,26 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     driver.capture_png(&dir.join("tour-settings.png")).map_err(|e| e.to_string())?;
 
-    // 7. Markdown Live Split Preview + Single-File Document Outline (Light).
+    // 7. MarkCraft-in-TextCraft: Antigravity-Grade Split Preview + Alerts + Syntect Code + Outline (Light).
     let mut md_driver = UiDriver::new(Vec::new(), 1280.0, 800.0);
     set_language_pref(lang);
     md_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     let md_sample = if is_zh {
-        "# TextCraft v1.3.0 发布说明\n\n专注于**极速纯文本与结构化文档编辑**，无需沉重的 IDE 工作区侧边栏。\n\n## 核心新增特性\n\n- [x] **实时行筛选**（`Ctrl+Alt+F`）：零修改原文件，支持正则与反向筛选\n- [x] **Markdown 实时分屏预览**（`Ctrl+Shift+V`）与 **单文件文档大纲**（`Ctrl+Shift+O`）\n- [x] **CSV / TSV 彩虹列着色**：7 色主题自适应高亮\n- [x] **模糊快速切换器**（`Ctrl+P` / `Ctrl+Tab`）：秒切已打开标签、最近与同目录文件\n\n## 性能对比\n\n| 项目 | 实测速度 | 说明 |\n| --- | --- | --- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n> 纯 Rust 零 `unsafe`，开箱即用。\n\n```rust\nlet outline = extract_outline(&doc.buffer, \"Markdown\", \"notes.md\", 500);\n```\n"
+        "# TextCraft v1.4.0 · MarkCraft 融合引擎\n\n对标 **Antigravity 视觉美学** 与 *Typora 交互体验*，普通 `.txt` 启动零负担，打开 `.md` 按需激活。\n\n> [!TIP]\n> 点击任意复选框即可直接写回源码（支持 `Ctrl+Z` 撤销），切换顶部「所见即所得」可进入 Typora 风格单视图实时编辑。\n\n## 核心能力一览\n\n- [x] **真粗体 / 斜体按需排版** 与 5 种 GitHub/AGY Alerts 提示卡片\n- [x] **Syntect 多语言语法高亮代码卡** + 顶栏一键复制\n- [x] **自适应对齐表格**、行内公式 $\\sum_{i=1}^n x_i \\le \\infty$ 与本地 PNG 图片预览\n- [ ] 打开 `.txt` / `.log` 时**零 Markdown 内存占用**\n\n## 吞吐实测\n\n| 基准项 | 实测速度 | 架构说明 |\n| :--- | ---: | :--- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n```rust\npub fn activate_markdown_lazily(doc: &Document) -> Option<MarkdownWorkbench> {\n    MarkdownWorkbench::is_markdown_doc(doc).then(MarkdownWorkbench::default)\n}\n```\n"
     } else {
-        "# TextCraft v1.3.0 Release Notes\n\nFocused on **blazing-fast pure text and structured files** — without heavy IDE workspace chrome.\n\n## Highlights\n\n- [x] **Non-Destructive Live Line Filter** (`Ctrl+Alt+F`) with literal, regex & invert modes\n- [x] **Markdown Live Split Preview** (`Ctrl+Shift+V`) & **Single-File Outline** (`Ctrl+Shift+O`)\n- [x] **Rainbow CSV / TSV Columns**: 7 theme-harmonious hues with RFC 4180 quote awareness\n- [x] **Fuzzy Quick Switcher** (`Ctrl+P` / `Ctrl+Tab`) across MRU tabs, recent & sibling files\n\n## Throughput\n\n| Operation | Measured | Notes |\n| --- | --- | --- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n> Pure Rust with `#![forbid(unsafe_code)]`.\n\n```rust\nlet outline = extract_outline(&doc.buffer, \"Markdown\", \"notes.md\", 500);\n```\n"
+        "# TextCraft v1.4.0 · MarkCraft Fusion\n\nAligned with **Antigravity visual craft** and *Typora ergonomics* — zero overhead on `.txt`, lazily activated on `.md`.\n\n> [!TIP]\n> Click any task checkbox to write back cleanly (`Ctrl+Z` undoable), or switch to **Live WYSIWYG** for Typora-style single-canvas editing.\n\n## Capabilities\n\n- [x] **Lazy Bold/Italic OS typography** & 5 GitHub/AGY semantic Alert cards\n- [x] **Syntect highlighted code cards** with language header & 1-click Copy\n- [x] **Proportional aligned GFM tables**, inline math $\\sum_{i=1}^n x_i \\le \\infty$ & local PNG images\n- [ ] **Zero Markdown RAM** when opening `.txt` / `.log` / code files\n\n## Measured Throughput\n\n| Operation | Speed | Architecture |\n| :--- | ---: | :--- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n```rust\npub fn activate_markdown_lazily(doc: &Document) -> Option<MarkdownWorkbench> {\n    MarkdownWorkbench::is_markdown_doc(doc).then(MarkdownWorkbench::default)\n}\n```\n"
     };
     md_driver.execute_command(Command::InsertText { char_idx: 0, text: md_sample.to_owned() });
     md_driver.execute_command(Command::SetLanguage { language: "Markdown".to_owned() });
     md_driver.app_mut().set_word_wrap_for_automation(true);
     md_driver.app_mut().set_preview_and_outline_for_automation(true, true);
-    md_driver.settle(2);
+    md_driver.settle(3);
     md_driver.capture_png(&dir.join("tour-preview-outline.png")).map_err(|e| e.to_string())?;
+
+    // 8. Typora-Style Single-Canvas Live WYSIWYG Mode (Light).
+    md_driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, true);
+    md_driver.settle(3);
+    md_driver.capture_png(&dir.join("tour-markdown-live.png")).map_err(|e| e.to_string())?;
 
     Ok(())
 }

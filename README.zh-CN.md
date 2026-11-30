@@ -67,9 +67,16 @@
       <strong>ArtCraft 套件主题 &amp; 自适应 DPI/高刷。</strong> 默认深靛蓝强调色，支持跨屏每显示器 DPI 物理像素对齐、60–240+ Hz 刷新率自适应、交互式快捷键录制与原生简体中文界面。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-preview-outline.png" alt="Markdown 实时分屏预览与单文件文档大纲" width="100%">
+      <img src="docs/images/zh/tour-preview-outline.png" alt="Antigravity 风格 Markdown 分屏预览、Alerts 提示框、语法高亮代码卡与文档大纲" width="100%">
       <br>
-      <strong>Markdown 实时预览 &amp; 单文件文档大纲。</strong> 纯 Rust 实时分屏渲染（<code>Ctrl+Shift+V</code>）搭配可折叠文档大纲（<code>Ctrl+Shift+O</code>，支持 Markdown / JSON / TOML / 日志 / 代码），并内置 <code>Ctrl+Alt+F</code> 无损实时行筛选、CSV 彩虹列与 <code>Ctrl+P</code> 快速文件切换。
+      <strong>Antigravity 风格 Markdown &amp; 文档大纲（按需加载）。</strong> 打开 <code>.txt</code> 零额外开销，打开 <code>.md</code> 按需激活：真粗体/斜体、5 种语义 Alerts 卡片、<code>syntect</code> 代码高亮与一键复制、比例对齐表格、本地 PNG 配图、可勾选复选框与单文件大纲。
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="docs/images/zh/tour-markdown-live.png" alt="Typora 风格单视图 Markdown 所见即所得模式" width="100%">
+      <br>
+      <strong>Typora 风格单视图「所见即所得」模式。</strong> 顶部一键切换 <code>源码</code> / <code>分屏预览</code> / <code>所见即所得</code>——点击任意排版块原地展开源码编辑，离开即刻重绘，支持专注模式柔光、字数与阅读时长统计及 <code>Ctrl+B</code> / <code>Ctrl+I</code> / <code>Ctrl+K</code> 快捷排版。
     </td>
   </tr>
 </table>

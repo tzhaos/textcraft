@@ -3,6 +3,21 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.4.0] - 2026-11-30
+
+### Added — MarkCraft Fusion (AGY Visuals + Typora Live WYSIWYG + Zero-Overhead Lazy Loading)
+- **On-Demand Lazy MarkCraft Subsystem (`Option<Box<MarkdownWorkbench>>`)**: opening `.txt`, `.log`, `.json`, `.csv`, or code files incurs **zero** Markdown AST, Bold/Italic font, or image-texture allocation and shows zero Markdown toolbar chrome. Opening any `.md` / `.markdown` file lazily activates the Markdown workbench and background-loads OS Bold/Italic fonts, automatically reclaiming caches when all Markdown tabs close.
+- **Antigravity (AGY)-Aligned Markdown Rendering**:
+  - True OS Bold (`segoeuib.ttf` + `msyhbd.ttc`) & Italic (`segoeuii.ttf`) typography with centered `780px` reading rhythm.
+  - 5 GitHub/Antigravity semantic Alert callout cards (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) with left accent bars and vector icons.
+  - `syntect` multi-language syntax-highlighted code cards with language title bar and 1-click **Copy / Copied** button.
+  - Proportional GFM tables with `:---` / `:---:` / `---:` alignment (eliminating awkward mid-word column wrapping), YAML frontmatter pills, inline & display math (`$...$` / `$$...$$`) Unicode beautification, clickable links (external URLs & relative local files), and bounded 24-texture LRU local PNG image rendering.
+- **Typora-Aligned Live WYSIWYG & Authoring Ergonomics**:
+  - Clean 3-mode Markdown context bar (**Source** | **Split Preview** | **Live WYSIWYG**) with live word count & reading time and Typora-style **Focus** dimming toggle.
+  - **Live WYSIWYG (`Live`)**: renders the document as a single Antigravity-styled canvas where clicking any block seamlessly activates inline source editing (`Esc` / click-outside commits & re-renders).
+  - **Interactive Vector Task Checkboxes**: clicking `- [ ]` / `- [x]` directly updates the underlying buffer as a single `Ctrl+Z`-undoable edit.
+  - **Markdown-Scoped Formatting Shortcuts & Toolbar Triggers**: `Ctrl+B` (Bold), `Ctrl+I` (Italic), `Ctrl+K` (Link), `Ctrl+Shift+X` (Strikethrough), plus 1-click `H2`, `Task`, `Table`, and `Alert` insertion.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added — Pure-Text Powerhouse (Zero Heavy IDE Sidebar)

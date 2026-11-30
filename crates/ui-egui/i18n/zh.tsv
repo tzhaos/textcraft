@@ -634,7 +634,6 @@
 	Invert	反向
 	{matched} / {total} lines	{matched} / {total} 行
 	Extract to Tab	提取到新标签
-	Markdown Preview	Markdown 预览
 	Nothing to preview yet.	暂无可预览内容。
 	Outline	文档大纲
 	Filter outline…	筛选大纲条目…
@@ -655,4 +654,17 @@
 	Quick Switch File / Tab…	快速切换文件 / 标签…
 	Document Outline	文档大纲
 	Markdown Live Preview	Markdown 实时预览
+	Markdown Live WYSIWYG	Markdown 所见即所得
 	Rainbow CSV Columns	CSV / TSV 彩虹列着色
+	Source	源码
+	Split Preview	分屏预览
+	Live WYSIWYG	所见即所得
+	Task	任务
+	Table	表格
+	Alert	提示框
+	Focus	专注模式
+	{words} words · {min} min	{words} 字 · 约 {min} 分钟
+	Start writing Markdown… Click here to add your first block.	开始撰写 Markdown… 点击此处添加第一个段落。
+	+ Click to append a new paragraph	+ 点击在文末追加新段落
+	Copied	已复制
+	Copied code block	已复制代码块
