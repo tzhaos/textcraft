@@ -475,6 +475,7 @@ struct LineCacheContextKey {
     palette_key: (Color32, Color32, Color32, bool),
     syntax_tag: u64,
     syntax_ready: bool,
+    rainbow_delim: u8,
 }
 
 #[derive(Clone)]
@@ -580,6 +581,10 @@ pub struct EditorFrame<'a> {
     pub search_matches: &'a [MatchSpan],
     /// Index of the currently focused search match inside `search_matches`.
     pub active_match: Option<usize>,
+    /// Optional non-destructive live line filter (ordered zero-based buffer line indices to display).
+    pub visible_line_filter: Option<&'a [usize]>,
+    /// Optional delimiter (`','` or `'\t'`) enabling Rainbow CSV/TSV column coloring on visible lines.
+    pub rainbow_csv_delimiter: Option<char>,
 }
 
 struct LineMetrics {
@@ -666,7 +671,21 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     let total_buffer_lines = frame.buffer.len_lines().max(1);
     let large_file = frame.config.is_large_file_bytes(frame.buffer.len_bytes());
 
-    let projected = if large_file || frame.folded_lines.is_empty() { None } else { Some(build_projected_lines(frame.buffer, frame.folded_lines)) };
+    let projected = if let Some(filter_lines) = frame.visible_line_filter {
+        Some(
+            filter_lines
+                .iter()
+                .copied()
+                .filter(|&l| l < total_buffer_lines)
+                .map(|line_idx| ProjectedLine { line_idx, folded_hidden: None })
+                .collect(),
+        )
+    } else if large_file || frame.folded_lines.is_empty() {
+        None
+    } else {
+        Some(build_projected_lines(frame.buffer, frame.folded_lines))
+    };
+    let filter_empty = projected.as_ref().is_some_and(Vec::is_empty);
     let display_row_count = projected.as_ref().map_or(total_buffer_lines, Vec::len).max(1);
 
     let digit_width = ui.fonts_mut(|f| f.glyph_width(&font_id, '0')).max(7.0);
@@ -752,7 +771,12 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
         let max_buf_line = projected.as_ref().and_then(|p| p.get(visible_last)).map_or(visible_last, |p| p.line_idx);
         let is_log_syntax = frame.syntax_name == LOG_LANGUAGE_NAME;
-        if !large_file && !is_log_syntax && state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line) {
+        let rainbow_delim = frame.rainbow_csv_delimiter;
+        if !large_file
+            && !is_log_syntax
+            && rainbow_delim.is_none()
+            && state.syntax_cache.ensure_through(frame.doc_id, frame.buffer, frame.syntax_name, max_buf_line)
+        {
             request_adaptive_repaint(ui.ctx(), frame.config.refresh_rate_mode);
         }
         let font_tex_size = ui.ctx().tex_manager().read().meta(egui::TextureId::Managed(0)).map_or([0, 0], |m| m.size);
@@ -769,7 +793,9 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             palette_key: frame.palette.cache_key(),
             syntax_tag: hash_str_fnv1a(frame.syntax_name),
             syntax_ready: is_log_syntax
+                || rainbow_delim.is_some()
                 || (!large_file && frame.syntax_name != "Plain Text" && state.syntax_cache.cached_line_count(frame.doc_id) > 0),
+            rainbow_delim: rainbow_delim.map_or(0, |c| c as u8),
         });
 
         let base_clip = canvas_rect.intersect(ui.clip_rect());
@@ -797,18 +823,31 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         let mut rows: Vec<VisibleRow> = Vec::with_capacity(visible_last - visible_first + 1);
         let mut cursor_y = canvas_rect.min.y + first_row_y_rel;
 
+        if filter_empty {
+            text_painter.text(
+                Pos2::new(text_origin_x + 8.0, canvas_rect.min.y + row_height),
+                Align2::LEFT_TOP,
+                crate::i18n::tr("No lines match the active filter."),
+                FontId::proportional(13.0),
+                frame.palette.text_muted,
+            );
+        }
+
         for display_idx in visible_first..=visible_last {
+            if filter_empty {
+                break;
+            }
             let proj =
                 projected.as_ref().and_then(|p| p.get(display_idx).copied()).unwrap_or(ProjectedLine { line_idx: display_idx, folded_hidden: None });
             let line_idx = proj.line_idx;
             let line_y = if frame.config.word_wrap { cursor_y } else { canvas_rect.min.y + (display_idx as f32 * row_height) };
 
             let line_start_char = frame.buffer.line_to_char(line_idx).unwrap_or(0);
-            let spans = if large_file || is_log_syntax { None } else { state.syntax_cache.line_spans(line_idx) };
+            let spans = if large_file || is_log_syntax || rainbow_delim.is_some() { None } else { state.syntax_cache.line_spans(line_idx) };
             let cached = resolve_line_visual(
                 ui,
                 &mut state.line_cache,
-                &LineVisualReq { frame, line_idx, large_file, is_log_syntax, spans, font_id: &font_id, wrap_width },
+                &LineVisualReq { frame, line_idx, large_file, is_log_syntax, rainbow_delim, spans, font_id: &font_id, wrap_width },
             );
             let galley = cached.galley;
             let line_char_len = cached.line_char_len;
@@ -1338,6 +1377,55 @@ fn paint_overview_marks(ui: &Ui, frame: &EditorFrame<'_>, total_lines: usize, ac
     // Active caret line indicator.
     let caret_y = top_y + (active_line.min(total_lines.saturating_sub(1)) as f32 / denom) * span_h;
     painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x - 1.0, caret_y.round()), Vec2::new(lane_w + 1.0, 2.0)), 1.0, frame.palette.text_muted);
+}
+
+fn build_rainbow_csv_layout_job(
+    line_text: &str,
+    delim: char,
+    font_id: &FontId,
+    palette: &EditorPalette,
+    show_whitespace: bool,
+    wrap_width: Option<f32>,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    if let Some(max_width) = wrap_width {
+        job.wrap.max_width = max_width;
+    }
+    if line_text.is_empty() {
+        return job;
+    }
+    let mut col = 0usize;
+    let mut seg_start = 0usize;
+    let mut in_quotes = false;
+    let mut iter = line_text.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if ch == '"' && delim == ',' {
+            if in_quotes && iter.peek().is_some_and(|&(_, next)| next == '"') {
+                let _ = iter.next();
+            } else {
+                in_quotes = !in_quotes;
+            }
+        } else if ch == delim && !in_quotes {
+            if idx > seg_start {
+                append_styled_segment(
+                    &mut job,
+                    &line_text[seg_start..idx],
+                    font_id,
+                    palette.rainbow_csv_color(col),
+                    palette.whitespace_ink,
+                    show_whitespace,
+                );
+            }
+            let delim_end = idx + ch.len_utf8();
+            append_styled_segment(&mut job, &line_text[idx..delim_end], font_id, palette.text_muted, palette.whitespace_ink, show_whitespace);
+            seg_start = delim_end;
+            col = col.saturating_add(1);
+        }
+    }
+    if seg_start < line_text.len() {
+        append_styled_segment(&mut job, &line_text[seg_start..], font_id, palette.rainbow_csv_color(col), palette.whitespace_ink, show_whitespace);
+    }
+    job
 }
 
 fn build_line_layout_job(
@@ -2009,27 +2097,32 @@ struct LineVisualReq<'a> {
     line_idx: usize,
     large_file: bool,
     is_log_syntax: bool,
+    rainbow_delim: Option<char>,
     spans: Option<&'a [HighlightSpan]>,
     font_id: &'a FontId,
     wrap_width: Option<f32>,
 }
 
 fn resolve_line_visual(ui: &mut Ui, cache: &mut LineRenderCache, req: &LineVisualReq<'_>) -> CachedLineVisual {
-    let has_spans = req.is_log_syntax || req.spans.is_some();
+    let has_spans = req.is_log_syntax || req.rainbow_delim.is_some() || req.spans.is_some();
     if let Some(entry) = cache.get_touch(req.line_idx, has_spans) {
         return entry;
     }
     let (line_text, truncated) = req.frame.buffer.line_prefix_without_eol(req.line_idx, MAX_RENDER_LINE_CHARS).unwrap_or_default();
     let line_char_len = line_text.chars().count();
-    let owned_log_spans = if req.is_log_syntax && !truncated { Some(highlight_log_line(&line_text)) } else { None };
-    let eff_spans = if truncated {
-        None
-    } else if let Some(log_spans) = owned_log_spans.as_deref() {
-        Some(log_spans)
+    let job = if let Some(delim) = req.rainbow_delim {
+        build_rainbow_csv_layout_job(&line_text, delim, req.font_id, req.frame.palette, req.frame.config.show_whitespace, req.wrap_width)
     } else {
-        req.spans
+        let owned_log_spans = if req.is_log_syntax && !truncated { Some(highlight_log_line(&line_text)) } else { None };
+        let eff_spans = if truncated {
+            None
+        } else if let Some(log_spans) = owned_log_spans.as_deref() {
+            Some(log_spans)
+        } else {
+            req.spans
+        };
+        build_line_layout_job(&line_text, eff_spans, req.font_id, req.frame.palette, req.frame.config.show_whitespace, req.wrap_width)
     };
-    let job = build_line_layout_job(&line_text, eff_spans, req.font_id, req.frame.palette, req.frame.config.show_whitespace, req.wrap_width);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let foldable = !req.large_file && fold_range_at(req.frame.buffer, req.line_idx).is_some();
     let built = CachedLineVisual { galley, line_char_len, truncated, foldable, had_syntax: has_spans, last_used_tick: 0 };
@@ -2058,6 +2151,7 @@ mod tests {
             palette_key: (Color32::WHITE, Color32::BLACK, Color32::BLUE, false),
             syntax_tag: 0,
             syntax_ready: true,
+            rainbow_delim: 0,
         }
     }
 

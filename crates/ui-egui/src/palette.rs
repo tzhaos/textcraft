@@ -361,6 +361,20 @@ impl EditorPalette {
             HighlightRole::LogDebug => self.syntax_log_debug,
         }
     }
+
+    /// Returns one of 7 theme-harmonious, WCAG-contrasted column inks for Rainbow CSV / TSV mode.
+    #[must_use]
+    pub const fn rainbow_csv_color(&self, column: usize) -> Color32 {
+        match column % 7 {
+            0 => self.syntax_plain,
+            1 => self.syntax_keyword,
+            2 => self.syntax_string,
+            3 => self.syntax_number,
+            4 => self.syntax_type,
+            5 => self.syntax_function,
+            _ => self.syntax_log_error,
+        }
+    }
 }
 
 #[cfg(test)]

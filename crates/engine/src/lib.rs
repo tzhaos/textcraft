@@ -5,6 +5,7 @@
 
 pub mod format;
 pub mod macros;
+pub mod outline;
 pub mod pdf_export;
 pub mod session;
 pub mod shell_integration;
@@ -138,10 +139,18 @@ pub enum Command {
     DeleteLines,
     /// Sorts selected lines (or whole document) lexicographically.
     SortLines { descending: bool },
+    /// Sorts selected lines (or whole document) numerically by leading number.
+    SortLinesNumeric { descending: bool },
     /// Trims trailing spaces and tabs across all lines.
     TrimTrailingWhitespace,
+    /// Trims leading spaces and tabs across selected lines (or whole document).
+    TrimLeadingWhitespace,
     /// Removes empty and whitespace-only lines.
     RemoveEmptyLines,
+    /// Joins selected lines (or whole document) into a single line separated by `separator`.
+    JoinLines { separator: String },
+    /// Prefixes selected lines (or whole document) with sequential line numbers.
+    NumberLines { start: usize, step: usize, pad_width: usize, separator: String },
     /// Removes duplicate lines while preserving first-occurrence order (selection or whole document).
     DeduplicateLines,
     /// Reverses line order (selection or whole document).
@@ -150,6 +159,8 @@ pub enum Command {
     FormatJson { pretty: bool, indent: usize },
     /// Pretty-prints (`pretty = true`) or minifies (`pretty = false`) XML in selection or whole document.
     FormatXml { pretty: bool, indent: usize },
+    /// Pretty-prints TOML in selection or whole document.
+    FormatToml,
     /// Encodes (`encode = true`) or decodes (`encode = false`) Base64 in selection or whole document.
     Base64Transform { encode: bool },
     /// Percent-encodes (`encode = true`) or decodes (`encode = false`) URL text in selection or whole document.
@@ -525,12 +536,17 @@ impl Engine {
             Command::MoveLines { up } => self.cmd_move_lines(up),
             Command::DeleteLines => self.cmd_edit(|doc| doc.buffer.delete_selected_lines(), "Deleted line(s)"),
             Command::SortLines { descending } => self.cmd_sort_lines(descending),
+            Command::SortLinesNumeric { descending } => self.cmd_sort_lines_numeric(descending),
             Command::TrimTrailingWhitespace => self.cmd_trim_trailing_whitespace(),
+            Command::TrimLeadingWhitespace => self.cmd_trim_leading_whitespace(),
             Command::RemoveEmptyLines => self.cmd_remove_empty_lines(),
+            Command::JoinLines { separator } => self.cmd_join_lines(&separator),
+            Command::NumberLines { start, step, pad_width, separator } => self.cmd_number_lines(start, step, pad_width, &separator),
             Command::DeduplicateLines => self.cmd_deduplicate_lines(),
             Command::ReverseLines => self.cmd_reverse_lines(),
             Command::FormatJson { pretty, indent } => self.cmd_format_json(pretty, indent),
             Command::FormatXml { pretty, indent } => self.cmd_format_xml(pretty, indent),
+            Command::FormatToml => self.cmd_format_toml(),
             Command::Base64Transform { encode } => self.cmd_text_transform(if encode { "Encoded Base64" } else { "Decoded Base64" }, |src| {
                 if encode { Ok(crate::format::base64_encode(src)) } else { crate::format::base64_decode(src) }
             }),
@@ -875,6 +891,23 @@ impl Engine {
         Ok(outcome(Some(id), if changed { "Sorted lines" } else { "Lines already sorted" }))
     }
 
+    fn cmd_sort_lines_numeric(&mut self, descending: bool) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let (start, end, source) = selected_lines_or_whole(doc)?;
+        let eol = doc.buffer.line_ending().as_str();
+        let sorted = crate::format::sort_lines_numeric(&source, eol, descending);
+        let changed = sorted != source;
+        if changed {
+            doc.buffer.replace_range(start, end, &sorted)?;
+            doc.clamp_line_markers();
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), if changed { "Sorted lines numerically" } else { "Lines already sorted" }))
+    }
+
     fn cmd_trim_trailing_whitespace(&mut self) -> Result<CommandOutcome, EngineError> {
         let doc = self.active_document_mut()?;
         if doc.read_only {
@@ -883,6 +916,79 @@ impl Engine {
         let n = doc.buffer.trim_trailing_whitespace();
         let id = doc.id;
         Ok(outcome(Some(id), &format!("Trimmed trailing whitespace on {n} line(s)")))
+    }
+
+    fn cmd_trim_leading_whitespace(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let (start, end, source) = selected_lines_or_whole(doc)?;
+        let eol = doc.buffer.line_ending().as_str();
+        let (trimmed, n) = crate::format::trim_leading_whitespace(&source, eol);
+        if n > 0 {
+            doc.buffer.replace_range(start, end, &trimmed)?;
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), &format!("Trimmed leading whitespace on {n} line(s)")))
+    }
+
+    fn cmd_join_lines(&mut self, separator: &str) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let (start, end, source) = selected_lines_or_whole(doc)?;
+        let eol = doc.buffer.line_ending().as_str().to_owned();
+        let joined = crate::format::join_lines(&source, separator);
+        let normalized = if eol == "\n" { joined } else { joined.replace('\n', &eol) };
+        if normalized != source {
+            doc.buffer.replace_range(start, end, &normalized)?;
+            doc.clamp_line_markers();
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), "Joined lines"))
+    }
+
+    fn cmd_number_lines(&mut self, start_num: usize, step: usize, pad_width: usize, separator: &str) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let (start, end, source) = selected_lines_or_whole(doc)?;
+        let eol = doc.buffer.line_ending().as_str();
+        let numbered = crate::format::number_lines(&source, eol, start_num, step, pad_width, separator);
+        if numbered != source {
+            doc.buffer.replace_range(start, end, &numbered)?;
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), "Numbered lines"))
+    }
+
+    fn cmd_format_toml(&mut self) -> Result<CommandOutcome, EngineError> {
+        let doc = self.active_document_mut()?;
+        if doc.read_only {
+            return Err(EngineError::ReadOnly);
+        }
+        let sel = doc.buffer.selections().primary();
+        let whole_doc = sel.is_empty();
+        let (start, end, source) = if whole_doc {
+            (0, doc.buffer.len_chars(), doc.buffer.slice(0, doc.buffer.len_chars())?)
+        } else {
+            (sel.start(), sel.end(), doc.buffer.slice(sel.start(), sel.end())?)
+        };
+        let eol = doc.buffer.line_ending().as_str().to_owned();
+        let formatted = crate::format::format_toml(&source).map_err(EngineError::InvalidFormat)?;
+        let normalized = if eol == "\n" { formatted } else { formatted.replace('\n', &eol) };
+        if normalized != source {
+            doc.buffer.replace_range(start, end, &normalized)?;
+            doc.clamp_line_markers();
+        }
+        if whole_doc && doc.syntax_name == "Plain Text" {
+            doc.syntax_name = "TOML".to_owned();
+        }
+        let id = doc.id;
+        Ok(outcome(Some(id), "Formatted TOML"))
     }
 
     fn cmd_remove_empty_lines(&mut self) -> Result<CommandOutcome, EngineError> {

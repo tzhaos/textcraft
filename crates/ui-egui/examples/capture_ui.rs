@@ -370,7 +370,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         if is_zh {
             notifs.push_success("PDF 导出完成", "已导出 4 页到 PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.2.0", "正在下载并准备校验更新包…")
+                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.3.0", "正在下载并准备校验更新包…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("取消", NotificationActionId::UpdateCancelDownload)]),
@@ -378,7 +378,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         } else {
             notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.2.0", "Downloading and verifying release package…")
+                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.3.0", "Downloading and verifying release package…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
@@ -395,7 +395,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         let notifs = driver.app_mut().notifications_mut_for_automation();
         if is_zh {
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Success, "新版本 v1.2.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+                NotificationSpec::new(NotificationTone::Success, "新版本 v1.3.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
                     .with_key("textcraft_updater")
                     .with_persistent(true)
                     .with_actions(vec![
@@ -407,7 +407,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
             notifs.upsert(
                 NotificationSpec::new(
                     NotificationTone::Success,
-                    "Update v1.2.0 ready to install",
+                    "Update v1.3.0 ready to install",
                     "Verified with SHA-256. Restart TextCraft to complete the update.",
                 )
                 .with_key("textcraft_updater")
@@ -451,6 +451,22 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Appearance);
     driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     driver.capture_png(&dir.join("tour-settings.png")).map_err(|e| e.to_string())?;
+
+    // 7. Markdown Live Split Preview + Single-File Document Outline (Light).
+    let mut md_driver = UiDriver::new(Vec::new(), 1280.0, 800.0);
+    set_language_pref(lang);
+    md_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    let md_sample = if is_zh {
+        "# TextCraft v1.3.0 发布说明\n\n专注于**极速纯文本与结构化文档编辑**，无需沉重的 IDE 工作区侧边栏。\n\n## 核心新增特性\n\n- [x] **实时行筛选**（`Ctrl+Alt+F`）：零修改原文件，支持正则与反向筛选\n- [x] **Markdown 实时分屏预览**（`Ctrl+Shift+V`）与 **单文件文档大纲**（`Ctrl+Shift+O`）\n- [x] **CSV / TSV 彩虹列着色**：7 色主题自适应高亮\n- [x] **模糊快速切换器**（`Ctrl+P` / `Ctrl+Tab`）：秒切已打开标签、最近与同目录文件\n\n## 性能对比\n\n| 项目 | 实测速度 | 说明 |\n| --- | --- | --- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n> 纯 Rust 零 `unsafe`，开箱即用。\n\n```rust\nlet outline = extract_outline(&doc.buffer, \"Markdown\", \"notes.md\", 500);\n```\n"
+    } else {
+        "# TextCraft v1.3.0 Release Notes\n\nFocused on **blazing-fast pure text and structured files** — without heavy IDE workspace chrome.\n\n## Highlights\n\n- [x] **Non-Destructive Live Line Filter** (`Ctrl+Alt+F`) with literal, regex & invert modes\n- [x] **Markdown Live Split Preview** (`Ctrl+Shift+V`) & **Single-File Outline** (`Ctrl+Shift+O`)\n- [x] **Rainbow CSV / TSV Columns**: 7 theme-harmonious hues with RFC 4180 quote awareness\n- [x] **Fuzzy Quick Switcher** (`Ctrl+P` / `Ctrl+Tab`) across MRU tabs, recent & sibling files\n\n## Throughput\n\n| Operation | Measured | Notes |\n| --- | --- | --- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n> Pure Rust with `#![forbid(unsafe_code)]`.\n\n```rust\nlet outline = extract_outline(&doc.buffer, \"Markdown\", \"notes.md\", 500);\n```\n"
+    };
+    md_driver.execute_command(Command::InsertText { char_idx: 0, text: md_sample.to_owned() });
+    md_driver.execute_command(Command::SetLanguage { language: "Markdown".to_owned() });
+    md_driver.app_mut().set_word_wrap_for_automation(true);
+    md_driver.app_mut().set_preview_and_outline_for_automation(true, true);
+    md_driver.settle(2);
+    md_driver.capture_png(&dir.join("tour-preview-outline.png")).map_err(|e| e.to_string())?;
 
     Ok(())
 }

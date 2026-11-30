@@ -67,10 +67,9 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
       <strong>ArtCraft Suite Themes &amp; Adaptive DPI/Hz.</strong> Deep Indigo default accent, per-monitor DPI pixel snapping, 60–240+ Hz adaptive fluidity, interactive Shortcuts editor, and full English / Simplified Chinese UI.
     </td>
     <td width="50%" valign="top">
+      <img src="docs/images/en/tour-preview-outline.png" alt="Markdown Live Split Preview and Single-File Document Outline" width="100%">
       <br>
-      <strong>Windows Native, Zero Admin.</strong> Register the Explorer context menu strictly for 43 text, log, config, and code formats under <code>HKCU</code> — no elevation required and clean one-click removal.
-      <br><br>
-      <strong>Native PDF 1.7 Export.</strong> Export paginated A4 documents with line numbers, headers, Courier Latin, and Type0 CJK support via <code>craft-pdf</code> across GUI, CLI, and MCP.
+      <strong>Markdown Live Preview &amp; Single-File Outline.</strong> Real-time side-by-side Markdown rendering (<code>Ctrl+Shift+V</code>) paired with a collapsible Document Outline (<code>Ctrl+Shift+O</code>) for Markdown, JSON, TOML, logs, and code — plus <code>Ctrl+Alt+F</code> Live Line Filter, Rainbow CSV, and <code>Ctrl+P</code> Quick Switcher.
     </td>
   </tr>
 </table>
@@ -95,7 +94,7 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
 | --- | --- |
 | **Editing & Navigation** | Rope buffer, multi-cursor editing (`Alt+Click`, `Ctrl+Alt+Up/Down`, `Alt+J`, `Ctrl+Shift+L`, `Alt+Enter` select all matches), rectangular column selection (`Alt+Shift`), smart `Tab`/`Shift+Tab` indent, auto-closing brackets with overtype & paired backspace, word-occurrence highlights, scrollbar overview marks, bookmarks (`Ctrl+F2`/`F2`), code folding, relative semantic macros (`Ctrl+Shift+R` / `Ctrl+Shift+M`). |
 | **Search, Mark & Compare** | Centered movable 5-tab Search Studio (`Find`, `Replace`, `Mark`, `Compare`, `In Files`) — Normal / Extended (`\n`) / Regex modes, search & replace history, In Selection, Wrap, Preserve Case, Replace in All Open Tabs, Bookmark / Extract / Copy / Keep / Delete matching lines, parallel `.gitignore`-aware Find in Files with globs, and 1-click Diff against Disk, Open Tab, Split Panes, or any local file. |
-| **Logs & Structured Tools** | Live Log Tail (`Tail -f`), `.log` severity syntax highlighting, 1-click ERROR / WARN extraction, pure-Rust JSON & XML pretty/minify, Base64, URL encode/decode, `\uXXXX` Unicode escape/unescape, CJK-aware column alignment (`=`, `:`, `,`, `Tab`), sort, deduplicate, and reverse lines. |
+| **Logs & Structured Tools** | Live Log Tail (`Tail -f`), non-destructive **Live Line Filter** (`Ctrl+Alt+F` with regex & invert), `.log` severity syntax highlighting, **Rainbow CSV / TSV columns**, **Markdown Live Split Preview** (`Ctrl+Shift+V`), **Single-File Document Outline** (`Ctrl+Shift+O`), `Ctrl+P` Quick Switcher & `Ctrl+Tab` MRU cycling, JSON / XML / TOML pretty/minify, Base64, URL, `\uXXXX` Unicode, CJK-aware column alignment, numeric/lexicographical sort, join lines (`Ctrl+J`), line numbering, deduplicate, and reverse lines. |
 | **Display & Notifications** | Adaptive per-monitor DPI & native refresh-rate telemetry (`60–240+ Hz`), physical-pixel grid snapping, frame-rate-independent kinetic smooth scrolling, unified bottom-right Toast stack with live progress bars, status-bar Notification Center drawer, and non-blocking `craft-update` self-updates with real-time `MB / MB · %` progress, cancel, and SHA-256 verification. |
 | **Export & Windows Integration** | Native PDF 1.7 export (`craft-pdf`, Latin + CJK), ArtCraft Suite Theme sync (`craft-theme-store`), interactive `Settings -> Shortcuts` keymap editor with conflict detection, English & Simplified Chinese (`zh`) UI, and zero-admin `HKCU` Explorer context menu. |
 

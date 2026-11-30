@@ -628,3 +628,31 @@
 	Unified diff patch copied to clipboard.	标准统一差异补丁已复制到剪贴板。
 	Merged hunk	已合并差异块
 	Applied diff hunk to active document (Ctrl+Z to undo).	已将该差异块合并到当前文档（可按 Ctrl+Z 撤销）。
+	No lines match the active filter.	当前筛选条件下没有匹配的行。
+	Live Filter	实时筛选
+	Filter visible lines…	输入关键字筛选可见行（不修改原文件）…
+	Invert	反向
+	{matched} / {total} lines	{matched} / {total} 行
+	Extract to Tab	提取到新标签
+	Markdown Preview	Markdown 预览
+	Nothing to preview yet.	暂无可预览内容。
+	Outline	文档大纲
+	Filter outline…	筛选大纲条目…
+	No outline items found.	当前文档未检测到可导航结构。
+	Switch open tab, recent file, or sibling file…	模糊切换已打开标签、最近文件或同目录文件…
+	No matching files or tabs.	没有匹配的文件或标签页。
+	Open •	已打开 •
+	Open	已打开
+	Recent	最近
+	Folder	同目录
+	Sort Lines Numerically (Asc)	按数值升序排列行
+	Sort Lines Numerically (Desc)	按数值降序排列行
+	Join Lines	合并行为单行
+	Number Lines (1. )	批量添加行序号 (1. )
+	Trim Leading Whitespace	清除行首空白
+	Format TOML (Pretty)	格式化 TOML（美化）
+	Live Line Filter…	实时行筛选…
+	Quick Switch File / Tab…	快速切换文件 / 标签…
+	Document Outline	文档大纲
+	Markdown Live Preview	Markdown 实时预览
+	Rainbow CSV Columns	CSV / TSV 彩虹列着色

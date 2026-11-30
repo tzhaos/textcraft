@@ -67,10 +67,9 @@
       <strong>ArtCraft 套件主题 &amp; 自适应 DPI/高刷。</strong> 默认深靛蓝强调色，支持跨屏每显示器 DPI 物理像素对齐、60–240+ Hz 刷新率自适应、交互式快捷键录制与原生简体中文界面。
     </td>
     <td width="50%" valign="top">
+      <img src="docs/images/zh/tour-preview-outline.png" alt="Markdown 实时分屏预览与单文件文档大纲" width="100%">
       <br>
-      <strong>Windows 原生集成，无需管理员权限。</strong> 在当前用户注册表（<code>HKCU</code>）一键注册「<code>以 TextCraft 编辑</code>」右键菜单，仅限定 43 种文本、日志、配置与源码格式，支持一键干净卸载。
-      <br><br>
-      <strong>纯 Rust 原生 PDF 1.7 导出。</strong> 基于 <code>craft-pdf</code> 导出带页眉页码、行号与自动换行的 A4 分页 PDF，完整支持拉丁等宽字体与中文（Type0 CJK），GUI / CLI / MCP 三端统一。
+      <strong>Markdown 实时预览 &amp; 单文件文档大纲。</strong> 纯 Rust 实时分屏渲染（<code>Ctrl+Shift+V</code>）搭配可折叠文档大纲（<code>Ctrl+Shift+O</code>，支持 Markdown / JSON / TOML / 日志 / 代码），并内置 <code>Ctrl+Alt+F</code> 无损实时行筛选、CSV 彩虹列与 <code>Ctrl+P</code> 快速文件切换。
     </td>
   </tr>
 </table>
@@ -95,7 +94,7 @@
 | --- | --- |
 | **编辑与导航** | Rope 文本缓冲、多光标原子编辑（`Alt+Click`、`Ctrl+Alt+Up/Down`、`Alt+J`、`Ctrl+Shift+L`、`Alt+Enter` 全部匹配转多光标）、列/块选择（`Alt+Shift`）、多行智能缩进、成对括号自动补全与成对退格、同词高亮、滚动条总览标记、书签（`Ctrl+F2`/`F2`）、代码折叠、相对语义宏录制与回放（`Ctrl+Shift+R` / `Ctrl+Shift+M`）。 |
 | **查找、标记与对比** | 居中可拖动 5 标签搜索浮窗（`查找`、`替换`、`标记`、`对比`、`多文件`）——普通 / 扩展(`\n`) / 正则三模式、查找与替换历史记录、选区内查找、环绕查找、保留大小写替换、跨全部打开标签页替换、书签标记/提取到新标签页/复制匹配行/仅保留或删除匹配行、支持 `.gitignore` 与通配符过滤的多线程并行多文件检索，以及一键磁盘/标签页/分屏/本地文件对比。 |
-| **日志与结构化工具** | 实时日志追踪（`Tail -f`）、`.log` 级别语法高亮、一键提取 ERROR / WARN 日志行；纯 Rust JSON 与 XML 格式化/压缩、Base64 编解码、URL 编解码、`\uXXXX` Unicode 转义/反转义、CJK 感知列对齐（`=`、`:`、`,`、`Tab`）、行排序、去重与反转。 |
+| **日志与结构化工具** | 实时日志追踪（`Tail -f`）、无损 **实时行筛选**（`Ctrl+Alt+F`，支持正则与反向筛选）、`.log` 级别语法高亮、**CSV / TSV 彩虹列着色**、**Markdown 实时分屏预览**（`Ctrl+Shift+V`）、**单文件文档大纲**（`Ctrl+Shift+O`）、`Ctrl+P` 模糊快切与 `Ctrl+Tab` MRU 切页；纯 Rust JSON / XML / TOML 格式化与压缩、Base64 / URL / `\uXXXX` 编解码、CJK 列对齐、数值/字典排序、合并行（`Ctrl+J`）、批量行编号、去重与反转。 |
 | **显示与通知系统** | 跨屏每显示器 DPI 与原生刷新率（`60–240+ Hz`）实时感知、物理像素网格对齐、帧率无关平滑滚动；统一右下角悬浮 Toast 队列（带实时进度条与悬停暂停）、状态栏通知中心铃铛抽屉，以及基于 `craft-update` 的非阻塞自更新（实时 `MB / MB · %` 下载进度、取消、断点续传、SHA-256 校验与一键重启更新）。 |
 | **导出与系统集成** | 纯 Rust 原生 PDF 1.7 导出（`craft-pdf`，拉丁 + 中文）、ArtCraft 套件主题实时同步（`craft-theme-store`）、交互式 `设置 -> 快捷键` 自定义与冲突检测、完整中英文界面，以及零管理员权限的 Windows 资源管理器右键菜单。 |
 

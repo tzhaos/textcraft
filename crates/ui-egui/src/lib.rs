@@ -15,10 +15,14 @@ pub mod dropdown;
 pub mod editor_view;
 pub mod fonts;
 pub mod i18n;
+pub mod live_filter;
+pub mod markdown_preview;
 pub mod menu_bar;
 pub mod notifications;
+pub mod outline_view;
 pub mod palette;
 pub mod panels;
+pub mod quick_switcher;
 pub mod settings_view;
 pub mod shortcuts;
 pub mod single_instance;
@@ -75,13 +79,17 @@ use crate::diff_view::{DiffSession, DiffUiEvent, show_diff_viewer};
 use crate::display::DisplayTelemetry;
 use crate::editor_view::{EditorAction, EditorConfig};
 use crate::i18n::{tr, tr_fmt};
+use crate::live_filter::{LiveFilterEvent, LiveFilterState, show_live_filter_bar};
+use crate::markdown_preview::{MarkdownPreviewEvent, MarkdownPreviewState, show_markdown_preview};
 use crate::menu_bar::{MenuAction, MenuBarSnapshot, build_top_menus, show_unified_menu_bar};
 use crate::notifications::{NotificationActionId, NotificationCenter};
+use crate::outline_view::{OutlinePanelEvent, OutlinePanelState, show_outline_panel};
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesEvent, FindInFilesState, FindReplaceEvent, FindReplaceState, GoToLineState, SearchCompareContext, SearchStudioTab,
     UnsavedCloseDecision, apply_preserve_case, show_find_replace_overlay, show_goto_line_overlay, show_unsaved_close_dialog,
 };
+use crate::quick_switcher::{QuickSwitchAction, QuickSwitcherState, show_quick_switcher};
 use crate::settings_view::{
     SETTINGS_DOC_ID, SettingsAction, SettingsSection, SettingsSnapshot, accent_rgb_for_preset, accent_rgba_for_preset, is_recording_shortcut,
 };
@@ -260,6 +268,11 @@ pub struct TextCraftApp {
     notifications: NotificationCenter,
     workers: BackgroundWorkers,
     updater: AppUpdater,
+    live_filter: LiveFilterState,
+    outline: OutlinePanelState,
+    markdown_preview: MarkdownPreviewState,
+    quick_switcher: QuickSwitcherState,
+    mru_tabs: Vec<DocumentId>,
 }
 
 impl TextCraftApp {
@@ -412,6 +425,11 @@ impl TextCraftApp {
             notifications,
             workers: BackgroundWorkers::default(),
             updater: AppUpdater::new(disable_auto_update),
+            live_filter: LiveFilterState::default(),
+            outline: OutlinePanelState::default(),
+            markdown_preview: MarkdownPreviewState::default(),
+            quick_switcher: QuickSwitcherState::default(),
+            mru_tabs: vec![initial_doc],
         }
     }
 
@@ -548,6 +566,12 @@ impl TextCraftApp {
         self.diagnostics.record(LogCategory::UiAction, "find.close", "closed");
     }
 
+    /// Toggles Markdown Live Preview and Single-File Outline panes during headless screenshot automation.
+    pub fn set_preview_and_outline_for_automation(&mut self, preview: bool, outline: bool) {
+        self.markdown_preview.open = preview;
+        self.outline.open = outline;
+    }
+
     /// Convenience constructor opening `initial_files` with default session persistence enabled.
     #[must_use]
     pub fn open(initial_files: Vec<PathBuf>) -> Self {
@@ -603,12 +627,17 @@ impl TextCraftApp {
                 | Command::DeleteLines
                 | Command::MoveLines { .. }
                 | Command::SortLines { .. }
+                | Command::SortLinesNumeric { .. }
                 | Command::DeduplicateLines
                 | Command::ReverseLines
+                | Command::JoinLines { .. }
+                | Command::NumberLines { .. }
+                | Command::TrimLeadingWhitespace
                 | Command::TrimTrailingWhitespace
                 | Command::RemoveEmptyLines
                 | Command::FormatJson { .. }
                 | Command::FormatXml { .. }
+                | Command::FormatToml
                 | Command::Base64Transform { .. }
                 | Command::UrlTransform { .. }
                 | Command::UnicodeEscape { .. }
@@ -636,12 +665,17 @@ impl TextCraftApp {
                     | Command::ExtractMatchingLines { .. }
                     | Command::FilterLines { .. }
                     | Command::SortLines { .. }
+                    | Command::SortLinesNumeric { .. }
                     | Command::DeduplicateLines
                     | Command::ReverseLines
+                    | Command::JoinLines { .. }
+                    | Command::NumberLines { .. }
+                    | Command::TrimLeadingWhitespace
                     | Command::TrimTrailingWhitespace
                     | Command::RemoveEmptyLines
                     | Command::FormatJson { .. }
                     | Command::FormatXml { .. }
+                    | Command::FormatToml
                     | Command::Base64Transform { .. }
                     | Command::UrlTransform { .. }
                     | Command::UnicodeEscape { .. }
@@ -1315,7 +1349,7 @@ impl TextCraftApp {
         match action {
             MenuAction::Command(cmd) => self.run_command(cmd),
             MenuAction::OpenDialog => self.spawn_open_dialog(ctx),
-            MenuAction::OpenRecent(path) => self.run_command(Command::OpenFile { path }),
+            MenuAction::OpenRecent(path) => self.open_file_smart(ctx, path),
             MenuAction::ClearRecent => {
                 self.recent_files.clear();
                 self.settings_dirty = true;
@@ -1393,6 +1427,30 @@ impl TextCraftApp {
             }
             MenuAction::OpenCommandPalette => {
                 self.command_palette.open_fresh();
+            }
+            MenuAction::OpenQuickSwitcher => {
+                let active_path = self.engine.active_document().and_then(|d| d.path.as_deref());
+                self.quick_switcher.open_fresh(active_path);
+            }
+            MenuAction::CycleMruTab => {
+                self.cycle_mru_tab();
+            }
+            MenuAction::ToggleLiveFilter => {
+                if self.live_filter.open {
+                    self.live_filter.open = false;
+                } else {
+                    self.live_filter.open_fresh();
+                }
+            }
+            MenuAction::ToggleOutline => {
+                self.outline.open = !self.outline.open;
+            }
+            MenuAction::ToggleMarkdownPreview => {
+                self.markdown_preview.open = !self.markdown_preview.open;
+            }
+            MenuAction::ToggleRainbowCsv => {
+                self.prefs.rainbow_csv_enabled = !self.prefs.rainbow_csv_enabled;
+                self.settings_dirty = true;
             }
             MenuAction::SplitPane(dir) => self.split_pane_in_direction(self.split.active_pane(), dir),
             MenuAction::ToggleSyncScroll => {
@@ -1534,7 +1592,31 @@ impl TextCraftApp {
         }
     }
 
+    fn record_mru_doc(&mut self, doc_id: DocumentId) {
+        self.mru_tabs.retain(|&id| id != doc_id);
+        self.mru_tabs.insert(0, doc_id);
+        let valid: HashSet<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
+        self.mru_tabs.retain(|id| valid.contains(id));
+    }
+
+    fn cycle_mru_tab(&mut self) {
+        let active_id = self.engine.active_document().map(|d| d.id);
+        let valid: HashSet<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
+        self.mru_tabs.retain(|id| valid.contains(id));
+        let target = self
+            .mru_tabs
+            .iter()
+            .copied()
+            .find(|&id| Some(id) != active_id)
+            .or_else(|| self.engine.documents().iter().map(|d| d.id).find(|&id| Some(id) != active_id));
+        if let Some(target_id) = target {
+            self.split.open_doc_in_active_pane(target_id, true);
+            self.sync_engine_to_doc(target_id);
+        }
+    }
+
     fn sync_engine_to_doc(&mut self, doc_id: DocumentId) {
+        self.record_mru_doc(doc_id);
         if self.engine.active_document().is_some_and(|d| d.id == doc_id) {
             return;
         }
@@ -1680,8 +1762,15 @@ impl TextCraftApp {
             PaletteCommand::DeleteLines => self.apply_menu_action(ctx, MenuAction::Command(Command::DeleteLines)),
             PaletteCommand::SortLinesAsc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: false })),
             PaletteCommand::SortLinesDesc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLines { descending: true })),
+            PaletteCommand::SortLinesNumericAsc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLinesNumeric { descending: false })),
+            PaletteCommand::SortLinesNumericDesc => self.apply_menu_action(ctx, MenuAction::Command(Command::SortLinesNumeric { descending: true })),
             PaletteCommand::DeduplicateLines => self.apply_menu_action(ctx, MenuAction::Command(Command::DeduplicateLines)),
             PaletteCommand::ReverseLines => self.apply_menu_action(ctx, MenuAction::Command(Command::ReverseLines)),
+            PaletteCommand::JoinLines => self.apply_menu_action(ctx, MenuAction::Command(Command::JoinLines { separator: " ".to_owned() })),
+            PaletteCommand::NumberLines => {
+                self.apply_menu_action(ctx, MenuAction::Command(Command::NumberLines { start: 1, step: 1, pad_width: 0, separator: ". ".to_owned() }))
+            }
+            PaletteCommand::TrimLeadingWhitespace => self.apply_menu_action(ctx, MenuAction::Command(Command::TrimLeadingWhitespace)),
             PaletteCommand::TrimTrailingWhitespace => self.apply_menu_action(ctx, MenuAction::Command(Command::TrimTrailingWhitespace)),
             PaletteCommand::RemoveEmptyLines => self.apply_menu_action(ctx, MenuAction::Command(Command::RemoveEmptyLines)),
             PaletteCommand::FormatJsonPretty => {
@@ -1692,6 +1781,12 @@ impl TextCraftApp {
                 self.apply_menu_action(ctx, MenuAction::Command(Command::FormatXml { pretty: true, indent: self.editor_config.tab_width }))
             }
             PaletteCommand::MinifyXml => self.apply_menu_action(ctx, MenuAction::Command(Command::FormatXml { pretty: false, indent: 2 })),
+            PaletteCommand::FormatToml => self.apply_menu_action(ctx, MenuAction::Command(Command::FormatToml)),
+            PaletteCommand::OpenQuickSwitcher => self.apply_menu_action(ctx, MenuAction::OpenQuickSwitcher),
+            PaletteCommand::ToggleLiveFilter => self.apply_menu_action(ctx, MenuAction::ToggleLiveFilter),
+            PaletteCommand::ToggleOutline => self.apply_menu_action(ctx, MenuAction::ToggleOutline),
+            PaletteCommand::ToggleMarkdownPreview => self.apply_menu_action(ctx, MenuAction::ToggleMarkdownPreview),
+            PaletteCommand::ToggleRainbowCsv => self.apply_menu_action(ctx, MenuAction::ToggleRainbowCsv),
             PaletteCommand::Base64Encode => self.apply_menu_action(ctx, MenuAction::Command(Command::Base64Transform { encode: true })),
             PaletteCommand::Base64Decode => self.apply_menu_action(ctx, MenuAction::Command(Command::Base64Transform { encode: false })),
             PaletteCommand::UrlEncode => self.apply_menu_action(ctx, MenuAction::Command(Command::UrlTransform { encode: true })),
@@ -2091,6 +2186,10 @@ fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) 
         active_theme_id: app.env.theme_id(),
         macro_recording: app.macro_recorder.is_recording(),
         has_macro: app.macro_recorder.has_macro(),
+        live_filter_open: app.live_filter.open,
+        outline_open: app.outline.open,
+        markdown_preview_open: app.markdown_preview.open,
+        rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
     });
     // TitleBar spans `title_slot_rect` (34px) with a 1px bottom divider; centering on its
     // exact midpoint guarantees equal top & bottom outer spacing (4px top / 4px bottom).
@@ -2225,38 +2324,31 @@ fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
 
     show_external_change_banner(ui, app);
 
+    if let Some(doc) = app.engine.active_document() {
+        let doc_id = doc.id;
+        let total_lines = doc.buffer.len_lines();
+        app.live_filter.sync_for_document(doc_id, &doc.buffer);
+        if let Some(ev) = show_live_filter_bar(ui, &mut app.live_filter, total_lines, &palette) {
+            match ev {
+                LiveFilterEvent::ExtractToNewTab => {
+                    let query = app.live_filter.query.clone();
+                    let options = app.live_filter.search_options();
+                    app.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers: true });
+                }
+                LiveFilterEvent::Close => {
+                    app.live_filter.open = false;
+                }
+            }
+        }
+    }
+
     let search_doc_id = app.engine.active_document().map(|d| d.id);
     if app.split.doc_view_count(SETTINGS_DOC_ID) > 0 && app.shell_status.is_none() {
         app.shell_status = Some(query_shell_integration_status());
     }
     let shell_status = app.shell_status.clone().unwrap_or(ShellIntegrationStatus::NotRegistered);
-    let split_ctx = SplitRenderContext {
-        documents: app.engine.documents(),
-        palette: &palette,
-        config: app.editor_config,
-        search_matches: &app.find_replace.matches,
-        active_match: app.find_replace.active_match,
-        search_doc_id,
-        settings: SettingsSnapshot {
-            active_section: app.settings_section,
-            language: crate::i18n::language_pref(),
-            theme_id: app.env.theme_id().clone(),
-            mode: app.env.mode,
-            contrast: app.env.contrast,
-            accent_preset: app.accent_preset.clone(),
-            density: app.env.density,
-            font_family: app.font_family.clone(),
-            editor: app.editor_config,
-            prefs: app.prefs,
-            display: app.display.snapshot(),
-            keymap: app.keymap.clone(),
-            recent_files_count: app.recent_files.len(),
-            shell_status,
-            shell_feedback: app.shell_feedback.clone(),
-        },
-    };
     let egui_ctx = ui.ctx().clone();
-    let events = show_split_workspace(ui, &mut app.split, &split_ctx);
+    let events = render_workspace_with_side_panes(ui, app, &palette, search_doc_id, shell_status);
     for event in events {
         match event {
             SplitUiEvent::FocusPane { pane, doc_id } => {
@@ -2418,6 +2510,109 @@ fn apply_tab_bar_context_action(app: &mut TextCraftApp, ctx: &egui::Context, act
         TabBarContextAction::OpenSettings => app.apply_menu_action(ctx, MenuAction::OpenSettings),
         TabBarContextAction::CloseAllTabs => apply_tab_context_action(app, ctx, TabContextAction::CloseAll),
     }
+}
+
+fn render_workspace_with_side_panes(
+    ui: &mut Ui,
+    app: &mut TextCraftApp,
+    palette: &EditorPalette,
+    search_doc_id: Option<DocumentId>,
+    shell_status: ShellIntegrationStatus,
+) -> Vec<SplitUiEvent> {
+    let mut jump_line_req: Option<usize> = None;
+    let total_rect = ui.available_rect_before_wrap();
+    let outline_w = if app.outline.open { 244.0_f32.min(total_rect.width() * 0.30).max(160.0) } else { 0.0 };
+    let rem_after_outline = (total_rect.width() - outline_w).max(200.0);
+    let preview_w = if app.markdown_preview.open { (rem_after_outline * 0.45).clamp(220.0, 620.0) } else { 0.0 };
+    let editor_w = (total_rect.width() - outline_w - preview_w).max(160.0);
+
+    let editor_rect = egui::Rect::from_min_size(total_rect.min, egui::Vec2::new(editor_w, total_rect.height()));
+    let live_filter = search_doc_id.and_then(|id| app.live_filter.active_lines_for(id).map(|lines| (id, lines)));
+    let split_ctx = SplitRenderContext {
+        documents: app.engine.documents(),
+        palette,
+        config: app.editor_config,
+        search_matches: &app.find_replace.matches,
+        active_match: app.find_replace.active_match,
+        search_doc_id,
+        live_filter,
+        rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
+        settings: SettingsSnapshot {
+            active_section: app.settings_section,
+            language: crate::i18n::language_pref(),
+            theme_id: app.env.theme_id().clone(),
+            mode: app.env.mode,
+            contrast: app.env.contrast,
+            accent_preset: app.accent_preset.clone(),
+            density: app.env.density,
+            font_family: app.font_family.clone(),
+            editor: app.editor_config,
+            prefs: app.prefs,
+            display: app.display.snapshot(),
+            keymap: app.keymap.clone(),
+            recent_files_count: app.recent_files.len(),
+            shell_status,
+            shell_feedback: app.shell_feedback.clone(),
+        },
+    };
+    let events = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(editor_rect).id_salt("textcraft_main_split_pane"), |ui| {
+            ui.set_clip_rect(editor_rect);
+            show_split_workspace(ui, &mut app.split, &split_ctx)
+        })
+        .inner;
+
+    let mut right_cursor_x = editor_rect.max.x;
+    if app.markdown_preview.open && preview_w > 0.0 {
+        let preview_rect = egui::Rect::from_min_size(egui::pos2(right_cursor_x, total_rect.min.y), egui::Vec2::new(preview_w, total_rect.height()));
+        ui.painter().line_segment(
+            [egui::pos2(right_cursor_x, total_rect.min.y), egui::pos2(right_cursor_x, total_rect.max.y)],
+            egui::Stroke::new(1.0, palette.gutter_divider),
+        );
+        if let Some(doc) = app.engine.active_document() {
+            let doc_id = doc.id;
+            let rev = doc.buffer.revision();
+            let text = doc.buffer.text();
+            let ev = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
+                    ui.set_clip_rect(preview_rect);
+                    show_markdown_preview(ui, &mut app.markdown_preview, doc_id, rev, &text, palette)
+                })
+                .inner;
+            if ev == Some(MarkdownPreviewEvent::Close) {
+                app.markdown_preview.open = false;
+            }
+        }
+        right_cursor_x = preview_rect.max.x;
+    }
+
+    if app.outline.open && outline_w > 0.0 {
+        let outline_rect = egui::Rect::from_min_size(egui::pos2(right_cursor_x, total_rect.min.y), egui::Vec2::new(outline_w, total_rect.height()));
+        ui.painter().line_segment(
+            [egui::pos2(right_cursor_x, total_rect.min.y), egui::pos2(right_cursor_x, total_rect.max.y)],
+            egui::Stroke::new(1.0, palette.gutter_divider),
+        );
+        if let Some(doc) = app.engine.active_document() {
+            let active_line = doc.buffer.char_to_position(doc.buffer.selections().primary().head).map_or(0, |p| p.line);
+            let ev = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(outline_rect).id_salt("textcraft_outline_drawer_pane"), |ui| {
+                    ui.set_clip_rect(outline_rect);
+                    show_outline_panel(ui, &mut app.outline, doc, active_line, palette)
+                })
+                .inner;
+            match ev {
+                Some(OutlinePanelEvent::JumpToLine(line)) => jump_line_req = Some(line),
+                Some(OutlinePanelEvent::Close) => app.outline.open = false,
+                None => {}
+            }
+        }
+    }
+
+    let _ = ui.allocate_rect(total_rect, egui::Sense::hover());
+    if let Some(line) = jump_line_req {
+        jump_to_line(app, line);
+    }
+    events
 }
 
 fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
@@ -2822,6 +3017,20 @@ impl ShellApp for TextCraftApp {
             && let Some(cmd) = show_command_palette(&ctx, &mut self.command_palette, &palette)
         {
             self.execute_palette_command(&ctx, cmd);
+        }
+        if self.quick_switcher.open
+            && let Some(action) =
+                show_quick_switcher(&ctx, &mut self.quick_switcher, self.engine.documents(), &self.mru_tabs, &self.recent_files, &palette)
+        {
+            match action {
+                QuickSwitchAction::SelectTab(doc_id) => {
+                    self.split.open_doc_in_active_pane(doc_id, true);
+                    self.sync_engine_to_doc(doc_id);
+                }
+                QuickSwitchAction::OpenPath(path) => {
+                    self.open_file_smart(&ctx, path);
+                }
+            }
         }
         if let Some((pane, doc_id)) = self.pending_close {
             let title = self.engine.documents().iter().find(|d| d.id == doc_id).map_or_else(|| String::from("Untitled"), |d| d.title.clone());

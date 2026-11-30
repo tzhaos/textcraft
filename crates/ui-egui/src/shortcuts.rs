@@ -342,14 +342,19 @@ pub enum ShortcutId {
     Lowercase,
     AddCursorAbove,
     AddCursorBelow,
+    JoinLines,
     Find,
     Replace,
     FindInFiles,
+    ToggleLiveFilter,
     GoToLine,
     ToggleBookmark,
     NextBookmark,
     PrevBookmark,
     OpenCommandPalette,
+    OpenQuickSwitcher,
+    ToggleOutline,
+    ToggleMarkdownPreview,
     ToggleWordWrap,
     SplitRight,
     SplitDown,
@@ -383,14 +388,19 @@ impl ShortcutId {
         Self::Lowercase,
         Self::AddCursorAbove,
         Self::AddCursorBelow,
+        Self::JoinLines,
         Self::Find,
         Self::Replace,
         Self::FindInFiles,
+        Self::ToggleLiveFilter,
         Self::GoToLine,
         Self::ToggleBookmark,
         Self::NextBookmark,
         Self::PrevBookmark,
         Self::OpenCommandPalette,
+        Self::OpenQuickSwitcher,
+        Self::ToggleOutline,
+        Self::ToggleMarkdownPreview,
         Self::ToggleWordWrap,
         Self::SplitRight,
         Self::SplitDown,
@@ -419,11 +429,20 @@ impl ShortcutId {
             | Self::Uppercase
             | Self::Lowercase
             | Self::AddCursorAbove
-            | Self::AddCursorBelow => ShortcutCategory::Edit,
-            Self::Find | Self::Replace | Self::FindInFiles | Self::GoToLine | Self::ToggleBookmark | Self::NextBookmark | Self::PrevBookmark => {
-                ShortcutCategory::Search
-            }
+            | Self::AddCursorBelow
+            | Self::JoinLines => ShortcutCategory::Edit,
+            Self::Find
+            | Self::Replace
+            | Self::FindInFiles
+            | Self::ToggleLiveFilter
+            | Self::GoToLine
+            | Self::ToggleBookmark
+            | Self::NextBookmark
+            | Self::PrevBookmark => ShortcutCategory::Search,
             Self::OpenCommandPalette
+            | Self::OpenQuickSwitcher
+            | Self::ToggleOutline
+            | Self::ToggleMarkdownPreview
             | Self::ToggleWordWrap
             | Self::SplitRight
             | Self::SplitDown
@@ -458,14 +477,19 @@ impl ShortcutId {
             Self::Lowercase => "Convert Selection to lowercase",
             Self::AddCursorAbove => "Add Cursor Above",
             Self::AddCursorBelow => "Add Cursor Below",
+            Self::JoinLines => "Join Lines",
             Self::Find => "Find in Document",
             Self::Replace => "Find and Replace",
             Self::FindInFiles => "Find in Files (Parallel)",
+            Self::ToggleLiveFilter => "Live Line Filter…",
             Self::GoToLine => "Go to Line…",
             Self::ToggleBookmark => "Toggle Bookmark at Caret",
             Self::NextBookmark => "Next Bookmark",
             Self::PrevBookmark => "Previous Bookmark",
             Self::OpenCommandPalette => "Command Palette…",
+            Self::OpenQuickSwitcher => "Quick Switch File / Tab…",
+            Self::ToggleOutline => "Document Outline",
+            Self::ToggleMarkdownPreview => "Markdown Live Preview",
             Self::ToggleWordWrap => "Toggle Word Wrap",
             Self::SplitRight => "Split Editor Right",
             Self::SplitDown => "Split Editor Down",
@@ -501,14 +525,19 @@ impl ShortcutId {
             Self::Lowercase => KeyBinding::new(true, false, false, KeyCode::U),
             Self::AddCursorAbove => KeyBinding::new(true, false, true, KeyCode::ArrowUp),
             Self::AddCursorBelow => KeyBinding::new(true, false, true, KeyCode::ArrowDown),
+            Self::JoinLines => KeyBinding::new(true, false, false, KeyCode::J),
             Self::Find => KeyBinding::new(true, false, false, KeyCode::F),
             Self::Replace => KeyBinding::new(true, false, false, KeyCode::H),
             Self::FindInFiles => KeyBinding::new(true, true, false, KeyCode::F),
+            Self::ToggleLiveFilter => KeyBinding::new(true, false, true, KeyCode::F),
             Self::GoToLine => KeyBinding::new(true, false, false, KeyCode::G),
             Self::ToggleBookmark => KeyBinding::new(true, false, false, KeyCode::F2),
             Self::NextBookmark => KeyBinding::new(false, false, false, KeyCode::F2),
             Self::PrevBookmark => KeyBinding::new(false, true, false, KeyCode::F2),
             Self::OpenCommandPalette => KeyBinding::new(true, true, false, KeyCode::P),
+            Self::OpenQuickSwitcher => KeyBinding::new(true, false, false, KeyCode::P),
+            Self::ToggleOutline => KeyBinding::new(true, true, false, KeyCode::O),
+            Self::ToggleMarkdownPreview => KeyBinding::new(true, true, false, KeyCode::V),
             Self::ToggleWordWrap => KeyBinding::new(false, false, true, KeyCode::Z),
             Self::SplitRight => KeyBinding::new(true, false, false, KeyCode::Backslash),
             Self::SplitDown => KeyBinding::new(true, true, false, KeyCode::Backslash),
@@ -544,14 +573,19 @@ impl ShortcutId {
             Self::Lowercase => MenuAction::Command(Command::TransformCase { uppercase: false }),
             Self::AddCursorAbove => MenuAction::Command(Command::AddCursorVertical { up: true }),
             Self::AddCursorBelow => MenuAction::Command(Command::AddCursorVertical { up: false }),
+            Self::JoinLines => MenuAction::Command(Command::JoinLines { separator: " ".to_owned() }),
             Self::Find => MenuAction::OpenFind { replace: false },
             Self::Replace => MenuAction::OpenFind { replace: true },
             Self::FindInFiles => MenuAction::OpenFindInFiles,
+            Self::ToggleLiveFilter => MenuAction::ToggleLiveFilter,
             Self::GoToLine => MenuAction::OpenGoToLine,
             Self::ToggleBookmark => MenuAction::ToggleBookmarkAtCaret,
             Self::NextBookmark => MenuAction::JumpBookmark { forward: true },
             Self::PrevBookmark => MenuAction::JumpBookmark { forward: false },
             Self::OpenCommandPalette => MenuAction::OpenCommandPalette,
+            Self::OpenQuickSwitcher => MenuAction::OpenQuickSwitcher,
+            Self::ToggleOutline => MenuAction::ToggleOutline,
+            Self::ToggleMarkdownPreview => MenuAction::ToggleMarkdownPreview,
             Self::ToggleWordWrap => MenuAction::ToggleWordWrap,
             Self::SplitRight => MenuAction::SplitPane(SplitDirection::Right),
             Self::SplitDown => MenuAction::SplitPane(SplitDirection::Down),
@@ -621,9 +655,12 @@ impl KeymapConfig {
         let shift = m.shift;
         let alt = m.alt;
 
-        // Contextual shortcuts (F1 alias for Command Palette, Diff navigation & Esc).
+        // Contextual shortcuts (F1 alias for Command Palette, Ctrl+Tab MRU tab cycle, Diff navigation & Esc).
         if key == Key::F1 && !cmd && !alt && !shift {
             return Some(MenuAction::OpenCommandPalette);
+        }
+        if key == Key::Tab && cmd && !alt {
+            return Some(MenuAction::CycleMruTab);
         }
         if key == Key::F7 && !cmd && !alt {
             return ctx.diff_open.then_some(MenuAction::JumpDiffHunk { forward: !shift });

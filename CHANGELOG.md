@@ -3,6 +3,16 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.3.0] - 2026-11-30
+
+### Added — Pure-Text Powerhouse (Zero Heavy IDE Sidebar)
+- **Non-Destructive Live Line Filter (`Ctrl+Alt+F`)**: compact top filter bar projecting only matching (or inverted non-matching) lines through the editor's virtual row view with real original line numbers, literal/regex/case/invert toggles, live match counter, and 1-click **Extract to Tab** — without mutating a single byte of the file.
+- **Markdown Live Split Preview (`Ctrl+Shift+V`)**: pure-Rust side-by-side Markdown preview rendering headings (`H1`–`H6`), inline bold/code/strikethrough/links, fenced code blocks, blockquotes, task checklists, and GFM tables in live ArtCraft theme tokens.
+- **Single-File Document Outline (`Ctrl+Shift+O`)**: lightweight collapsible drawer with instant substring filter for navigating Markdown headings, JSON object keys, TOML/INI sections, `.log` ERROR/FATAL milestones, and Rust/Python/JS/TS/C/Go symbols.
+- **Rainbow CSV / TSV Columns**: RFC 4180 quote-aware delimiter parser coloring columns across 7 theme-harmonious WCAG-contrasted hues inside the cached line renderer (enabled automatically for `.csv` / `.tsv`, toggleable via **View -> Rainbow CSV Columns**).
+- **Fuzzy Quick Switcher (`Ctrl+P`) & MRU Tab Cycling (`Ctrl+Tab`)**: centered quick switcher spanning MRU open tabs, recent files, and text-friendly sibling files in the active file's folder — eliminating the need for a permanent workspace file tree.
+- **Expanded Pure-Text Toolbox (GUI + Command Palette + MCP)**: numeric line sort (`Sort Lines Numerically Asc/Desc`), `Trim Leading Whitespace`, `Join Lines` (`Ctrl+J`), `Number Lines (1. )`, and `Format TOML (Pretty)`.
+
 ## [1.2.0] - 2026-11-30
 
 ### Performance & Storage Architecture

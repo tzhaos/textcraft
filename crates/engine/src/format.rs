@@ -585,11 +585,131 @@ pub fn reverse_lines(text: &str, eol: &str) -> String {
     out
 }
 
+/// Extracts the leading signed floating-point number of a line (ignoring leading whitespace).
+fn leading_number(line: &str) -> Option<f64> {
+    let trimmed = line.trim_start();
+    let mut end = 0usize;
+    let mut has_digit = false;
+    let mut has_dot = false;
+    for (idx, ch) in trimmed.char_indices() {
+        if idx == 0 && (ch == '+' || ch == '-') {
+            end = idx + ch.len_utf8();
+        } else if ch.is_ascii_digit() {
+            has_digit = true;
+            end = idx + ch.len_utf8();
+        } else if ch == '.' && !has_dot {
+            has_dot = true;
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if !has_digit {
+        return None;
+    }
+    trimmed[..end].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Sorts lines numerically by their leading number (falling back to lexicographical order for
+/// non-numeric lines or numeric ties).
+#[must_use]
+pub fn sort_lines_numeric(text: &str, eol: &str, descending: bool) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let has_trailing_eol = text.ends_with('\n') || text.ends_with('\r');
+    let mut lines = split_lines_preserving_empty(text);
+    lines.sort_by(|a, b| {
+        let ord = match (leading_number(a), leading_number(b)) {
+            (Some(na), Some(nb)) => na.total_cmp(&nb).then_with(|| a.cmp(b)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.cmp(b),
+        };
+        if descending { ord.reverse() } else { ord }
+    });
+    let mut out = lines.join(eol);
+    if has_trailing_eol && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
+/// Trims leading spaces and tabs from every line in `text`. Returns `(result, modified_lines)`.
+#[must_use]
+pub fn trim_leading_whitespace(text: &str, eol: &str) -> (String, usize) {
+    if text.is_empty() {
+        return (String::new(), 0);
+    }
+    let has_trailing_eol = text.ends_with('\n') || text.ends_with('\r');
+    let lines = split_lines_preserving_empty(text);
+    let mut changed = 0usize;
+    let mut out_lines: Vec<&str> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.len() != line.len() {
+            changed += 1;
+        }
+        out_lines.push(trimmed);
+    }
+    let mut out = out_lines.join(eol);
+    if has_trailing_eol && !out.is_empty() {
+        out.push_str(eol);
+    }
+    (out, changed)
+}
+
+/// Joins all lines in `text` into a single line separated by `separator`, trimming redundant
+/// whitespace around join boundaries while skipping blank separator lines.
+#[must_use]
+pub fn join_lines(text: &str, separator: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let has_trailing_eol = text.ends_with('\n') || text.ends_with('\r');
+    let parts: Vec<&str> = split_lines_preserving_empty(text).into_iter().map(str::trim).filter(|s| !s.is_empty()).collect();
+    let mut out = parts.join(separator);
+    if has_trailing_eol && !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+/// Prefixes each line in `text` with sequential numbers (`start`, `step`, optional zero-padding, `separator`).
+#[must_use]
+pub fn number_lines(text: &str, eol: &str, start: usize, step: usize, pad_width: usize, separator: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let has_trailing_eol = text.ends_with('\n') || text.ends_with('\r');
+    let lines = split_lines_preserving_empty(text);
+    let step = step.max(1);
+    let max_val = start.saturating_add(lines.len().saturating_sub(1).saturating_mul(step));
+    let auto_width = if pad_width == 0 { 0 } else { pad_width.max(max_val.to_string().len()) };
+    let mut out_lines = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.into_iter().enumerate() {
+        let num = start.saturating_add(idx.saturating_mul(step));
+        let formatted = if auto_width > 0 { format!("{num:0auto_width$}{separator}{line}") } else { format!("{num}{separator}{line}") };
+        out_lines.push(formatted);
+    }
+    let mut out = out_lines.join(eol);
+    if has_trailing_eol && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
+/// Pretty-formats a TOML document using the workspace `toml` parser.
+pub fn format_toml(input: &str) -> Result<String, String> {
+    let value: toml::Value = toml::from_str(input).map_err(|e| format!("invalid TOML: {e}"))?;
+    toml::to_string_pretty(&value).map_err(|e| format!("failed to format TOML: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        align_by_delimiter, base64_decode, base64_encode, deduplicate_lines, format_json, format_xml, reverse_lines, unicode_escape,
-        unicode_unescape, url_decode, url_encode,
+        align_by_delimiter, base64_decode, base64_encode, deduplicate_lines, format_json, format_toml, format_xml, join_lines, number_lines,
+        reverse_lines, sort_lines_numeric, trim_leading_whitespace, unicode_escape, unicode_unescape, url_decode, url_encode,
     };
 
     #[test]
@@ -657,5 +777,22 @@ mod tests {
         let (aligned_csv, csv_count) = align_by_delimiter(csv, ",", "\n");
         assert_eq!(csv_count, 3);
         assert_eq!(aligned_csv, "name, role   , port\napi , backend, 8080\ndb  , storage, 5432");
+    }
+
+    #[test]
+    fn numeric_sort_trim_join_number_and_toml_work() {
+        let sorted = sort_lines_numeric("10 items\n2 items\n-5 delta\n100 max\nalpha\n", "\n", false);
+        assert_eq!(sorted, "-5 delta\n2 items\n10 items\n100 max\nalpha\n");
+
+        let (trimmed, n) = trim_leading_whitespace("  a\n\tb\nc\n", "\n");
+        assert_eq!(n, 2);
+        assert_eq!(trimmed, "a\nb\nc\n");
+
+        assert_eq!(join_lines("alpha\n  beta \n\ngamma\n", ", "), "alpha, beta, gamma\n");
+        assert_eq!(number_lines("first\nsecond\n", "\n", 1, 1, 2, ". "), "01. first\n02. second\n");
+
+        let pretty_toml = format_toml("b=2\n[sec]\na = 1\n").unwrap_or_default();
+        assert!(pretty_toml.contains("[sec]"));
+        assert!(format_toml("[broken").is_err());
     }
 }

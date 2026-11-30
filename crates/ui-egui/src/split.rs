@@ -494,6 +494,10 @@ pub struct SplitRenderContext<'a> {
     pub active_match: Option<usize>,
     /// Active engine document ID (search matches apply to this document).
     pub search_doc_id: Option<DocumentId>,
+    /// Optional active non-destructive live line filter `(doc_id, visible_line_indices)`.
+    pub live_filter: Option<(DocumentId, &'a [usize])>,
+    /// Whether Rainbow CSV/TSV column highlighting is enabled globally (auto-applies to `.csv`/`.tsv`).
+    pub rainbow_csv_enabled: bool,
     /// Live settings snapshot for rendering any open Settings tab.
     pub settings: SettingsSnapshot,
 }
@@ -810,6 +814,8 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
 
     let forced_scroll_y = pane.pending_sync_scroll_y.take();
     let apply_search = pass.ctx.search_doc_id == Some(actual_doc_id);
+    let visible_line_filter = pass.ctx.live_filter.and_then(|(fid, lines)| (fid == actual_doc_id).then_some(lines));
+    let rainbow_csv_delimiter = if pass.ctx.rainbow_csv_enabled { detect_rainbow_csv_delimiter(doc) } else { None };
     let frame = EditorFrame {
         pane_id: pane_id.0,
         is_active_pane: is_active,
@@ -824,6 +830,8 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
         config: pass.ctx.config,
         search_matches: if apply_search { pass.ctx.search_matches } else { &[] },
         active_match: if apply_search { pass.ctx.active_match } else { None },
+        visible_line_filter,
+        rainbow_csv_delimiter,
     };
 
     let output = ui
@@ -847,6 +855,17 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     }
     for action in output.actions {
         pass.events.push(SplitUiEvent::Editor { pane: pane_id, doc_id: actual_doc_id, action });
+    }
+}
+
+fn detect_rainbow_csv_delimiter(doc: &Document) -> Option<char> {
+    let lower = doc.title.to_ascii_lowercase();
+    if lower.ends_with(".csv") {
+        Some(',')
+    } else if lower.ends_with(".tsv") {
+        Some('\t')
+    } else {
+        None
     }
 }
 

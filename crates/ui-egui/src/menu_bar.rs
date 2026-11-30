@@ -81,6 +81,18 @@ pub enum MenuAction {
     ToggleFollowTail,
     /// Open the fuzzy Command Palette (`Ctrl+Shift+P`).
     OpenCommandPalette,
+    /// Open the fuzzy Quick Switcher across MRU tabs, recent files, and sibling files (`Ctrl+P`).
+    OpenQuickSwitcher,
+    /// Cycle instantaneously to the previously active MRU tab (`Ctrl+Tab`).
+    CycleMruTab,
+    /// Toggle the non-destructive Live Line Filter bar (`Ctrl+Alt+F`).
+    ToggleLiveFilter,
+    /// Toggle the lightweight Single-File Document Outline drawer (`Ctrl+Shift+O`).
+    ToggleOutline,
+    /// Toggle the live Markdown split preview pane (`Ctrl+Shift+V`).
+    ToggleMarkdownPreview,
+    /// Toggle Rainbow CSV/TSV column coloring.
+    ToggleRainbowCsv,
     /// Split the active pane in `SplitDirection`.
     SplitPane(SplitDirection),
     /// Toggle synchronized scrolling across split panes.
@@ -155,6 +167,14 @@ pub struct MenuBarSnapshot<'a> {
     pub macro_recording: bool,
     /// Whether a recorded macro is available to play back.
     pub has_macro: bool,
+    /// Whether the non-destructive Live Line Filter bar is open.
+    pub live_filter_open: bool,
+    /// Whether the single-file Document Outline drawer is open.
+    pub outline_open: bool,
+    /// Whether the live Markdown split preview pane is open.
+    pub markdown_preview_open: bool,
+    /// Whether Rainbow CSV/TSV column highlighting is enabled.
+    pub rainbow_csv_enabled: bool,
 }
 
 /// One row inside a unified top-bar dropdown menu or nested submenu.
@@ -269,10 +289,19 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                     vec![
                         MenuRow::action(tr("Sort Lines Ascending"), "", MenuAction::Command(Command::SortLines { descending: false })),
                         MenuRow::action(tr("Sort Lines Descending"), "", MenuAction::Command(Command::SortLines { descending: true })),
+                        MenuRow::action(tr("Sort Lines Numerically (Asc)"), "", MenuAction::Command(Command::SortLinesNumeric { descending: false })),
+                        MenuRow::action(tr("Sort Lines Numerically (Desc)"), "", MenuAction::Command(Command::SortLinesNumeric { descending: true })),
                         MenuRow::Divider,
                         MenuRow::action(tr("Remove Duplicate Lines"), "", MenuAction::Command(Command::DeduplicateLines)),
                         MenuRow::action(tr("Reverse Line Order"), "", MenuAction::Command(Command::ReverseLines)),
+                        MenuRow::action(tr("Join Lines"), "Ctrl+J", MenuAction::Command(Command::JoinLines { separator: " ".to_owned() })),
+                        MenuRow::action(
+                            tr("Number Lines (1. )"),
+                            "",
+                            MenuAction::Command(Command::NumberLines { start: 1, step: 1, pad_width: 0, separator: ". ".to_owned() }),
+                        ),
                         MenuRow::Divider,
+                        MenuRow::action(tr("Trim Leading Whitespace"), "", MenuAction::Command(Command::TrimLeadingWhitespace)),
                         MenuRow::action(tr("Trim Trailing Whitespace"), "", MenuAction::Command(Command::TrimTrailingWhitespace)),
                         MenuRow::action(tr("Remove Empty Lines"), "", MenuAction::Command(Command::RemoveEmptyLines)),
                     ],
@@ -285,6 +314,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                         MenuRow::action(tr("Minify JSON"), "", MenuAction::Command(Command::FormatJson { pretty: false, indent: 2 })),
                         MenuRow::action(tr("Format XML (Pretty)"), "", MenuAction::Command(Command::FormatXml { pretty: true, indent: 2 })),
                         MenuRow::action(tr("Minify XML"), "", MenuAction::Command(Command::FormatXml { pretty: false, indent: 2 })),
+                        MenuRow::action(tr("Format TOML (Pretty)"), "", MenuAction::Command(Command::FormatToml)),
                         MenuRow::Divider,
                         MenuRow::action(tr("Align by '='"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: "=".to_owned() })),
                         MenuRow::action(tr("Align by ':'"), "", MenuAction::Command(Command::AlignByDelimiter { delimiter: ":".to_owned() })),
@@ -371,6 +401,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
                 MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
                 MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
+                MenuRow::check(tr("Live Line Filter…"), "Ctrl+Alt+F", snap.live_filter_open, MenuAction::ToggleLiveFilter),
                 MenuRow::Divider,
                 MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
                 MenuRow::Divider,
@@ -411,6 +442,11 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
             title: tr("&View").to_owned(),
             items: vec![
                 MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
+                MenuRow::action(tr("Quick Switch File / Tab…"), "Ctrl+P", MenuAction::OpenQuickSwitcher),
+                MenuRow::Divider,
+                MenuRow::check(tr("Document Outline"), "Ctrl+Shift+O", snap.outline_open, MenuAction::ToggleOutline),
+                MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
+                MenuRow::check(tr("Rainbow CSV Columns"), "", snap.rainbow_csv_enabled, MenuAction::ToggleRainbowCsv),
                 MenuRow::Divider,
                 MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
                 MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),

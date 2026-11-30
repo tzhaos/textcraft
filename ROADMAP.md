@@ -70,6 +70,15 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] `WrapHeightIndex` block prefix-sum for Word Wrap, `2.5 ms`-budgeted checkpoint-converging `SyntaxCache`, and smooth LRU `LineRenderCache`
 - [x] Parallel background workers for >2 MiB open, >1 MiB search, >256 KiB Diff, and PDF export + Diff ignore-whitespace/case, hunk merge & unified patch copy
 
+## v1.3 — Pure-Text Powerhouse (Complete)
+> **Design Positioning:** TextCraft intentionally stays a razor-sharp pure-text, log, config, and data editor — **no heavy IDE workspace file tree sidebar**. Fast cross-file jumping is served by `Ctrl+P` Quick Switcher (MRU tabs + recent + sibling files) and parallel Find-in-Files.
+- [x] **Non-Destructive Live Line Filter (`Ctrl+Alt+F`)**: filter visible lines in-place with literal/regex/invert toggles and real original line numbers without mutating the document, plus 1-click Extract to Tab
+- [x] **Markdown Live Split Preview (`Ctrl+Shift+V`)**: pure-Rust side-by-side preview supporting headings, inline formatting, fenced code, blockquotes, checklists, and GFM tables
+- [x] **Single-File Document Outline (`Ctrl+Shift+O`)**: collapsible drawer extracting Markdown headings, JSON keys, TOML/INI sections, `.log` errors/fatals, and code symbols
+- [x] **Rainbow CSV / TSV Columns**: RFC 4180 quote-aware 7-color theme-harmonious column highlighting automatically applied to `.csv`/`.tsv`
+- [x] **Unified Quick Switcher (`Ctrl+P`) & MRU Tab Cycle (`Ctrl+Tab`)**: fuzzy switching across MRU open tabs, recent files, and sibling files in the active folder
+- [x] **Expanded Pure-Text Toolbox**: numeric line sort (asc/desc), trim leading whitespace, join lines (`Ctrl+J`), sequential line numbering, and pretty TOML formatting (GUI + Command Palette + MCP)
+
 ---
 
 ## Crafts Text & Knowledge Ecosystem (Post-1.0 Shared Core Reuse)

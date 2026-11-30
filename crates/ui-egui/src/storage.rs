@@ -142,6 +142,8 @@ pub struct AppPreferences {
     pub smooth_scrolling: bool,
     /// Snap text rows, carets, borders, and 1px hairlines to the physical pixel grid at every DPI.
     pub pixel_sharp_rendering: bool,
+    /// Automatically colorize columns in `.csv` and `.tsv` files using 7 theme-harmonious hues.
+    pub rainbow_csv_enabled: bool,
 }
 
 impl Default for AppPreferences {
@@ -163,6 +165,7 @@ impl Default for AppPreferences {
             refresh_rate_mode: RefreshRateMode::Adaptive,
             smooth_scrolling: true,
             pixel_sharp_rendering: true,
+            rainbow_csv_enabled: true,
         }
     }
 }
