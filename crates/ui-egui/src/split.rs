@@ -21,11 +21,17 @@ use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewStat
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
+use crate::storage::ToolbarPosition;
+use crate::toolbar::{
+    PaneViewControlEvent, PaneViewControlsSnapshot, ToolbarEvent, ToolbarStateSnapshot, measure_pane_view_controls_width, show_modern_toolbar,
+    show_pane_view_controls, toolbar_band_height,
+};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed, show_codex_tooltip_rect};
 use crate::ui_kit::{UiRadius, paint_down_chevron, paint_smooth_rounded_rect};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
-const TAB_BAR_HEIGHT: f32 = 32.0;
+/// Height of every split pane's tab strip header row in logical points.
+pub const TAB_BAR_HEIGHT: f32 = 32.0;
 const MIN_SPLIT_RATIO: f32 = 0.18;
 const MAX_SPLIT_RATIO: f32 = 0.82;
 const DRAG_TEAR_THRESHOLD_Y: f32 = 18.0;
@@ -478,6 +484,10 @@ pub enum SplitUiEvent {
     Editor { pane: PaneId, doc_id: DocumentId, action: EditorAction },
     /// Setting mutation emitted from an open Settings tab.
     Settings(SettingsAction),
+    /// Action triggered by the active editable canvas's formatting toolbox.
+    Toolbar(ToolbarEvent),
+    /// Document-level view control triggered from the right edge of the active tab bar.
+    PaneViewControl(PaneViewControlEvent),
 }
 
 /// Rendering inputs shared across every split group in one frame.
@@ -498,6 +508,10 @@ pub struct SplitRenderContext<'a> {
     pub live_filter: Option<(DocumentId, &'a [usize])>,
     /// Whether Rainbow CSV/TSV column highlighting is enabled globally (auto-applies to `.csv`/`.tsv`).
     pub rainbow_csv_enabled: bool,
+    /// Optional formatting toolbox rendered strictly inside the active editable document surface.
+    pub toolbar: Option<ToolbarStateSnapshot>,
+    /// Optional document-level view controls anchored on the right edge of the active tab bar.
+    pub pane_controls: Option<PaneViewControlsSnapshot>,
     /// Live settings snapshot for rendering any open Settings tab.
     pub settings: SettingsSnapshot,
 }
@@ -576,6 +590,31 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
 
     let _ = ui.allocate_rect(total_rect, Sense::hover());
     events
+}
+
+/// Renders ONLY the active pane's Tab Bar (used when single-canvas Live WYSIWYG owns the body
+/// below the tabs, keeping tabs and right-aligned view controls flush under the Menu Bar).
+pub fn show_active_tab_bar_only(ui: &mut Ui, tab_bar_rect: Rect, workspace: &mut SplitWorkspace, ctx: &SplitRenderContext<'_>) -> Vec<SplitUiEvent> {
+    if ui.is_sizing_pass() {
+        let _ = ui.allocate_rect(tab_bar_rect, Sense::hover());
+        return Vec::new();
+    }
+    let active_pane = workspace.active_pane;
+    let is_split = workspace.is_split();
+    let doc_index: HashMap<DocumentId, usize> = ctx.documents.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
+    let mut pass = RenderPass {
+        panes: &mut workspace.panes,
+        active_pane,
+        is_split,
+        ctx,
+        doc_index,
+        events: Vec::new(),
+        scroll_deltas: Vec::new(),
+        geometries: Vec::new(),
+        drag_start: None,
+    };
+    render_pane_tab_bar(ui, tab_bar_rect, active_pane, &mut pass);
+    pass.events
 }
 
 fn handle_tab_drag_hover_and_drop(
@@ -824,6 +863,46 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     };
     let actual_doc_id = doc.id;
 
+    // Render the formatting toolbox strictly inside the active editable document surface
+    // (never above tabs, never on Read-Only documents, never on Settings or read-only preview).
+    let (canvas_rect, tb_rect_and_snap) = if is_active
+        && !doc.read_only
+        && let Some(tb_snap) = pass.ctx.toolbar
+    {
+        let tb_h = toolbar_band_height(tb_snap.config);
+        if editor_rect.height() > tb_h + 48.0 {
+            if tb_snap.config.position == ToolbarPosition::FloatingBottom {
+                let split_y = editor_rect.max.y - tb_h;
+                let canvas = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.max.x, split_y));
+                let tb = Rect::from_min_max(Pos2::new(editor_rect.min.x, split_y), editor_rect.max);
+                (canvas, Some((tb, tb_snap)))
+            } else {
+                let split_y = editor_rect.min.y + tb_h;
+                let tb = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.max.x, split_y));
+                let canvas = Rect::from_min_max(Pos2::new(editor_rect.min.x, split_y), editor_rect.max);
+                (canvas, Some((tb, tb_snap)))
+            }
+        } else {
+            (editor_rect, None)
+        }
+    } else {
+        (editor_rect, None)
+    };
+
+    if let Some((tb_rect, tb_snap)) = tb_rect_and_snap
+        && tb_snap.config.position != ToolbarPosition::FloatingBottom
+    {
+        let ev = ui
+            .scope_builder(UiBuilder::new().max_rect(tb_rect).id_salt(("textcraft_pane_toolbar_top", pane_id.0)), |ui| {
+                ui.set_clip_rect(tb_rect);
+                show_modern_toolbar(ui, &tb_snap, pass.ctx.palette)
+            })
+            .inner;
+        if let Some(tb_ev) = ev {
+            pass.events.push(SplitUiEvent::Toolbar(tb_ev));
+        }
+    }
+
     let forced_scroll_y = pane.pending_sync_scroll_y.take();
     let apply_search = pass.ctx.search_doc_id == Some(actual_doc_id);
     let visible_line_filter = pass.ctx.live_filter.and_then(|(fid, lines)| (fid == actual_doc_id).then_some(lines));
@@ -847,11 +926,25 @@ fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderP
     };
 
     let output = ui
-        .scope_builder(UiBuilder::new().max_rect(editor_rect).id_salt(("textcraft_pane_body", pane_id.0)), |ui| {
-            ui.set_clip_rect(editor_rect);
+        .scope_builder(UiBuilder::new().max_rect(canvas_rect).id_salt(("textcraft_pane_body", pane_id.0)), |ui| {
+            ui.set_clip_rect(canvas_rect);
             show_editor_view(ui, &frame, &mut pane.editor)
         })
         .inner;
+
+    if let Some((tb_rect, tb_snap)) = tb_rect_and_snap
+        && tb_snap.config.position == ToolbarPosition::FloatingBottom
+    {
+        let ev = ui
+            .scope_builder(UiBuilder::new().max_rect(tb_rect).id_salt(("textcraft_pane_toolbar_bot", pane_id.0)), |ui| {
+                ui.set_clip_rect(tb_rect);
+                show_modern_toolbar(ui, &tb_snap, pass.ctx.palette)
+            })
+            .inner;
+        if let Some(tb_ev) = ev {
+            pass.events.push(SplitUiEvent::Toolbar(tb_ev));
+        }
+    }
 
     let prev_scroll_y = pane.last_scroll_y;
     pane.last_scroll_y = output.scroll_y;
@@ -982,7 +1075,10 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
     let mut new_tab_clicked = false;
     let mut strip_out = None;
     let show_switcher = entries.len() > 1;
-    let trailing_reserve = if show_switcher { 60.0 } else { 32.0 };
+    let active_controls = if is_active_pane && active_doc != SETTINGS_DOC_ID { pass.ctx.pane_controls } else { None };
+    let controls_w = active_controls.as_ref().map_or(0.0, measure_pane_view_controls_width);
+    let right_controls_total = (if show_switcher { 32.0 } else { 6.0 }) + if controls_w > 0.0 { controls_w + 8.0 } else { 0.0 };
+    let trailing_reserve = right_controls_total + 28.0;
     let strip_rect =
         Rect::from_min_max(tab_bar_rect.min, Pos2::new((tab_bar_rect.max.x - trailing_reserve).max(tab_bar_rect.min.x + 48.0), tab_bar_rect.max.y));
     let _ = ui.scope_builder(UiBuilder::new().max_rect(strip_rect).id_salt(("textcraft_pane_tabs", pane_id.0)), |ui| {
@@ -1036,9 +1132,9 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
     }
 
     // Place the `+` New Tab button immediately after the last tab (like browsers / VS Code),
-    // clamped cleanly before the optional Open Tabs switcher chevron.
+    // clamped cleanly before the right-aligned pane view controls & Open Tabs switcher chevron.
     if let Some(out) = strip_out.as_ref() {
-        let plus_clamp_right = if show_switcher { tab_bar_rect.max.x - 56.0 } else { tab_bar_rect.max.x - 28.0 };
+        let plus_clamp_right = tab_bar_rect.max.x - right_controls_total - 26.0;
         let plus_left =
             out.tab_rects.last().map_or(tab_bar_rect.min.x + 6.0, |(_, r)| r.max.x + 5.0).min(plus_clamp_right.max(tab_bar_rect.min.x + 4.0));
         let plus_rect = Rect::from_center_size(Pos2::new(plus_left + 12.0, tab_bar_rect.center().y), Vec2::splat(24.0));
@@ -1057,6 +1153,16 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         show_codex_tooltip_placed(ui, &plus_resp, tr("New Tab"), Some("Ctrl+N"), TooltipPlacement::Below, palette);
         if plus_resp.clicked() {
             new_tab_clicked = true;
+        }
+    }
+
+    // Document-level view controls (`Source | Split | Live`, `Focus`, `Outline`) anchored on the right of the active tab bar.
+    if let Some(ctrl) = active_controls
+        && controls_w > 0.0
+    {
+        let ctrl_right = if show_switcher { tab_bar_rect.max.x - 34.0 } else { tab_bar_rect.max.x - 8.0 };
+        if let Some(ev) = show_pane_view_controls(ui, ctrl_right, tab_bar_rect.center().y, &ctrl, palette) {
+            pass.events.push(SplitUiEvent::PaneViewControl(ev));
         }
     }
 

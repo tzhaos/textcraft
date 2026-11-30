@@ -8,11 +8,11 @@
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Frame, Margin, Order, Pos2, Rect, Sense, Shadow, Stroke, Ui, Vec2};
 
 use crate::display::snap_to_pixel;
-use crate::i18n::{tr, tr_fmt};
-use crate::markdown::parser::{AlertKind, MarkdownStats};
+use crate::i18n::tr;
+use crate::markdown::parser::AlertKind;
 use crate::markdown::{MarkdownFormatAction, MarkdownViewMode};
 use crate::palette::{EditorPalette, blend_rgb};
-use crate::storage::{ToolbarColorScheme, ToolbarConfig, ToolbarPosition, ToolbarVisibility, WorkbenchTier};
+use crate::storage::{ToolbarColorScheme, ToolbarConfig, ToolbarPosition, ToolbarVisibility};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 
@@ -48,40 +48,50 @@ pub enum ToolIcon {
     OutlineDrawer,
 }
 
-/// High-level action emitted by [`show_modern_toolbar`].
+/// High-level editing/formatting action emitted by [`show_modern_toolbar`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarEvent {
     Undo,
     Redo,
     MarkdownFormat(MarkdownFormatAction),
-    SetMarkdownMode(MarkdownViewMode),
-    ToggleFocusMode,
-    ToggleOutline,
     OpenFind,
     ToggleLiveFilter,
-    OpenQuickSwitcher,
     ToggleWordWrap,
-    SplitRight,
 }
 
-/// Read-only frame state consumed by [`show_modern_toolbar`].
+/// Read-only frame state consumed by [`show_modern_toolbar`] (pure editing tools only).
 #[derive(Clone, Copy, Debug)]
 pub struct ToolbarStateSnapshot {
     pub config: ToolbarConfig,
-    pub tier: WorkbenchTier,
     pub is_markdown: bool,
-    pub md_mode: MarkdownViewMode,
-    pub focus_mode: bool,
-    pub outline_open: bool,
     pub word_wrap: bool,
     pub live_filter_open: bool,
-    pub md_stats: Option<MarkdownStats>,
+    pub allow_filter: bool,
+}
+
+/// Document-level view controls anchored cleanly on the right edge of the active Tab Bar
+/// (kept strictly separate from the editable-surface formatting toolbox).
+#[derive(Clone, Copy, Debug)]
+pub struct PaneViewControlsSnapshot {
+    pub show_md_modes: bool,
+    pub md_mode: MarkdownViewMode,
+    pub focus_mode: bool,
+    pub show_outline_btn: bool,
+    pub outline_open: bool,
+}
+
+/// Event emitted by the right-aligned Tab Bar view controls ([`show_pane_view_controls`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneViewControlEvent {
+    SetMarkdownMode(MarkdownViewMode),
+    ToggleFocusMode,
+    ToggleOutline,
 }
 
 const HEADING_POPUP_KEY: &str = "textcraft_tb_heading_popup";
 const ALERT_POPUP_KEY: &str = "textcraft_tb_alert_popup";
 
-/// Returns `true` when the toolbar should be rendered for the current document under `cfg`.
+/// Returns `true` when the formatting toolbox should be rendered for an editable document under `cfg`.
 #[must_use]
 pub const fn should_show_toolbar(cfg: ToolbarConfig, is_markdown: bool, explicit_md_open: bool) -> bool {
     match cfg.visibility {
@@ -91,22 +101,51 @@ pub const fn should_show_toolbar(cfg: ToolbarConfig, is_markdown: bool, explicit
     }
 }
 
-/// Renders the customizable Floating or Docked Toolbar and returns any triggered [`ToolbarEvent`].
+/// Vertical height reserved inside the active editable canvas for [`show_modern_toolbar`].
+#[must_use]
+pub const fn toolbar_band_height(cfg: ToolbarConfig) -> f32 {
+    let btn_px = cfg.size.button_px();
+    match cfg.position {
+        ToolbarPosition::DockedTop => btn_px + 10.0,
+        ToolbarPosition::FloatingTop | ToolbarPosition::FloatingBottom => btn_px + 18.0,
+    }
+}
+
+/// Renders the purified Floating or Docked Formatting Toolbox strictly inside the active editable canvas.
 pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &EditorPalette) -> Option<ToolbarEvent> {
     let cfg = snap.config;
-    let btn_px = cfg.size.button_px();
     let is_floating = cfg.position != ToolbarPosition::DockedTop;
-    let band_h = if is_floating { btn_px + 20.0 } else { btn_px + 10.0 };
+    let band_h = toolbar_band_height(cfg);
     let tooltip_place = if cfg.position == ToolbarPosition::FloatingBottom { TooltipPlacement::Above } else { TooltipPlacement::Below };
 
     let (band_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), band_h), Sense::hover());
-    if !is_floating {
+    if is_floating {
+        ui.painter().rect_filled(band_rect, 0.0, palette.editor_bg);
+    } else {
         ui.painter().rect_filled(band_rect, 0.0, palette.chrome_bg);
         ui.painter().line_segment(
             [Pos2::new(band_rect.min.x, band_rect.max.y), Pos2::new(band_rect.max.x, band_rect.max.y)],
             Stroke::new(1.0, palette.gutter_divider),
         );
     }
+
+    let items = build_toolbar_layout(snap);
+    if items.is_empty() {
+        return None;
+    }
+
+    let base_btn_px = cfg.size.button_px();
+    let avail_inner = (band_rect.width() - 16.0).max(140.0);
+    let natural_w = measure_toolbar_width(&items, base_btn_px, 2.0);
+    let (btn_px, gap, icon_px) = if natural_w > avail_inner {
+        let ratio = (avail_inner / natural_w).clamp(0.76, 1.0);
+        let scaled_btn = (base_btn_px * ratio).clamp(21.0, base_btn_px);
+        let scaled_icon = (cfg.size.icon_px() * ratio).clamp(11.5, cfg.size.icon_px());
+        (scaled_btn, 1.0, scaled_icon)
+    } else {
+        (base_btn_px, 2.0, cfg.size.icon_px())
+    };
+    let total_pill_w = measure_toolbar_width(&items, btn_px, gap);
 
     let mut event: Option<ToolbarEvent> = None;
     let mut heading_anchor: Option<Rect> = None;
@@ -116,21 +155,17 @@ pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &E
     let heading_open = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(HEADING_POPUP_KEY)).unwrap_or(false));
     let alert_open = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(ALERT_POPUP_KEY)).unwrap_or(false));
 
-    let items = build_toolbar_layout(snap);
-    let show_stats = snap.is_markdown && cfg.show_focus_outline && snap.md_stats.is_some();
-    let total_pill_w = measure_toolbar_width(&items, btn_px, show_stats);
-
     let pill_rect = if is_floating {
-        let clamped_w = total_pill_w.min((band_rect.width() - 20.0).max(160.0));
-        let pill_h = btn_px + 10.0;
+        let clamped_w = total_pill_w.min((band_rect.width() - 12.0).max(140.0));
+        let pill_h = base_btn_px + 8.0;
         Rect::from_center_size(band_rect.center(), Vec2::new(clamped_w, pill_h))
     } else {
         band_rect.shrink2(Vec2::new(8.0, 2.0))
     };
 
     if is_floating {
-        let shadow = Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha(if palette.is_dark { 84 } else { 22 }) };
-        ui.painter().add(shadow.as_shape(pill_rect, CornerRadius::same(12)));
+        let shadow = Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(if palette.is_dark { 84 } else { 22 }) };
+        ui.painter().add(shadow.as_shape(pill_rect, CornerRadius::same(11)));
         let pill_fill = match cfg.color_scheme {
             ToolbarColorScheme::AccentTinted => blend_rgb(palette.card_bg, palette.accent_solid, if palette.is_dark { 0.07 } else { 0.03 }),
             _ => palette.card_bg,
@@ -139,10 +174,10 @@ pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &E
             ToolbarColorScheme::AccentTinted => blend_rgb(palette.card_border, palette.accent_solid, 0.25),
             _ => palette.card_border,
         };
-        paint_smooth_rounded_rect(ui.painter(), pill_rect, 12.0, pill_fill, Stroke::new(1.0, pill_border));
+        paint_smooth_rounded_rect(ui.painter(), pill_rect, 11.0, pill_fill, Stroke::new(1.0, pill_border));
     }
 
-    let inner = pill_rect.shrink2(Vec2::new(8.0, 0.0));
+    let inner = pill_rect.shrink2(Vec2::new(7.0, 0.0));
     let mut cursor_x = inner.min.x;
     let mid_y = pill_rect.center().y;
     let max_x = inner.max.x;
@@ -150,16 +185,16 @@ pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &E
     for slot in &items {
         match *slot {
             ToolSlot::Divider => {
-                if cursor_x + 9.0 > max_x {
+                if cursor_x + 7.0 > max_x {
                     break;
                 }
-                let x = snap_to_pixel(cursor_x + 4.5, ui.ctx().pixels_per_point());
-                ui.painter().line_segment([Pos2::new(x, mid_y - 7.5), Pos2::new(x, mid_y + 7.5)], Stroke::new(1.0, palette.card_divider));
-                cursor_x += 10.0;
+                let x = snap_to_pixel(cursor_x + 3.5, ui.ctx().pixels_per_point());
+                ui.painter().line_segment([Pos2::new(x, mid_y - 7.0), Pos2::new(x, mid_y + 7.0)], Stroke::new(1.0, palette.card_divider));
+                cursor_x += 8.0;
             }
             ToolSlot::IconBtn { icon, tooltip, active, has_chevron, group, action } => {
-                let w = if has_chevron { btn_px + 8.0 } else { btn_px };
-                if cursor_x + w > max_x {
+                let w = if has_chevron { btn_px + 7.0 } else { btn_px };
+                if cursor_x + w > max_x + 1.0 {
                     break;
                 }
                 let rect = Rect::from_center_size(Pos2::new(cursor_x + w * 0.5, mid_y), Vec2::new(w, btn_px));
@@ -167,10 +202,10 @@ pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &E
                 let resp = ui.interact(rect, ui.make_persistent_id(("tb_icon", icon as u8)), Sense::click());
                 paint_tool_button_bg(ui.painter(), rect, is_active, resp.hovered(), cfg.color_scheme, palette);
                 let icon_color = resolve_icon_color(group, is_active, resp.hovered(), cfg.color_scheme, palette);
-                let icon_center = Pos2::new(if has_chevron { rect.center().x - 3.5 } else { rect.center().x }, rect.center().y);
-                paint_tool_icon(ui.painter(), icon_center, cfg.size.icon_px(), icon, icon_color);
+                let icon_center = Pos2::new(if has_chevron { rect.center().x - 3.0 } else { rect.center().x }, rect.center().y);
+                paint_tool_icon(ui.painter(), icon_center, icon_px, icon, icon_color);
                 if has_chevron {
-                    paint_mini_chevron(ui.painter(), Pos2::new(rect.max.x - 6.0, mid_y + 0.5), palette.text_muted);
+                    paint_mini_chevron(ui.painter(), Pos2::new(rect.max.x - 5.5, mid_y + 0.5), palette.text_muted);
                 }
                 show_codex_tooltip_placed(ui, &resp, tooltip, None, tooltip_place, palette);
                 if resp.clicked() {
@@ -195,28 +230,8 @@ pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &E
                 } else if icon == ToolIcon::AlertMenu {
                     alert_anchor = Some(rect);
                 }
-                cursor_x += w + 2.0;
+                cursor_x += w + gap;
             }
-            ToolSlot::ModeSegmented => {
-                let seg_w = measure_mode_segmented_width(btn_px);
-                if cursor_x + seg_w > max_x {
-                    break;
-                }
-                let seg_rect = Rect::from_center_size(Pos2::new(cursor_x + seg_w * 0.5, mid_y), Vec2::new(seg_w, btn_px));
-                if let Some(next_mode) = show_mode_segmented(ui, seg_rect, snap.md_mode, cfg.size.icon_px() * 0.85, palette) {
-                    event = Some(ToolbarEvent::SetMarkdownMode(next_mode));
-                }
-                cursor_x += seg_w + 4.0;
-            }
-        }
-    }
-
-    if show_stats && let Some(stats) = snap.md_stats {
-        let words_s = stats.words.to_string();
-        let mins_s = stats.read_minutes.to_string();
-        let stat_text = tr_fmt("{words} words · {min} min", &[("words", &words_s), ("min", &mins_s)]);
-        if cursor_x + 92.0 <= max_x {
-            ui.painter().text(Pos2::new(max_x - 2.0, mid_y), Align2::RIGHT_CENTER, stat_text, FontId::proportional(11.0), palette.text_muted);
         }
     }
 
@@ -238,6 +253,83 @@ pub fn show_modern_toolbar(ui: &mut Ui, snap: &ToolbarStateSnapshot, palette: &E
     event
 }
 
+/// Computes horizontal width required on the right side of the Tab Bar for [`show_pane_view_controls`].
+#[must_use]
+pub fn measure_pane_view_controls_width(snap: &PaneViewControlsSnapshot) -> f32 {
+    let mut w = 0.0f32;
+    if snap.show_md_modes {
+        w += 164.0;
+        if snap.md_mode == MarkdownViewMode::Live {
+            w += 28.0;
+        }
+    }
+    if snap.show_outline_btn {
+        w += 28.0;
+    }
+    w
+}
+
+/// Renders document-level view controls (`Source | Split | Live`, `Focus`, `Outline`) cleanly on
+/// the right edge of the active Tab Bar, returning any triggered [`PaneViewControlEvent`].
+pub fn show_pane_view_controls(
+    ui: &mut Ui,
+    right_edge_x: f32,
+    center_y: f32,
+    snap: &PaneViewControlsSnapshot,
+    palette: &EditorPalette,
+) -> Option<PaneViewControlEvent> {
+    let mut event = None;
+    let mut cursor_right = right_edge_x;
+
+    if snap.show_outline_btn {
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 12.0, center_y), Vec2::splat(24.0));
+        let resp = ui.interact(rect, ui.make_persistent_id("tabbar_outline_btn"), Sense::click());
+        paint_tool_button_bg(ui.painter(), rect, snap.outline_open, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
+        let color = if snap.outline_open {
+            palette.accent_text
+        } else if resp.hovered() {
+            palette.text_normal
+        } else {
+            palette.text_muted
+        };
+        paint_tool_icon(ui.painter(), rect.center(), 13.0, ToolIcon::OutlineDrawer, color);
+        show_codex_tooltip_placed(ui, &resp, tr("Document Outline (Ctrl+Shift+O)"), None, TooltipPlacement::Below, palette);
+        if resp.clicked() {
+            event = Some(PaneViewControlEvent::ToggleOutline);
+        }
+        cursor_right = rect.min.x - 4.0;
+    }
+
+    if snap.show_md_modes && snap.md_mode == MarkdownViewMode::Live {
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 12.0, center_y), Vec2::splat(24.0));
+        let resp = ui.interact(rect, ui.make_persistent_id("tabbar_focus_btn"), Sense::click());
+        paint_tool_button_bg(ui.painter(), rect, snap.focus_mode, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
+        let color = if snap.focus_mode {
+            palette.accent_text
+        } else if resp.hovered() {
+            palette.text_normal
+        } else {
+            palette.text_muted
+        };
+        paint_tool_icon(ui.painter(), rect.center(), 13.0, ToolIcon::FocusFrame, color);
+        show_codex_tooltip_placed(ui, &resp, tr("Focus Mode"), None, TooltipPlacement::Below, palette);
+        if resp.clicked() {
+            event = Some(PaneViewControlEvent::ToggleFocusMode);
+        }
+        cursor_right = rect.min.x - 4.0;
+    }
+
+    if snap.show_md_modes {
+        let seg_w = 160.0;
+        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - seg_w * 0.5, center_y), Vec2::new(seg_w, 24.0));
+        if let Some(next_mode) = show_mode_segmented(ui, seg_rect, snap.md_mode, 11.5, palette) {
+            event = Some(PaneViewControlEvent::SetMarkdownMode(next_mode));
+        }
+    }
+
+    event
+}
+
 #[derive(Clone, Copy)]
 enum ToolGroup {
     History,
@@ -253,7 +345,6 @@ enum ToolGroup {
 enum ToolSlot {
     Divider,
     IconBtn { icon: ToolIcon, tooltip: &'static str, active: bool, has_chevron: bool, group: ToolGroup, action: ToolbarEvent },
-    ModeSegmented,
 }
 
 fn push_divider_if_needed(slots: &mut Vec<ToolSlot>) {
@@ -264,8 +355,7 @@ fn push_divider_if_needed(slots: &mut Vec<ToolSlot>) {
 
 fn build_toolbar_layout(snap: &ToolbarStateSnapshot) -> Vec<ToolSlot> {
     let cfg = snap.config;
-    let mut slots = Vec::with_capacity(24);
-    let allow_advanced = snap.tier != WorkbenchTier::Minimal;
+    let mut slots = Vec::with_capacity(22);
 
     if cfg.show_history {
         slots.push(ToolSlot::IconBtn {
@@ -299,33 +389,7 @@ fn build_toolbar_layout(snap: &ToolbarStateSnapshot) -> Vec<ToolSlot> {
     if snap.is_markdown {
         append_markdown_slots(&mut slots, cfg);
     } else {
-        append_plain_text_slots(&mut slots, snap, allow_advanced);
-    }
-
-    if cfg.show_focus_outline {
-        if snap.is_markdown || allow_advanced {
-            push_divider_if_needed(&mut slots);
-        }
-        if snap.is_markdown {
-            slots.push(ToolSlot::IconBtn {
-                icon: ToolIcon::FocusFrame,
-                tooltip: tr("Focus Mode"),
-                active: snap.focus_mode,
-                has_chevron: false,
-                group: ToolGroup::View,
-                action: ToolbarEvent::ToggleFocusMode,
-            });
-        }
-        if allow_advanced {
-            slots.push(ToolSlot::IconBtn {
-                icon: ToolIcon::OutlineDrawer,
-                tooltip: tr("Document Outline (Ctrl+Shift+O)"),
-                active: snap.outline_open,
-                has_chevron: false,
-                group: ToolGroup::View,
-                action: ToolbarEvent::ToggleOutline,
-            });
-        }
+        append_plain_text_slots(&mut slots, snap);
     }
 
     slots
@@ -455,14 +519,9 @@ fn append_markdown_slots(slots: &mut Vec<ToolSlot>, cfg: ToolbarConfig) {
             action: ToolbarEvent::MarkdownFormat(MarkdownFormatAction::Quote),
         });
     }
-
-    if cfg.show_view_modes {
-        push_divider_if_needed(slots);
-        slots.push(ToolSlot::ModeSegmented);
-    }
 }
 
-fn append_plain_text_slots(slots: &mut Vec<ToolSlot>, snap: &ToolbarStateSnapshot, allow_advanced: bool) {
+fn append_plain_text_slots(slots: &mut Vec<ToolSlot>, snap: &ToolbarStateSnapshot) {
     push_divider_if_needed(slots);
     slots.push(ToolSlot::IconBtn {
         icon: ToolIcon::Find,
@@ -472,7 +531,7 @@ fn append_plain_text_slots(slots: &mut Vec<ToolSlot>, snap: &ToolbarStateSnapsho
         group: ToolGroup::Insert,
         action: ToolbarEvent::OpenFind,
     });
-    if allow_advanced {
+    if snap.allow_filter {
         slots.push(ToolSlot::IconBtn {
             icon: ToolIcon::Filter,
             tooltip: tr("Live Line Filter (Ctrl+Alt+F)"),
@@ -480,14 +539,6 @@ fn append_plain_text_slots(slots: &mut Vec<ToolSlot>, snap: &ToolbarStateSnapsho
             has_chevron: false,
             group: ToolGroup::Insert,
             action: ToolbarEvent::ToggleLiveFilter,
-        });
-        slots.push(ToolSlot::IconBtn {
-            icon: ToolIcon::QuickSwitch,
-            tooltip: tr("Quick Switch File / Tab (Ctrl+P)"),
-            active: false,
-            has_chevron: false,
-            group: ToolGroup::Insert,
-            action: ToolbarEvent::OpenQuickSwitcher,
         });
     }
     push_divider_if_needed(slots);
@@ -499,33 +550,15 @@ fn append_plain_text_slots(slots: &mut Vec<ToolSlot>, snap: &ToolbarStateSnapsho
         group: ToolGroup::View,
         action: ToolbarEvent::ToggleWordWrap,
     });
-    if allow_advanced {
-        slots.push(ToolSlot::IconBtn {
-            icon: ToolIcon::SplitRight,
-            tooltip: tr("Split Editor Right (Ctrl+\\)"),
-            active: false,
-            has_chevron: false,
-            group: ToolGroup::View,
-            action: ToolbarEvent::SplitRight,
-        });
-    }
 }
 
-fn measure_mode_segmented_width(btn_px: f32) -> f32 {
-    (btn_px * 6.4).clamp(166.0, 212.0)
-}
-
-fn measure_toolbar_width(slots: &[ToolSlot], btn_px: f32, include_stats: bool) -> f32 {
-    let mut w = 16.0f32;
+fn measure_toolbar_width(slots: &[ToolSlot], btn_px: f32, gap: f32) -> f32 {
+    let mut w = 14.0f32;
     for slot in slots {
         match *slot {
-            ToolSlot::Divider => w += 10.0,
-            ToolSlot::IconBtn { has_chevron, .. } => w += if has_chevron { btn_px + 10.0 } else { btn_px + 2.0 },
-            ToolSlot::ModeSegmented => w += measure_mode_segmented_width(btn_px) + 4.0,
+            ToolSlot::Divider => w += 8.0,
+            ToolSlot::IconBtn { has_chevron, .. } => w += if has_chevron { btn_px + 7.0 + gap } else { btn_px + gap },
         }
-    }
-    if include_stats {
-        w += 108.0;
     }
     w
 }
@@ -876,8 +909,7 @@ fn paint_typo_glyph(painter: &egui::Painter, c: Pos2, sz: f32, text: &str, color
 
 #[cfg(test)]
 mod tests {
-    use crate::markdown::MarkdownViewMode;
-    use crate::storage::{ToolbarConfig, ToolbarVisibility, WorkbenchTier};
+    use crate::storage::{ToolbarConfig, ToolbarVisibility};
 
     use super::{ToolbarStateSnapshot, build_toolbar_layout, should_show_toolbar};
 
@@ -890,17 +922,7 @@ mod tests {
         cfg.visibility = ToolbarVisibility::Always;
         assert!(should_show_toolbar(cfg, false, false));
 
-        let md_snap = ToolbarStateSnapshot {
-            config: cfg,
-            tier: WorkbenchTier::Standard,
-            is_markdown: true,
-            md_mode: MarkdownViewMode::Live,
-            focus_mode: false,
-            outline_open: false,
-            word_wrap: true,
-            live_filter_open: false,
-            md_stats: None,
-        };
+        let md_snap = ToolbarStateSnapshot { config: cfg, is_markdown: true, word_wrap: true, live_filter_open: false, allow_filter: true };
         let md_full = build_toolbar_layout(&md_snap).len();
         cfg.show_insert_blocks = false;
         let md_trimmed = build_toolbar_layout(&ToolbarStateSnapshot { config: cfg, ..md_snap }).len();

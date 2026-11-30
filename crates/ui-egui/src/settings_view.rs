@@ -1188,30 +1188,6 @@ fn render_toolbar_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, pale
                 cfg.show_insert_blocks = v;
                 changed = true;
             }
-            if let Some(v) = card_switch_row(
-                ui,
-                &mut first,
-                palette,
-                "settings_tb_modes",
-                tr("View Mode Switcher"),
-                tr("Segmented Source / Split / Live WYSIWYG mode selector."),
-                cfg.show_view_modes,
-            ) {
-                cfg.show_view_modes = v;
-                changed = true;
-            }
-            if let Some(v) = card_switch_row(
-                ui,
-                &mut first,
-                palette,
-                "settings_tb_focus_outline",
-                tr("Focus & Outline Tools"),
-                tr("Focus dimming toggle, Document Outline drawer button, and reading stats."),
-                cfg.show_focus_outline,
-            ) {
-                cfg.show_focus_outline = v;
-                changed = true;
-            }
         });
     }
 
