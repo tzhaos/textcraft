@@ -73,10 +73,15 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <img src="docs/images/en/tour-markdown-live.png" alt="Typora-style single-canvas Markdown Live WYSIWYG mode" width="100%">
+    <td width="50%" valign="top">
+      <img src="docs/images/en/tour-markdown-live.png" alt="Typora-style single-canvas Markdown Live WYSIWYG mode with floating vector toolbar" width="100%">
       <br>
-      <strong>Typora-Style Live WYSIWYG Mode.</strong> Switch seamlessly between <code>Source</code>, <code>Split Preview</code>, and <code>Live WYSIWYG</code> — click any rendered block to edit its raw Markdown inline, with Focus dimming, word count &amp; reading time, and <code>Ctrl+B</code> / <code>Ctrl+I</code> / <code>Ctrl+K</code> shortcuts.
+      <strong>Typora-Style Live WYSIWYG &amp; Customizable Vector Toolbar.</strong> Switch seamlessly between <code>Source</code>, <code>Split</code>, and <code>Live</code> with a 27-icon pure-Rust floating/docked toolbar customizable in <code>Settings -&gt; Toolbar</code> (position, size, colors &amp; 6 feature groups).
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/en/tour-workspace.png" alt="Workspace Mode with on-demand lazy Folder File Tree and status-bar mode switcher" width="100%">
+      <br>
+      <strong>Three-Tier On-Demand Modes (Minimal / Standard / Workspace).</strong> Stay distraction-free in <code>Minimal</code>, split &amp; outline in <code>Standard</code> (zero file-tree RAM), or switch to <code>Workspace</code> for a lazy single-level Folder File Tree — reclaimed automatically on downgrade.
     </td>
   </tr>
 </table>
@@ -101,7 +106,7 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
 | --- | --- |
 | **Editing & Navigation** | Rope buffer, multi-cursor editing (`Alt+Click`, `Ctrl+Alt+Up/Down`, `Alt+J`, `Ctrl+Shift+L`, `Alt+Enter` select all matches), rectangular column selection (`Alt+Shift`), smart `Tab`/`Shift+Tab` indent, auto-closing brackets with overtype & paired backspace, word-occurrence highlights, scrollbar overview marks, bookmarks (`Ctrl+F2`/`F2`), code folding, relative semantic macros (`Ctrl+Shift+R` / `Ctrl+Shift+M`). |
 | **Search, Mark & Compare** | Centered movable 5-tab Search Studio (`Find`, `Replace`, `Mark`, `Compare`, `In Files`) — Normal / Extended (`\n`) / Regex modes, search & replace history, In Selection, Wrap, Preserve Case, Replace in All Open Tabs, Bookmark / Extract / Copy / Keep / Delete matching lines, parallel `.gitignore`-aware Find in Files with globs, and 1-click Diff against Disk, Open Tab, Split Panes, or any local file. |
-| **Logs & Structured Tools** | Live Log Tail (`Tail -f`), non-destructive **Live Line Filter** (`Ctrl+Alt+F` with regex & invert), `.log` severity syntax highlighting, **Rainbow CSV / TSV columns**, **Markdown Live Split Preview** (`Ctrl+Shift+V`), **Single-File Document Outline** (`Ctrl+Shift+O`), `Ctrl+P` Quick Switcher & `Ctrl+Tab` MRU cycling, JSON / XML / TOML pretty/minify, Base64, URL, `\uXXXX` Unicode, CJK-aware column alignment, numeric/lexicographical sort, join lines (`Ctrl+J`), line numbering, deduplicate, and reverse lines. |
+| **Logs & Structured Tools** | Live Log Tail (`Tail -f`), non-destructive **Live Line Filter** (`Ctrl+Alt+F` with regex & invert), `.log` severity syntax highlighting, **Rainbow CSV / TSV columns**, **On-Demand MarkCraft Markdown** (`Source` / `Split` / `Live WYSIWYG` + customizable 27-icon vector toolbar), **Single-File Document Outline** (`Ctrl+Shift+O`), **Three-Tier Workbench** (`Minimal` / `Standard` / `Workspace` lazy folder tree), `Ctrl+P` Quick Switcher & `Ctrl+Tab` MRU cycling, JSON / XML / TOML pretty/minify, Base64, URL, `\uXXXX` Unicode, CJK-aware column alignment, numeric/lexicographical sort, join lines (`Ctrl+J`), line numbering, deduplicate, and reverse lines. |
 | **Display & Notifications** | Adaptive per-monitor DPI & native refresh-rate telemetry (`60–240+ Hz`), physical-pixel grid snapping, frame-rate-independent kinetic smooth scrolling, unified bottom-right Toast stack with live progress bars, status-bar Notification Center drawer, and non-blocking `craft-update` self-updates with real-time `MB / MB · %` progress, cancel, and SHA-256 verification. |
 | **Export & Windows Integration** | Native PDF 1.7 export (`craft-pdf`, Latin + CJK), ArtCraft Suite Theme sync (`craft-theme-store`), interactive `Settings -> Shortcuts` keymap editor with conflict detection, English & Simplified Chinese (`zh`) UI, and zero-admin `HKCU` Explorer context menu. |
 

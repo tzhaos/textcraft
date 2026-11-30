@@ -106,7 +106,7 @@ pub enum ExternalChangePolicy {
 }
 
 /// Non-canvas application behavior preferences persisted in `settings.json`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPreferences {
     /// Show the bottom status bar.
@@ -144,6 +144,124 @@ pub struct AppPreferences {
     pub pixel_sharp_rendering: bool,
     /// Automatically colorize columns in `.csv` and `.tsv` files using 7 theme-harmonious hues.
     pub rainbow_csv_enabled: bool,
+    /// Active progressive capability tier (`Minimal`, `Standard`, or `Workspace`).
+    pub workbench_tier: WorkbenchTier,
+    /// Last opened folder root in `Workspace` mode (re-used lazily only when in `Workspace` tier).
+    pub last_workspace_root: Option<PathBuf>,
+    /// Customizable floating/docked icon toolbar preferences.
+    pub toolbar: ToolbarConfig,
+}
+
+/// Progressive on-demand capability tier controlling loaded subsystems and UI density.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkbenchTier {
+    /// Distraction-free single-pane reading, writing, and core tools (0 Outline / 0 Workspace Tree RAM).
+    Minimal,
+    /// Full power-user text & Markdown workbench (Split View, Outline, Diff, Live Filter, 0 Workspace Tree RAM).
+    #[default]
+    Standard,
+    /// Project / folder workbench lazily mounting the single-level Workspace File Tree on the left.
+    Workspace,
+}
+
+/// When the customizable icon toolbar is displayed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarVisibility {
+    /// Show automatically only on Markdown documents (zero UI clutter & zero overhead on `.txt`).
+    #[default]
+    MarkdownOnly,
+    /// Show across all documents (adapting buttons cleanly between plain-text and Markdown).
+    Always,
+    /// Hide the toolbar completely.
+    Hidden,
+}
+
+/// Button and icon sizing preset for the customizable toolbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarSize {
+    Compact,
+    #[default]
+    Standard,
+    Relaxed,
+}
+
+impl ToolbarSize {
+    /// Logical square button dimension in points.
+    #[must_use]
+    pub const fn button_px(self) -> f32 {
+        match self {
+            Self::Compact => 25.0,
+            Self::Standard => 29.0,
+            Self::Relaxed => 33.0,
+        }
+    }
+
+    /// Vector icon optical size in points.
+    #[must_use]
+    pub const fn icon_px(self) -> f32 {
+        match self {
+            Self::Compact => 13.0,
+            Self::Standard => 14.5,
+            Self::Relaxed => 16.0,
+        }
+    }
+}
+
+/// Placement mode of the customizable toolbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarPosition {
+    /// Centered rounded floating pill card at the top of the editor (reference aesthetic).
+    #[default]
+    FloatingTop,
+    /// Full-width docked strip anchored seamlessly at the top.
+    DockedTop,
+    /// Centered rounded floating pill card near the bottom above the status bar.
+    FloatingBottom,
+}
+
+/// Color styling scheme for toolbar icons and active states.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarColorScheme {
+    /// Restrained neutral monochrome icons with Deep Indigo active highlights.
+    #[default]
+    Monochrome,
+    /// Subtle Deep Indigo tinted accent surface & icons.
+    AccentTinted,
+    /// Low-saturation semantic color hints per functional group (headings, code, alerts, tasks).
+    SemanticColor,
+}
+
+/// Granular user-customizable settings for the modern icon toolbar (persisted in `settings.toml`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolbarConfig {
+    pub visibility: ToolbarVisibility,
+    pub size: ToolbarSize,
+    pub position: ToolbarPosition,
+    pub color_scheme: ToolbarColorScheme,
+    pub show_history: bool,
+    pub show_headings: bool,
+    pub show_inline_style: bool,
+    pub show_insert_blocks: bool,
+    pub show_view_modes: bool,
+    pub show_focus_outline: bool,
+}
+
+impl Default for ToolbarConfig {
+    fn default() -> Self {
+        Self {
+            visibility: ToolbarVisibility::MarkdownOnly,
+            size: ToolbarSize::Standard,
+            position: ToolbarPosition::FloatingTop,
+            color_scheme: ToolbarColorScheme::Monochrome,
+            show_history: true,
+            show_headings: true,
+            show_inline_style: true,
+            show_insert_blocks: true,
+            show_view_modes: true,
+            show_focus_outline: true,
+        }
+    }
 }
 
 impl Default for AppPreferences {
@@ -166,6 +284,9 @@ impl Default for AppPreferences {
             smooth_scrolling: true,
             pixel_sharp_rendering: true,
             rainbow_csv_enabled: true,
+            workbench_tier: WorkbenchTier::Standard,
+            last_workspace_root: None,
+            toolbar: ToolbarConfig::default(),
         }
     }
 }

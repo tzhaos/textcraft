@@ -15,6 +15,7 @@ use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighligh
 use crate::i18n::{tr, tr_fmt};
 use crate::notifications::paint_bell_glyph;
 use crate::palette::EditorPalette;
+use crate::storage::WorkbenchTier;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
@@ -96,6 +97,8 @@ pub struct StatusBarSnapshot<'a> {
     pub notification_drawer_open: bool,
     /// Active background task progress (`Some(0.0..=1.0)` or `Some(-1.0)` indeterminate).
     pub active_task_progress: Option<f32>,
+    /// Active progressive workbench mode (`Minimal`, `Standard`, or `Workspace`).
+    pub workbench_tier: WorkbenchTier,
 }
 
 /// User interaction emitted by the bottom status bar.
@@ -109,6 +112,8 @@ pub enum StatusBarEvent {
     ToggleFollowTail,
     /// Open or close the Notification Center drawer.
     ToggleNotificationCenter,
+    /// Switch active workbench capability tier (`Minimal`, `Standard`, or `Workspace`).
+    SetWorkbenchTier(WorkbenchTier),
 }
 
 const STATUS_BAR_HEIGHT: f32 = 32.0;
@@ -466,6 +471,11 @@ fn show_leading_items(
         Some(resp)
     };
 
+    // Left-aligned workbench mode switcher pill (`Minimal` / `Standard` / `Workspace`).
+    if let Some(next_tier) = show_workbench_tier_pill(ui, &mut left_x, center_y, left_limit, snap.workbench_tier, palette) {
+        event = Some(StatusBarEvent::SetWorkbenchTier(next_tier));
+    }
+
     if snap.follow_tail {
         let (fill, stroke, fg) = if palette.is_dark {
             (egui::Color32::from_rgb(20, 62, 52), egui::Color32::from_rgb(56, 152, 124), egui::Color32::from_rgb(166, 240, 214))
@@ -486,14 +496,6 @@ fn show_leading_items(
         };
         let _ = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg, false);
     }
-    if snap.read_only {
-        let (fill, stroke, fg) = if palette.is_dark {
-            (egui::Color32::from_rgb(66, 52, 24), egui::Color32::from_rgb(138, 106, 42), egui::Color32::from_rgb(245, 206, 120))
-        } else {
-            (egui::Color32::from_rgb(252, 242, 214), egui::Color32::from_rgb(225, 192, 118), egui::Color32::from_rgb(142, 92, 12))
-        };
-        let _ = paint_chip(ui, &mut left_x, "status_ro_chip", tr("Read-Only"), fill, stroke, fg, false);
-    }
     if snap.large_file {
         let (fill, stroke, fg) = (palette.accent_soft, palette.caret, palette.accent_text);
         let _ = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg, false);
@@ -513,4 +515,85 @@ fn show_leading_items(
         ui.painter().with_clip_rect(clip_rect).galley(pos, galley, palette.text_muted);
     }
     event
+}
+
+fn show_workbench_tier_pill(
+    ui: &mut Ui,
+    left_x: &mut f32,
+    center_y: f32,
+    left_limit: f32,
+    tier: WorkbenchTier,
+    palette: &EditorPalette,
+) -> Option<WorkbenchTier> {
+    let label = match tier {
+        WorkbenchTier::Minimal => tr("Minimal"),
+        WorkbenchTier::Standard => tr("Standard"),
+        WorkbenchTier::Workspace => tr("Workspace"),
+    };
+    let font = UiType::proportional(UiType::STATUS);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, palette.text_normal));
+    let w = (galley.size().x + 28.0).round();
+    if *left_x + w > left_limit {
+        return None;
+    }
+    let rect =
+        egui::Rect::from_min_size(egui::Pos2::new(*left_x, (center_y - STATUS_PILL_HEIGHT * 0.5).round()), egui::Vec2::new(w, STATUS_PILL_HEIGHT));
+    *left_x = rect.max.x + 8.0;
+
+    let id_salt = "status_tier_menu";
+    let is_open = is_dropdown_open(ui.ctx(), id_salt);
+    let resp = ui.interact(rect, ui.make_persistent_id("status_tier_pill_btn"), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if is_open || resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, egui::Stroke::NONE);
+    }
+    let icon_color = if is_open || resp.hovered() { palette.accent_text } else { palette.text_muted };
+    let icon_c = egui::Pos2::new(rect.min.x + 11.0, center_y);
+    let st = egui::Stroke::new(1.2, icon_color);
+    let box_r = egui::Rect::from_center_size(icon_c, egui::Vec2::new(10.0, 9.0));
+    ui.painter().rect_stroke(box_r, egui::CornerRadius::same(2), st, egui::StrokeKind::Inside);
+    match tier {
+        WorkbenchTier::Minimal => {}
+        WorkbenchTier::Standard => {
+            ui.painter().line_segment([egui::Pos2::new(icon_c.x + 1.5, box_r.min.y + 1.0), egui::Pos2::new(icon_c.x + 1.5, box_r.max.y - 1.0)], st);
+        }
+        WorkbenchTier::Workspace => {
+            ui.painter().line_segment([egui::Pos2::new(icon_c.x - 1.8, box_r.min.y + 1.0), egui::Pos2::new(icon_c.x - 1.8, box_r.max.y - 1.0)], st);
+            ui.painter().line_segment([egui::Pos2::new(icon_c.x + 2.0, box_r.min.y + 1.0), egui::Pos2::new(icon_c.x + 2.0, box_r.max.y - 1.0)], st);
+        }
+    }
+    let text_color = if is_open || resp.hovered() { palette.text_normal } else { palette.text_muted };
+    let text_pos = egui::Pos2::new(rect.min.x + 20.0, center_y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley, text_color);
+    show_codex_tooltip_placed(ui, &resp, tr("Switch Workbench Mode"), None, TooltipPlacement::Above, palette);
+
+    if resp.clicked() {
+        toggle_dropdown(ui.ctx(), id_salt);
+    }
+    if is_dropdown_open(ui.ctx(), id_salt) {
+        let entries = vec![
+            DropdownEntry::Heading(tr("Workbench Mode").to_owned()),
+            DropdownEntry::Item { label: tr("Minimal Mode").to_owned(), checked: tier == WorkbenchTier::Minimal, value: WorkbenchTier::Minimal },
+            DropdownEntry::Item { label: tr("Standard Mode").to_owned(), checked: tier == WorkbenchTier::Standard, value: WorkbenchTier::Standard },
+            DropdownEntry::Item {
+                label: tr("Workspace Mode").to_owned(),
+                checked: tier == WorkbenchTier::Workspace,
+                value: WorkbenchTier::Workspace,
+            },
+        ];
+        let cfg = DropdownConfig {
+            id_salt,
+            anchor_rect: rect,
+            placement: PopupPlacement::Above,
+            highlight: RowHighlight::Soft,
+            min_width: 184.0,
+            searchable: false,
+            search_placeholder: "",
+        };
+        return show_dropdown_popup(ui.ctx(), &cfg, &entries, palette);
+    }
+    None
 }

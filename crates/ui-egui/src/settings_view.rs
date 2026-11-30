@@ -21,7 +21,10 @@ use crate::fonts::available_mono_fonts;
 use crate::i18n::{LanguagePref, tr, tr_fmt};
 use crate::palette::{EditorPalette, blend_rgb, contrast_ink_on};
 use crate::shortcuts::{KeyBinding, KeyCode, KeymapConfig, ShortcutCategory, ShortcutId};
-use crate::storage::{AppPreferences, DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy};
+use crate::storage::{
+    AppPreferences, DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy, ToolbarColorScheme, ToolbarConfig, ToolbarPosition,
+    ToolbarSize, ToolbarVisibility, WorkbenchTier,
+};
 use crate::tooltip::show_codex_tooltip;
 use crate::ui_kit::{UiRadius, UiType, paint_checkmark, paint_minus_icon, paint_plus_icon, paint_reset_icon, paint_smooth_rounded_rect};
 use crate::updater::CURRENT_VERSION;
@@ -80,6 +83,8 @@ pub enum SettingsSection {
     Appearance,
     /// Typography, guides, cursor geometry, indentation, and smart typing.
     Editor,
+    /// Customizable floating/docked icon toolbar visibility, sizing, placement, colors, and groups.
+    Toolbar,
     /// New file defaults, save hygiene, session recovery, and recent history.
     Files,
     /// Split panes, drag-to-split gestures, large-file threshold, and external reload policy.
@@ -95,6 +100,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => tr("Appearance"),
             Self::Editor => tr("Editor"),
+            Self::Toolbar => tr("Toolbar"),
             Self::Files => tr("Files & Saving"),
             Self::Workspace => tr("Workspace"),
             Self::Shortcuts => tr("Shortcuts"),
@@ -185,6 +191,8 @@ pub enum SettingsAction {
     SetDragToSplit(bool),
     SetLargeFileThresholdMib(usize),
     SetExternalChangePolicy(ExternalChangePolicy),
+    SetWorkbenchTier(WorkbenchTier),
+    SetToolbarConfig(ToolbarConfig),
     SetShortcut(ShortcutId, KeyBinding),
     ResetShortcut(ShortcutId),
     ResetAllShortcuts,
@@ -245,6 +253,7 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
                     render_page_title(ui, tr("Search Results"), palette);
                     render_appearance_cards(ui, snap, &filter, palette, &mut actions);
                     render_editor_cards(ui, snap, &filter, palette, &mut actions);
+                    render_toolbar_cards(ui, snap, &filter, palette, &mut actions);
                     render_files_cards(ui, snap, &filter, palette, &mut actions);
                     render_workspace_cards(ui, snap, &filter, palette, &mut actions);
                     render_shortcuts_cards(ui, snap, &filter, palette, &mut actions);
@@ -254,6 +263,7 @@ pub fn show_settings_view(ui: &mut Ui, snap: &SettingsSnapshot, palette: &Editor
                     match active_section {
                         SettingsSection::Appearance => render_appearance_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::Editor => render_editor_cards(ui, snap, "", palette, &mut actions),
+                        SettingsSection::Toolbar => render_toolbar_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::Files => render_files_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::Workspace => render_workspace_cards(ui, snap, "", palette, &mut actions),
                         SettingsSection::Shortcuts => render_shortcuts_cards(ui, snap, "", palette, &mut actions),
@@ -292,6 +302,7 @@ fn render_sidebar(ui: &mut Ui, sidebar_rect: Rect, active: &mut SettingsSection,
         render_nav_group_label(ui, tr("General"), palette);
         render_nav_item(ui, SettingsSection::Appearance, active, palette);
         render_nav_item(ui, SettingsSection::Editor, active, palette);
+        render_nav_item(ui, SettingsSection::Toolbar, active, palette);
         render_nav_item(ui, SettingsSection::Files, active, palette);
         render_nav_item(ui, SettingsSection::Workspace, active, palette);
         render_nav_item(ui, SettingsSection::Shortcuts, active, palette);
@@ -388,6 +399,14 @@ fn paint_nav_icon(painter: &egui::Painter, c: Pos2, section: SettingsSection, co
             // Right `>`
             painter.line_segment([Pos2::new(cx + 2.6, cy - 3.6), Pos2::new(cx + 5.8, cy)], stroke);
             painter.line_segment([Pos2::new(cx + 5.8, cy), Pos2::new(cx + 2.6, cy + 3.6)], stroke);
+        }
+        // Toolbar: sleek horizontal pill bar with 3 icon dots inside the exact 12px column.
+        SettingsSection::Toolbar => {
+            let pill = Rect::from_min_max(Pos2::new(cx - 6.0, cy - 3.6), Pos2::new(cx + 6.0, cy + 3.6));
+            painter.rect_stroke(pill, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            for &dx in &[-3.2_f32, 0.0, 3.2] {
+                painter.circle_filled(Pos2::new(cx + dx, cy), 1.15, color);
+            }
         }
         // Files & Saving: classic folded-corner page (dog-ear at top-right).
         SettingsSection::Files => {
@@ -985,6 +1004,220 @@ fn render_appearance_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, p
     }
 
     render_display_fluidity_card(ui, snap, filter, palette, actions);
+}
+
+fn render_toolbar_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    let mut cfg = snap.prefs.toolbar;
+    let mut changed = false;
+
+    let show_layout = matches_filter(
+        filter,
+        &["toolbar", "floating", "docked", "position", "size", "color", "icon", "工具栏", "悬浮", "停靠", "尺寸", "位置", "配色", "图标"],
+    );
+    if show_layout {
+        grouped_card(ui, tr("Toolbar Layout & Style"), palette, |ui| {
+            let mut first = true;
+
+            let vis_opts = [tr("Markdown Only"), tr("Always"), tr("Hidden")];
+            let cur_vis = match cfg.visibility {
+                ToolbarVisibility::MarkdownOnly => 0,
+                ToolbarVisibility::Always => 1,
+                ToolbarVisibility::Hidden => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Toolbar Visibility"),
+                tr("Keep plain-text files completely clean by showing the toolbar only on Markdown, or enable it everywhere."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_tb_vis", &vis_opts, cur_vis, palette) {
+                        cfg.visibility = match picked {
+                            1 => ToolbarVisibility::Always,
+                            2 => ToolbarVisibility::Hidden,
+                            _ => ToolbarVisibility::MarkdownOnly,
+                        };
+                        changed = true;
+                    }
+                },
+            );
+
+            let pos_opts = [tr("Floating Top"), tr("Docked Top"), tr("Floating Bottom")];
+            let cur_pos = match cfg.position {
+                ToolbarPosition::FloatingTop => 0,
+                ToolbarPosition::DockedTop => 1,
+                ToolbarPosition::FloatingBottom => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Toolbar Position"),
+                tr("Float as a centered rounded pill card at the top or bottom, or dock flush across the top edge."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_tb_pos", &pos_opts, cur_pos, palette) {
+                        cfg.position = match picked {
+                            1 => ToolbarPosition::DockedTop,
+                            2 => ToolbarPosition::FloatingBottom,
+                            _ => ToolbarPosition::FloatingTop,
+                        };
+                        changed = true;
+                    }
+                },
+            );
+
+            let size_opts = [tr("Compact"), tr("Standard"), tr("Relaxed")];
+            let cur_size = match cfg.size {
+                ToolbarSize::Compact => 0,
+                ToolbarSize::Standard => 1,
+                ToolbarSize::Relaxed => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Toolbar Size"),
+                tr("Fine-tune icon button footprint and stroke proportions across DPI scales."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_tb_size", &size_opts, cur_size, palette) {
+                        cfg.size = match picked {
+                            0 => ToolbarSize::Compact,
+                            2 => ToolbarSize::Relaxed,
+                            _ => ToolbarSize::Standard,
+                        };
+                        changed = true;
+                    }
+                },
+            );
+
+            let scheme_opts = [tr("Neutral Mono"), tr("Accent Tinted"), tr("Semantic Color")];
+            let cur_scheme = match cfg.color_scheme {
+                ToolbarColorScheme::Monochrome => 0,
+                ToolbarColorScheme::AccentTinted => 1,
+                ToolbarColorScheme::SemanticColor => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Icon Color Scheme"),
+                tr("Choose between crisp neutral monochrome, Deep Indigo tinted chrome, or subtle semantic icon colors."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_tb_scheme", &scheme_opts, cur_scheme, palette) {
+                        cfg.color_scheme = match picked {
+                            1 => ToolbarColorScheme::AccentTinted,
+                            2 => ToolbarColorScheme::SemanticColor,
+                            _ => ToolbarColorScheme::Monochrome,
+                        };
+                        changed = true;
+                    }
+                },
+            );
+        });
+    }
+
+    let show_groups = matches_filter(
+        filter,
+        &[
+            "toolbar",
+            "history",
+            "heading",
+            "inline",
+            "insert",
+            "view",
+            "focus",
+            "outline",
+            "工具栏",
+            "撤销",
+            "标题",
+            "样式",
+            "插入",
+            "视图",
+            "专注",
+            "大纲",
+        ],
+    );
+    if show_groups {
+        grouped_card(ui, tr("Toolbar Feature Groups"), palette, |ui| {
+            let mut first = true;
+            if let Some(v) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_tb_history",
+                tr("History & Clear Format"),
+                tr("Undo, Redo, and strip Markdown formatting icons."),
+                cfg.show_history,
+            ) {
+                cfg.show_history = v;
+                changed = true;
+            }
+            if let Some(v) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_tb_headings",
+                tr("Headings (H2, H3, Hn)"),
+                tr("Quick heading level buttons and H1–H6 dropdown picker."),
+                cfg.show_headings,
+            ) {
+                cfg.show_headings = v;
+                changed = true;
+            }
+            if let Some(v) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_tb_inline",
+                tr("Inline Formatting"),
+                tr("Bold, Italic, Strikethrough, and Inline Code buttons."),
+                cfg.show_inline_style,
+            ) {
+                cfg.show_inline_style = v;
+                changed = true;
+            }
+            if let Some(v) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_tb_insert",
+                tr("Block Insertion"),
+                tr("Link, Table, Task List, Alert callouts, Code Block, List, and Blockquote icons."),
+                cfg.show_insert_blocks,
+            ) {
+                cfg.show_insert_blocks = v;
+                changed = true;
+            }
+            if let Some(v) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_tb_modes",
+                tr("View Mode Switcher"),
+                tr("Segmented Source / Split / Live WYSIWYG mode selector."),
+                cfg.show_view_modes,
+            ) {
+                cfg.show_view_modes = v;
+                changed = true;
+            }
+            if let Some(v) = card_switch_row(
+                ui,
+                &mut first,
+                palette,
+                "settings_tb_focus_outline",
+                tr("Focus & Outline Tools"),
+                tr("Focus dimming toggle, Document Outline drawer button, and reading stats."),
+                cfg.show_focus_outline,
+            ) {
+                cfg.show_focus_outline = v;
+                changed = true;
+            }
+        });
+    }
+
+    if changed {
+        actions.push(SettingsAction::SetToolbarConfig(cfg));
+    }
 }
 
 fn render_display_fluidity_card(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
@@ -1711,6 +1944,38 @@ fn render_files_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palett
 }
 
 fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
+    if matches_filter(filter, &["mode", "tier", "minimal", "standard", "workspace", "file tree", "极简", "标准", "工作区", "文件树", "按需"])
+    {
+        grouped_card(ui, tr("Workbench Mode (On-Demand Loading)"), palette, |ui| {
+            let mut first = true;
+            let tier_opts = [tr("Minimal"), tr("Standard"), tr("Workspace")];
+            let cur_tier = match snap.prefs.workbench_tier {
+                WorkbenchTier::Minimal => 0,
+                WorkbenchTier::Standard => 1,
+                WorkbenchTier::Workspace => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Active Mode"),
+                tr(
+                    "Minimal keeps single-pane simplicity; Standard adds Split View & Outline; Workspace lazily loads the Folder File Tree and reclaims memory when switched off.",
+                ),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_workbench_tier", &tier_opts, cur_tier, palette) {
+                        let next = match picked {
+                            0 => WorkbenchTier::Minimal,
+                            2 => WorkbenchTier::Workspace,
+                            _ => WorkbenchTier::Standard,
+                        };
+                        actions.push(SettingsAction::SetWorkbenchTier(next));
+                    }
+                },
+            );
+        });
+    }
+
     if matches_filter(filter, &["sync scroll", "split", "drag", "workspace", "分屏", "同步", "拖拽", "工作区"]) {
         grouped_card(ui, tr("Split View & Navigation"), palette, |ui| {
             let mut first = true;

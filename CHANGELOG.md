@@ -3,6 +3,23 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.5.0] - 2026-11-30
+
+### Added — Progressive Three-Tier Architecture, Customizable Vector-Icon Toolbar & Visual Layout Polish
+- **Three-Tier Progressive On-Demand Workbench (`Minimal` / `Standard` / `Workspace`)**:
+  - **Minimal Mode**: distraction-free single-pane reading, editing, and core tools (`outline = None`, `workspace_tree = None`, collapses split panes).
+  - **Standard Mode** (default): full pure-text & Markdown power workbench with Split View, Document Outline, Diff, Live Filter, and Search Studio — `workspace_tree = None` (**0 file-tree RAM/I/O**).
+  - **Workspace Mode**: lazily allocates a single-level lazy-expand Folder File Tree (`Option<Box<WorkspaceTreeState>>`, skipping `.git` / `target` / `node_modules`) on the left, with instant filename filter, Open Folder (`File -> Open Folder…`), and Refresh vector header icons. Downgrading back to `Standard` or `Minimal` drops the tree immediately and reclaims memory.
+  - Switchable instantaneously from the bottom-left Status Bar mode pill, **View -> Workbench Mode**, **Settings -> Workspace**, or Command Palette.
+- **Customizable Floating / Docked Pure-Rust Vector-Icon Toolbar (`toolbar.rs` + `Settings -> Toolbar`)**:
+  - Replaces plain-text button clutter with 27 crisp 1.45px pixel-snapped vector icons (icon-only with rich hover tooltips for atomic actions; icon + short label reserved exclusively for the unified `Source | Split | Live` segmented switcher), plus `Hn▾` (H1–H6 + Plain Paragraph) and `Alert▾` (5 AGY semantic callouts) popups.
+  - Full live customization persisted in `settings.toml`: **Visibility** (`Markdown Only` / `Always` / `Hidden`), **Position** (`Floating Top` pill / `Docked Top` / `Floating Bottom` pill), **Size** (`Compact` / `Standard` / `Relaxed`), **Icon Color Scheme** (`Monochrome` / `Accent Tinted` / `Semantic Color`), and 6 granular **Feature Group** toggles (`History & Clear Format`, `Headings`, `Inline Formatting`, `Block Insertion`, `View Mode Switcher`, `Focus & Outline Tools`).
+  - Adaptive plain-text toolbar strip (`Undo`, `Redo`, `Find`, `Filter`, `Quick Switch`, `Word Wrap`, `Split Right`) when `Always` visibility is enabled on non-Markdown files.
+
+### Changed — Visual & Ergonomic Polish
+- **Relocated Read-Only Indicator to Tab Micro-Lock**: removed the visually misplaced bottom-left amber `Read-Only` status-bar tag and replaced it with a subtle 10px pure-Rust vector lock icon right beside the filename on read-only tabs (with `[Read-Only]` in the tab tooltip), giving the bottom-left status bar cleanly to the Workbench Mode switcher.
+- **Markdown Code Block Copy Icon**: upgraded the code card `Copy` / `Copied` control with a crisp vector double-sheet / checkmark icon.
+
 ## [1.4.0] - 2026-11-30
 
 ### Added — MarkCraft Fusion (AGY Visuals + Typora Live WYSIWYG + Zero-Overhead Lazy Loading)

@@ -775,8 +775,20 @@ struct GroupTabEntry {
     id: DocumentId,
     title: String,
     modified: bool,
+    read_only: bool,
     tooltip: Option<String>,
     shortcut: Option<&'static str>,
+}
+
+fn paint_tab_lock_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let st = Stroke::new(1.15, color);
+    let body = Rect::from_min_max(Pos2::new(c.x - 3.2, c.y - 0.8), Pos2::new(c.x + 3.2, c.y + 4.0));
+    painter.rect_stroke(body, egui::CornerRadius::same(1), st, egui::StrokeKind::Inside);
+    let shackle = Rect::from_min_max(Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x + 2.0, c.y - 0.6));
+    painter.line_segment([Pos2::new(shackle.min.x, shackle.max.y), Pos2::new(shackle.min.x, shackle.min.y + 1.2)], st);
+    painter.line_segment([Pos2::new(shackle.min.x, shackle.min.y + 1.2), Pos2::new(c.x, shackle.min.y)], st);
+    painter.line_segment([Pos2::new(c.x, shackle.min.y), Pos2::new(shackle.max.x, shackle.min.y + 1.2)], st);
+    painter.line_segment([Pos2::new(shackle.max.x, shackle.min.y + 1.2), Pos2::new(shackle.max.x, shackle.max.y)], st);
 }
 
 fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
@@ -941,16 +953,27 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
                     id: SETTINGS_DOC_ID,
                     title: tr("Settings").to_owned(),
                     modified: false,
+                    read_only: false,
                     tooltip: Some(tr("Settings").to_owned()),
                     shortcut: Some("Ctrl+,"),
                 });
             }
-            pass.doc_index.get(&id).and_then(|&idx| pass.ctx.documents.get(idx)).map(|doc| GroupTabEntry {
-                id: doc.id,
-                title: doc.title.clone(),
-                modified: doc.is_dirty(),
-                tooltip: doc.path.as_ref().map(|p| p.display().to_string()),
-                shortcut: None,
+            pass.doc_index.get(&id).and_then(|&idx| pass.ctx.documents.get(idx)).map(|doc| {
+                let mut tip = doc.path.as_ref().map(|p| p.display().to_string());
+                if doc.read_only {
+                    tip = Some(match tip {
+                        Some(p) => format!("{p}  [{}]", tr("Read-Only")),
+                        None => tr("Read-Only").to_owned(),
+                    });
+                }
+                GroupTabEntry {
+                    id: doc.id,
+                    title: doc.title.clone(),
+                    modified: doc.is_dirty(),
+                    read_only: doc.read_only,
+                    tooltip: tip,
+                    shortcut: None,
+                }
             })
         })
         .collect();
@@ -981,11 +1004,19 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
         });
 
         // Paint a crisp 2px ArtCraft accent top bar on the active tab (unified accent_solid on
-        // active pane, muted divider on inactive split panes).
+        // active pane, muted divider on inactive split panes), plus a subtle 10px monochrome lock
+        // badge directly on any read-only tab (replacing the displaced bottom-left Read-Only tag).
         if let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active_doc) {
             let accent = if is_active_pane || !pass.is_split { palette.accent_solid } else { palette.border };
             let bar = Rect::from_min_size(tab_rect.min, Vec2::new(tab_rect.width(), 2.0));
             ui.painter().rect_filled(bar, 0.0, accent);
+        }
+        for (doc_id, tab_rect) in &out.tab_rects {
+            if entries.iter().any(|e| e.id == *doc_id && e.read_only) {
+                let lock_center = Pos2::new(tab_rect.min.x + 8.5, tab_rect.center().y + 0.5);
+                let lock_color = if *doc_id == active_doc { palette.accent_text } else { palette.text_muted };
+                paint_tab_lock_icon(ui.painter(), lock_center, lock_color);
+            }
         }
 
         strip_out = Some(out);

@@ -15,7 +15,12 @@ use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 pub enum PaletteCommand {
     NewTab,
     OpenFile,
+    OpenFolder,
     OpenSettings,
+    CustomizeToolbar,
+    ModeMinimal,
+    ModeStandard,
+    ModeWorkspace,
     Save,
     SaveAs,
     SaveAll,
@@ -115,7 +120,12 @@ pub struct PaletteEntry {
 const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::NewTab, category: "File", title: "New Tab", shortcut: "Ctrl+N" },
     PaletteEntry { command: PaletteCommand::OpenFile, category: "File", title: "Open File…", shortcut: "Ctrl+O" },
+    PaletteEntry { command: PaletteCommand::OpenFolder, category: "File", title: "Open Folder (Workspace Mode)…", shortcut: "" },
     PaletteEntry { command: PaletteCommand::OpenSettings, category: "Preferences", title: "Open Settings Tab", shortcut: "Ctrl+," },
+    PaletteEntry { command: PaletteCommand::CustomizeToolbar, category: "Preferences", title: "Customize Toolbar…", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::ModeMinimal, category: "View", title: "Switch to Minimal Mode", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::ModeStandard, category: "View", title: "Switch to Standard Mode", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::ModeWorkspace, category: "View", title: "Switch to Workspace Mode", shortcut: "" },
     PaletteEntry { command: PaletteCommand::CheckForUpdates, category: "Help", title: "Check for Updates…", shortcut: "" },
     PaletteEntry {
         command: PaletteCommand::RegisterShellContextMenu,

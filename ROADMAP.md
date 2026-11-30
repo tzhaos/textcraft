@@ -84,8 +84,15 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Antigravity (AGY) Visual Rendering**: lazy background-loaded true Bold/Italic OS typography, 5 semantic GitHub/AGY Alert cards (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), `syntect` syntax-highlighted code cards with language header + 1-click Copy, proportional column-aligned GFM tables, inline & display math typography (`$...$` / `$$...$$`), YAML frontmatter pill, clickable external/relative links, and bounded-LRU local PNG image rendering
 - [x] **Typora-Style Live WYSIWYG & Formatting**: 3-mode Markdown bar (`Source` | `Split Preview` | `Live WYSIWYG`), click-any-block seamless inline source editing with Focus Mode dimming, interactive vector task checkboxes writing back cleanly (`Ctrl+Z` undoable), live word count & reading time, and Markdown-scoped shortcuts (`Ctrl+B`, `Ctrl+I`, `Ctrl+K`, `Ctrl+Shift+X`) plus 1-click Task/Table/Alert triggers
 
+## v1.5 — Three-Tier On-Demand Architecture, Customizable Vector Toolbar & Visual Polish (Complete)
+> **Progressive Capability Scheduling:** Every subsystem is strictly lazily allocated and automatically reclaimed on downgrade (`Minimal` → single-pane 0-drawer; `Standard` → Split/Outline/Diff with 0 file-tree RAM; `Workspace` → lazy single-level Folder File Tree).
+- [x] **Three-Tier Workbench Mode (`Minimal` / `Standard` / `Workspace`)**: instant switching via bottom-left status-bar pill, `View -> Workbench Mode`, `Settings -> Workspace`, or Command Palette, with automatic memory reclamation on downgrade
+- [x] **Lazy Single-Level Workspace File Tree**: reads immediate children on expand only, skips `.git` / `target` / `node_modules`, supports live filename filtering and `File -> Open Folder…`
+- [x] **Customizable 27-Icon Pure-Rust Vector Toolbar (`Settings -> Toolbar`)**: floating top/bottom pill or docked strip, 3 sizes, 3 color schemes (`Monochrome` / `Accent Tinted` / `Semantic Color`), `Hn▾` & `Alert▾` popups, and 6 granular feature-group toggles
+- [x] **Read-Only Tab Micro-Lock**: removed the bottom-left status-bar Read-Only chip in favor of a subtle 10px vector lock icon directly on read-only tabs
+
 ---
 
-## Crafts Ecosystem (Post-1.4 Shared Core Reuse)
+## Crafts Ecosystem (Post-1.5 Shared Core Reuse)
 - **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) reusing TextCraft's `encoding`/`search`/`markdown` core alongside `craft-pdf`.
 - **NoteCraft**: Local-first note-taking and knowledge workspace built atop the shared Crafts text/Markdown/search engine.

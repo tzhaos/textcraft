@@ -73,10 +73,15 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <img src="docs/images/zh/tour-markdown-live.png" alt="Typora 风格单视图 Markdown 所见即所得模式" width="100%">
+    <td width="50%" valign="top">
+      <img src="docs/images/zh/tour-markdown-live.png" alt="Typora 风格单视图 Markdown 所见即所得与可自定义矢量工具栏" width="100%">
       <br>
-      <strong>Typora 风格单视图「所见即所得」模式。</strong> 顶部一键切换 <code>源码</code> / <code>分屏预览</code> / <code>所见即所得</code>——点击任意排版块原地展开源码编辑，离开即刻重绘，支持专注模式柔光、字数与阅读时长统计及 <code>Ctrl+B</code> / <code>Ctrl+I</code> / <code>Ctrl+K</code> 快捷排版。
+      <strong>Typora 风格所见即所得 &amp; 可自定义矢量工具栏。</strong> 27 个纯 Rust 像素对齐矢量图标，支持 <code>源码</code> / <code>分屏</code> / <code>实时</code> 一键切换，并可在 <code>设置 -&gt; 工具栏</code> 精细调节悬浮/停靠位置、三档尺寸、配色方案与六组功能开关。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/zh/tour-workspace.png" alt="工作区模式按需加载文件夹树与状态栏模式切换器" width="100%">
+      <br>
+      <strong>极简 / 标准 / 工作区三层按需架构。</strong> 状态栏左下角随时切换：<code>极简模式</code> 专注单窗编辑，<code>标准模式</code> 提供分屏与大纲（零文件树内存），<code>工作区模式</code> 按需挂载单层懒加载文件夹树，切出即刻释放内存。
     </td>
   </tr>
 </table>
@@ -101,7 +106,7 @@
 | --- | --- |
 | **编辑与导航** | Rope 文本缓冲、多光标原子编辑（`Alt+Click`、`Ctrl+Alt+Up/Down`、`Alt+J`、`Ctrl+Shift+L`、`Alt+Enter` 全部匹配转多光标）、列/块选择（`Alt+Shift`）、多行智能缩进、成对括号自动补全与成对退格、同词高亮、滚动条总览标记、书签（`Ctrl+F2`/`F2`）、代码折叠、相对语义宏录制与回放（`Ctrl+Shift+R` / `Ctrl+Shift+M`）。 |
 | **查找、标记与对比** | 居中可拖动 5 标签搜索浮窗（`查找`、`替换`、`标记`、`对比`、`多文件`）——普通 / 扩展(`\n`) / 正则三模式、查找与替换历史记录、选区内查找、环绕查找、保留大小写替换、跨全部打开标签页替换、书签标记/提取到新标签页/复制匹配行/仅保留或删除匹配行、支持 `.gitignore` 与通配符过滤的多线程并行多文件检索，以及一键磁盘/标签页/分屏/本地文件对比。 |
-| **日志与结构化工具** | 实时日志追踪（`Tail -f`）、无损 **实时行筛选**（`Ctrl+Alt+F`，支持正则与反向筛选）、`.log` 级别语法高亮、**CSV / TSV 彩虹列着色**、**Markdown 实时分屏预览**（`Ctrl+Shift+V`）、**单文件文档大纲**（`Ctrl+Shift+O`）、`Ctrl+P` 模糊快切与 `Ctrl+Tab` MRU 切页；纯 Rust JSON / XML / TOML 格式化与压缩、Base64 / URL / `\uXXXX` 编解码、CJK 列对齐、数值/字典排序、合并行（`Ctrl+J`）、批量行编号、去重与反转。 |
+| **日志与结构化工具** | 实时日志追踪（`Tail -f`）、无损 **实时行筛选**（`Ctrl+Alt+F`，支持正则与反向筛选）、`.log` 级别语法高亮、**CSV / TSV 彩虹列着色**、**按需 MarkCraft Markdown 引擎**（`源码` / `分屏` / `实时所见即所得` + 可自定义 27 图标矢量工具栏）、**单文件文档大纲**（`Ctrl+Shift+O`）、**极简 / 标准 / 工作区三层按需工作台**（工作区懒加载文件夹树）、`Ctrl+P` 模糊快切与 `Ctrl+Tab` MRU 切页；纯 Rust JSON / XML / TOML 格式化与压缩、Base64 / URL / `\uXXXX` 编解码、CJK 列对齐、数值/字典排序、合并行（`Ctrl+J`）、批量行编号、去重与反转。 |
 | **显示与通知系统** | 跨屏每显示器 DPI 与原生刷新率（`60–240+ Hz`）实时感知、物理像素网格对齐、帧率无关平滑滚动；统一右下角悬浮 Toast 队列（带实时进度条与悬停暂停）、状态栏通知中心铃铛抽屉，以及基于 `craft-update` 的非阻塞自更新（实时 `MB / MB · %` 下载进度、取消、断点续传、SHA-256 校验与一键重启更新）。 |
 | **导出与系统集成** | 纯 Rust 原生 PDF 1.7 导出（`craft-pdf`，拉丁 + 中文）、ArtCraft 套件主题实时同步（`craft-theme-store`）、交互式 `设置 -> 快捷键` 自定义与冲突检测、完整中英文界面，以及零管理员权限的 Windows 资源管理器右键菜单。 |
 

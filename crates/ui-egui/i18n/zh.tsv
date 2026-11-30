@@ -668,3 +668,90 @@
 	+ Click to append a new paragraph	+ 点击在文末追加新段落
 	Copied	已复制
 	Copied code block	已复制代码块
+	Toolbar	工具栏
+	Toolbar Layout & Style	工具栏布局与风格
+	Toolbar Visibility	工具栏显示时机
+	Keep plain-text files completely clean by showing the toolbar only on Markdown, or enable it everywhere.	仅在打开 Markdown 时自动显示以保持纯文本界面极简，或在所有文档中始终显示。
+	Markdown Only	仅 Markdown
+	Always	始终显示
+	Hidden	隐藏
+	Toolbar Position	工具栏位置
+	Float as a centered rounded pill card at the top or bottom, or dock flush across the top edge.	可选择顶部或底部居中圆角悬浮胶囊，或紧贴顶栏全宽停靠。
+	Floating Top	顶部悬浮
+	Docked Top	顶部停靠
+	Floating Bottom	底部悬浮
+	Toolbar Size	工具栏尺寸
+	Fine-tune icon button footprint and stroke proportions across DPI scales.	按屏幕与个人习惯微调图标按钮尺寸与描边比例。
+	Relaxed	宽松
+	Icon Color Scheme	图标配色方案
+	Choose between crisp neutral monochrome, Deep Indigo tinted chrome, or subtle semantic icon colors.	可选克制的中性单色、深靛蓝微调配色，或低饱和度语义分组配色。
+	Neutral Mono	中性单色
+	Accent Tinted	强调色微调
+	Semantic Color	语义色彩
+	Toolbar Feature Groups	工具栏功能分组
+	History & Clear Format	历史记录与清除格式
+	Undo, Redo, and strip Markdown formatting icons.	撤销、重做与一键清除 Markdown 格式图标。
+	Headings (H2, H3, Hn)	标题层级 (H2 / H3 / Hn)
+	Quick heading level buttons and H1–H6 dropdown picker.	快捷二级/三级标题按钮与 H1–H6 下拉菜单。
+	Inline Formatting	行内格式
+	Bold, Italic, Strikethrough, and Inline Code buttons.	加粗、斜体、删除线与行内代码图标。
+	Block Insertion	块级插入工具
+	Link, Table, Task List, Alert callouts, Code Block, List, and Blockquote icons.	链接、表格、任务列表、Alerts 提示框、代码块、列表与引用图标。
+	View Mode Switcher	视图模式切换器
+	Segmented Source / Split / Live WYSIWYG mode selector.	源码 / 分屏 / 实时所见即所得分段切换控件。
+	Focus & Outline Tools	专注模式与大纲工具
+	Focus dimming toggle, Document Outline drawer button, and reading stats.	专注柔光开关、文档大纲抽屉按钮与字数/阅读时长统计。
+	Workbench Mode (On-Demand Loading)	工作台模式（按需加载）
+	Active Mode	当前模式
+	Minimal keeps single-pane simplicity; Standard adds Split View & Outline; Workspace lazily loads the Folder File Tree and reclaims memory when switched off.	极简模式专注单窗阅读与编辑；标准模式提供分屏与大纲；工作区模式按需加载文件夹树，切出后自动释放内存。
+	Minimal	极简
+	Standard	标准
+	Minimal Mode	极简模式
+	Standard Mode	标准模式
+	Workspace Mode	工作区模式
+	Workbench Mode	工作台模式
+	Switch Workbench Mode	切换工作台模式
+	Switch to Minimal Mode	切换至极简模式
+	Switch to Standard Mode	切换至标准模式
+	Switch to Workspace Mode	切换至工作区模式
+	Switch to Standard or Workspace mode for Document Outline	请切换至标准模式或工作区模式以使用文档大纲
+	Switch to Standard or Workspace mode for Split View	请切换至标准模式或工作区模式以使用分屏视图
+	Open Folder…	打开文件夹…
+	Open Folder (Workspace Mode)…	打开文件夹（进入工作区模式）…
+	Customize Toolbar…	自定义工具栏…
+	Refresh Workspace	刷新工作区目录
+	No folder opened yet.	尚未打开工作区文件夹。
+	No matching files.	未找到匹配的文件。
+	Undo (Ctrl+Z)	撤销 (Ctrl+Z)
+	Redo (Ctrl+Y)	重做 (Ctrl+Y)
+	Clear Formatting	清除格式
+	Heading 1	一级标题
+	Heading 2	二级标题
+	Heading 3	三级标题
+	Heading 4	四级标题
+	Heading 5	五级标题
+	Heading 6	六级标题
+	Heading Level (H1–H6)	标题级别 (H1–H6)
+	Plain Paragraph	普通段落
+	Bold (Ctrl+B)	加粗 (Ctrl+B)
+	Italic (Ctrl+I)	斜体 (Ctrl+I)
+	Strikethrough (Ctrl+Shift+X)	删除线 (Ctrl+Shift+X)
+	Inline Code	行内代码
+	Insert Link (Ctrl+K)	插入链接 (Ctrl+K)
+	Insert Table	插入表格
+	Insert Task List	插入任务清单
+	Insert Alert Callout	插入语义提示卡片 (Alert)
+	Insert Code Block	插入代码块
+	Bullet List	无序列表
+	Blockquote	引用块
+	Live	实时
+	Focus Mode	专注模式
+	Document Outline (Ctrl+Shift+O)	文档大纲 (Ctrl+Shift+O)
+	Find (Ctrl+F)	查找 (Ctrl+F)
+	Live Line Filter (Ctrl+Alt+F)	实时行筛选 (Ctrl+Alt+F)
+	Quick Switch File / Tab (Ctrl+P)	快速切换文件 / 标签 (Ctrl+P)
+	Toggle Word Wrap (Alt+Z)	切换自动换行 (Alt+Z)
+	Split Editor Right (Ctrl+\\)	向右分屏 (Ctrl+\\)
+	Clear Bookmarks	清除书签
+	Reveal in Explorer	在资源管理器中显示
+	Windows Context Menu	Windows 右键菜单

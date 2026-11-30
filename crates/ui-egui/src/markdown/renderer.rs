@@ -345,11 +345,28 @@ fn render_code_block(ui: &mut Ui, block_idx: usize, lang: &str, code: &str, rctx
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let copy_label = if recently_copied { tr("Copied") } else { tr("Copy") };
                     let copy_color = if recently_copied { p.accent_text } else { p.text_muted };
-                    let resp = ui.add(
-                        egui::Button::new(RichText::new(copy_label).size(11.0).color(copy_color))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .min_size(Vec2::new(36.0, 20.0)),
+                    let (btn_rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 20.0), Sense::click());
+                    if resp.hovered() {
+                        paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, p.card_row_hover_bg, Stroke::NONE);
+                    }
+                    let icon_c = Pos2::new(btn_rect.min.x + 9.0, btn_rect.center().y);
+                    let st = Stroke::new(1.2, copy_color);
+                    if recently_copied {
+                        ui.painter().line_segment([Pos2::new(icon_c.x - 3.5, icon_c.y + 0.3), Pos2::new(icon_c.x - 0.8, icon_c.y + 3.0)], st);
+                        ui.painter().line_segment([Pos2::new(icon_c.x - 0.8, icon_c.y + 3.0), Pos2::new(icon_c.x + 3.8, icon_c.y - 2.6)], st);
+                    } else {
+                        let back = Rect::from_center_size(Pos2::new(icon_c.x + 1.4, icon_c.y - 1.4), Vec2::splat(7.0));
+                        let front = Rect::from_center_size(Pos2::new(icon_c.x - 1.2, icon_c.y + 1.2), Vec2::splat(7.0));
+                        ui.painter().rect_stroke(back, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                        ui.painter().rect_filled(front, CornerRadius::same(1), p.chrome_bg);
+                        ui.painter().rect_stroke(front, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    }
+                    ui.painter().text(
+                        Pos2::new(btn_rect.min.x + 19.0, btn_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        copy_label,
+                        FontId::proportional(11.0),
+                        copy_color,
                     );
                     if resp.clicked() {
                         events.push(RenderEvent::CopyCode { block_idx, code: code.to_owned() });

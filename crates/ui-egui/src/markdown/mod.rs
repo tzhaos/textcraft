@@ -6,16 +6,16 @@ pub mod renderer;
 
 use std::path::Path;
 
-use egui::{Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{Color32, CornerRadius, FontId, Frame, Key, Margin, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use textcraft_engine::{Document, DocumentId};
 use web_time::Instant;
 
 use crate::fonts::ensure_markdown_typography_installed;
-use crate::i18n::{tr, tr_fmt};
+use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::ui_kit::UiRadius;
 
-use self::parser::{MarkdownStats, MdNode, compute_markdown_stats, parse_markdown};
+use self::parser::{AlertKind, MarkdownStats, MdNode, compute_markdown_stats, parse_markdown};
 use self::renderer::{BlockRenderCtx, MarkdownImageCache, RenderEvent, render_md_node};
 
 const MAX_MARKDOWN_PARSE_BYTES: usize = 384 * 1024;
@@ -35,6 +35,7 @@ pub enum MarkdownViewMode {
 /// Typora-style Markdown formatting action applied to the active selection or caret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkdownFormatAction {
+    ClearFormatting,
     Bold,
     Italic,
     InlineCode,
@@ -42,9 +43,12 @@ pub enum MarkdownFormatAction {
     Link,
     Heading(u8),
     TaskItem,
-    AlertNote,
+    BulletList,
+    Quote,
+    Alert(AlertKind),
     Table,
     CodeFence,
+    Rule,
 }
 
 /// High-level events emitted by the Markdown toolbar, preview pane, or Live WYSIWYG canvas.
@@ -133,69 +137,15 @@ impl MarkdownWorkbench {
         }
     }
 
-    /// Renders the sleek 30px Typora/AGY Markdown context bar (shown ONLY for Markdown tabs).
-    pub fn show_context_bar(&mut self, ui: &mut Ui, doc: &Document, outline_open: bool, palette: &EditorPalette) -> Option<MarkdownWorkbenchEvent> {
-        self.ensure_synced(ui.ctx(), doc);
-        let mut event = None;
+    /// Returns cached word/CJK count & reading-time stats for the active Markdown document.
+    #[must_use]
+    pub const fn stats(&self) -> MarkdownStats {
+        self.stats
+    }
 
-        let bar_h = 32.0;
-        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
-        ui.painter().rect_filled(bar_rect, 0.0, palette.chrome_bg);
-        ui.painter().line_segment(
-            [egui::pos2(bar_rect.min.x, bar_rect.max.y), egui::pos2(bar_rect.max.x, bar_rect.max.y)],
-            Stroke::new(1.0, palette.gutter_divider),
-        );
-        let inner_rect = bar_rect.shrink2(Vec2::new(10.0, 3.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-
-                // 3-mode segmented pill: Source | Split | Live (WYSIWYG).
-                for (mode, label) in [
-                    (MarkdownViewMode::Source, tr("Source")),
-                    (MarkdownViewMode::Split, tr("Split Preview")),
-                    (MarkdownViewMode::Live, tr("Live WYSIWYG")),
-                ] {
-                    if mode_pill(ui, label, self.mode == mode, palette) {
-                        self.mode = mode;
-                        if mode != MarkdownViewMode::Live {
-                            self.live_edit = None;
-                        }
-                    }
-                }
-
-                ui.add_space(6.0);
-                // Compact Typora formatting quick triggers.
-                for (label, act) in [
-                    ("B", MarkdownFormatAction::Bold),
-                    ("I", MarkdownFormatAction::Italic),
-                    ("</>", MarkdownFormatAction::InlineCode),
-                    ("H2", MarkdownFormatAction::Heading(2)),
-                    (tr("Task"), MarkdownFormatAction::TaskItem),
-                    (tr("Table"), MarkdownFormatAction::Table),
-                    (tr("Alert"), MarkdownFormatAction::AlertNote),
-                ] {
-                    if format_pill(ui, label, palette) {
-                        event = Some(MarkdownWorkbenchEvent::Format(act));
-                    }
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if mode_pill(ui, tr("Outline"), outline_open, palette) {
-                        event = Some(MarkdownWorkbenchEvent::ToggleOutline);
-                    }
-                    if self.mode == MarkdownViewMode::Live && mode_pill(ui, tr("Focus"), self.focus_mode, palette) {
-                        self.focus_mode = !self.focus_mode;
-                    }
-                    let words_s = self.stats.words.to_string();
-                    let mins_s = self.stats.read_minutes.to_string();
-                    let stat_str = tr_fmt("{words} words · {min} min", &[("words", &words_s), ("min", &mins_s)]);
-                    ui.label(RichText::new(stat_str).size(11.5).color(palette.text_muted));
-                });
-            });
-        });
-
-        event
+    /// Clears any active inline Live WYSIWYG edit block (e.g. when leaving Live mode).
+    pub fn clear_live_edit(&mut self) {
+        self.live_edit = None;
     }
 
     /// Renders the Antigravity-grade side preview pane (used in [`MarkdownViewMode::Split`]).
@@ -405,6 +355,7 @@ fn extract_line_range_text(doc: &Document, start_line: usize, end_line: usize) -
 #[must_use]
 pub fn apply_format_to_selection(action: MarkdownFormatAction, selected: &str) -> String {
     match action {
+        MarkdownFormatAction::ClearFormatting => strip_markdown_formatting(selected),
         MarkdownFormatAction::Bold => toggle_wrap(selected, "**", "bold"),
         MarkdownFormatAction::Italic => toggle_wrap(selected, "*", "italic"),
         MarkdownFormatAction::InlineCode => toggle_wrap(selected, "`", "code"),
@@ -416,6 +367,7 @@ pub fn apply_format_to_selection(action: MarkdownFormatAction, selected: &str) -
                 format!("[{selected}](https://)")
             }
         }
+        MarkdownFormatAction::Heading(0) => selected.trim_start_matches('#').trim_start().to_owned(),
         MarkdownFormatAction::Heading(level) => {
             let hashes = "#".repeat(usize::from(level.clamp(1, 6)));
             let stripped = selected.trim_start_matches('#').trim_start();
@@ -428,12 +380,23 @@ pub fn apply_format_to_selection(action: MarkdownFormatAction, selected: &str) -
                 selected.lines().map(|l| format!("- [ ] {l}")).collect::<Vec<_>>().join("\n")
             }
         }
-        MarkdownFormatAction::AlertNote => {
+        MarkdownFormatAction::BulletList => {
             if selected.is_empty() {
-                "> [!NOTE]\n> Key information goes here.".to_owned()
+                "- ".to_owned()
             } else {
-                format!("> [!NOTE]\n> {selected}")
+                selected.lines().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n")
             }
+        }
+        MarkdownFormatAction::Quote => {
+            if selected.is_empty() {
+                "> ".to_owned()
+            } else {
+                selected.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+            }
+        }
+        MarkdownFormatAction::Alert(kind) => {
+            let tag = format!("[!{}]", kind.title());
+            if selected.is_empty() { format!("> {tag}\n> ") } else { format!("> {tag}\n> {selected}") }
         }
         MarkdownFormatAction::Table => "| Column A | Column B | Column C |\n| :--- | :---: | ---: |\n| Value 1 | Value 2 | Value 3 |\n".to_owned(),
         MarkdownFormatAction::CodeFence => {
@@ -443,7 +406,27 @@ pub fn apply_format_to_selection(action: MarkdownFormatAction, selected: &str) -
                 format!("```\n{selected}\n```")
             }
         }
+        MarkdownFormatAction::Rule => "\n---\n".to_owned(),
     }
+}
+
+fn strip_markdown_formatting(input: &str) -> String {
+    let mut lines = Vec::new();
+    for line in input.lines() {
+        let mut s = line.trim_start();
+        s = s.trim_start_matches('#').trim_start();
+        s = s.strip_prefix("> ").unwrap_or(s);
+        s = s
+            .strip_prefix("- [x] ")
+            .or_else(|| s.strip_prefix("- [X] "))
+            .or_else(|| s.strip_prefix("- [ ] "))
+            .or_else(|| s.strip_prefix("- "))
+            .or_else(|| s.strip_prefix("* "))
+            .unwrap_or(s);
+        let cleaned = s.replace("**", "").replace("__", "").replace("~~", "").replace(['`', '*'], "");
+        lines.push(cleaned);
+    }
+    lines.join("\n")
 }
 
 fn toggle_wrap(selected: &str, marker: &str, placeholder: &str) -> String {
@@ -455,31 +438,6 @@ fn toggle_wrap(selected: &str, marker: &str, placeholder: &str) -> String {
     } else {
         format!("{marker}{selected}{marker}")
     }
-}
-
-fn mode_pill(ui: &mut Ui, label: &str, active: bool, palette: &EditorPalette) -> bool {
-    let fill = if active { palette.accent_soft } else { Color32::TRANSPARENT };
-    let stroke = if active { Stroke::new(1.0, palette.accent_solid) } else { Stroke::NONE };
-    let color = if active { palette.accent_text } else { palette.text_muted };
-    ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(color))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(UiRadius::SM as u8))
-            .min_size(Vec2::new(0.0, 22.0)),
-    )
-    .clicked()
-}
-
-fn format_pill(ui: &mut Ui, label: &str, palette: &EditorPalette) -> bool {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(palette.text_normal))
-            .fill(palette.control_fill)
-            .stroke(Stroke::new(1.0, palette.control_border))
-            .corner_radius(CornerRadius::same(UiRadius::SM as u8))
-            .min_size(Vec2::new(24.0, 22.0)),
-    )
-    .clicked()
 }
 
 #[cfg(test)]
@@ -494,6 +452,7 @@ mod tests {
         assert_eq!(apply_format_to_selection(MarkdownFormatAction::Link, "Docs"), "[Docs](https://)");
         assert_eq!(apply_format_to_selection(MarkdownFormatAction::Heading(2), "# Title"), "## Title");
         assert!(apply_format_to_selection(MarkdownFormatAction::Table, "").contains("| :--- | :---: | ---: |"));
-        assert!(apply_format_to_selection(MarkdownFormatAction::AlertNote, "").starts_with("> [!NOTE]"));
+        assert!(apply_format_to_selection(MarkdownFormatAction::Alert(super::parser::AlertKind::Note), "").starts_with("> [!NOTE]"));
+        assert_eq!(apply_format_to_selection(MarkdownFormatAction::ClearFormatting, "## **Hello** `world`"), "Hello world");
     }
 }

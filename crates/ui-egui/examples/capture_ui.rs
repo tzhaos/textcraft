@@ -17,6 +17,7 @@ use textcraft_ui_egui::markdown::MarkdownViewMode;
 use textcraft_ui_egui::notifications::{NotificationAction, NotificationActionId, NotificationSpec, NotificationTone};
 use textcraft_ui_egui::panels::SearchStudioTab;
 use textcraft_ui_egui::split::SplitDirection;
+use textcraft_ui_egui::storage::WorkbenchTier;
 
 fn main() -> ExitCode {
     let _ = textcraft_syntax::syntax_set();
@@ -281,6 +282,22 @@ fn main() -> ExitCode {
         }
     };
 
+    // 17. v1.5.0 Settings -> Toolbar customization section (Chinese Light).
+    driver.app_mut().notifications_mut_for_automation().set_drawer_open(false);
+    driver.app_mut().notifications_mut_for_automation().clear_completed();
+    driver.app_mut().close_find_for_automation();
+    driver.app_mut().open_settings_for_automation();
+    driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Toolbar);
+    driver.settle(2);
+    let toolbar_settings_report = match driver.capture_png(&out_dir.join("17_settings_toolbar_zh_light.png")) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("capture toolbar settings failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let _ = toolbar_settings_report;
+
     println!(
         "Captured 16 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}, shortcuts={}, studio_toast={}, notif_drawer={}",
         out_dir.display(),
@@ -371,7 +388,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         if is_zh {
             notifs.push_success("PDF 导出完成", "已导出 4 页到 PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.4.0", "正在下载并准备校验更新包…")
+                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.5.0", "正在下载并准备校验更新包…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("取消", NotificationActionId::UpdateCancelDownload)]),
@@ -379,7 +396,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         } else {
             notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.4.0", "Downloading and verifying release package…")
+                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.5.0", "Downloading and verifying release package…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
@@ -396,7 +413,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         let notifs = driver.app_mut().notifications_mut_for_automation();
         if is_zh {
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Success, "新版本 v1.4.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+                NotificationSpec::new(NotificationTone::Success, "新版本 v1.5.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
                     .with_key("textcraft_updater")
                     .with_persistent(true)
                     .with_actions(vec![
@@ -408,7 +425,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
             notifs.upsert(
                 NotificationSpec::new(
                     NotificationTone::Success,
-                    "Update v1.4.0 ready to install",
+                    "Update v1.5.0 ready to install",
                     "Verified with SHA-256. Restart TextCraft to complete the update.",
                 )
                 .with_key("textcraft_updater")
@@ -458,9 +475,9 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     set_language_pref(lang);
     md_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     let md_sample = if is_zh {
-        "# TextCraft v1.4.0 · MarkCraft 融合引擎\n\n对标 **Antigravity 视觉美学** 与 *Typora 交互体验*，普通 `.txt` 启动零负担，打开 `.md` 按需激活。\n\n> [!TIP]\n> 点击任意复选框即可直接写回源码（支持 `Ctrl+Z` 撤销），切换顶部「所见即所得」可进入 Typora 风格单视图实时编辑。\n\n## 核心能力一览\n\n- [x] **真粗体 / 斜体按需排版** 与 5 种 GitHub/AGY Alerts 提示卡片\n- [x] **Syntect 多语言语法高亮代码卡** + 顶栏一键复制\n- [x] **自适应对齐表格**、行内公式 $\\sum_{i=1}^n x_i \\le \\infty$ 与本地 PNG 图片预览\n- [ ] 打开 `.txt` / `.log` 时**零 Markdown 内存占用**\n\n## 吞吐实测\n\n| 基准项 | 实测速度 | 架构说明 |\n| :--- | ---: | :--- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n```rust\npub fn activate_markdown_lazily(doc: &Document) -> Option<MarkdownWorkbench> {\n    MarkdownWorkbench::is_markdown_doc(doc).then(MarkdownWorkbench::default)\n}\n```\n"
+        "# TextCraft v1.5.0 · 渐进式三模式与矢量工具栏\n\n对标 **Antigravity 视觉美学** 与 *Typora 交互体验*，并配备**可自定义悬浮矢量图标工具栏**与**极简 / 标准 / 工作区**按需加载架构。\n\n> [!TIP]\n> 点击任意复选框即可直接写回源码（支持 `Ctrl+Z` 撤销），可在「设置 -> 工具栏」微调位置、尺寸、配色与功能分组。\n\n## 核心能力一览\n\n- [x] **27 个纯 Rust 矢量图标工具栏**：悬浮胶囊/顶栏停靠、三档尺寸、三套配色、六组功能开关\n- [x] **极简 / 标准 / 工作区三层按需调度**：切出工作区立即释放文件树内存，`.txt` 零负担\n- [x] **Syntect 多语言语法高亮代码卡** + 矢量复制按钮 + 5 种语义 Alerts 卡片\n- [ ] 打开 `.txt` / `.log` 时**零 Markdown 与文件树开销**\n\n## 吞吐实测\n\n| 基准项 | 实测速度 | 架构说明 |\n| :--- | ---: | :--- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n```rust\npub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {\n    if tier != WorkbenchTier::Workspace { self.workspace_tree = None; }\n}\n```\n"
     } else {
-        "# TextCraft v1.4.0 · MarkCraft Fusion\n\nAligned with **Antigravity visual craft** and *Typora ergonomics* — zero overhead on `.txt`, lazily activated on `.md`.\n\n> [!TIP]\n> Click any task checkbox to write back cleanly (`Ctrl+Z` undoable), or switch to **Live WYSIWYG** for Typora-style single-canvas editing.\n\n## Capabilities\n\n- [x] **Lazy Bold/Italic OS typography** & 5 GitHub/AGY semantic Alert cards\n- [x] **Syntect highlighted code cards** with language header & 1-click Copy\n- [x] **Proportional aligned GFM tables**, inline math $\\sum_{i=1}^n x_i \\le \\infty$ & local PNG images\n- [ ] **Zero Markdown RAM** when opening `.txt` / `.log` / code files\n\n## Measured Throughput\n\n| Operation | Speed | Architecture |\n| :--- | ---: | :--- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n```rust\npub fn activate_markdown_lazily(doc: &Document) -> Option<MarkdownWorkbench> {\n    MarkdownWorkbench::is_markdown_doc(doc).then(MarkdownWorkbench::default)\n}\n```\n"
+        "# TextCraft v1.5.0 · Tiered Architecture & Vector Toolbar\n\nAligned with **Antigravity visual craft** and *Typora ergonomics* — now with a **customizable floating vector-icon toolbar** and **Minimal / Standard / Workspace** on-demand tiers.\n\n> [!TIP]\n> Click any task checkbox to write back cleanly (`Ctrl+Z` undoable), or customize toolbar placement, sizing, colors & groups in **Settings -> Toolbar**.\n\n## Capabilities\n\n- [x] **27-icon pure-Rust vector toolbar**: floating pill or docked, 3 sizes, 3 color schemes & 6 group toggles\n- [x] **Minimal / Standard / Workspace tiers**: lazy-allocated subsystems dropped automatically on downgrade\n- [x] **Syntect highlighted code cards** with vector Copy button & 5 GitHub/AGY Alert callouts\n- [ ] **Zero Markdown or File-Tree RAM** when opening `.txt` / `.log` / code files\n\n## Measured Throughput\n\n| Operation | Speed | Architecture |\n| :--- | ---: | :--- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n```rust\npub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {\n    if tier != WorkbenchTier::Workspace { self.workspace_tree = None; }\n}\n```\n"
     };
     md_driver.execute_command(Command::InsertText { char_idx: 0, text: md_sample.to_owned() });
     md_driver.execute_command(Command::SetLanguage { language: "Markdown".to_owned() });
@@ -469,10 +486,20 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     md_driver.settle(3);
     md_driver.capture_png(&dir.join("tour-preview-outline.png")).map_err(|e| e.to_string())?;
 
-    // 8. Typora-Style Single-Canvas Live WYSIWYG Mode (Light).
+    // 8. Typora-Style Single-Canvas Live WYSIWYG Mode with Floating Vector Toolbar (Light).
     md_driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, true);
     md_driver.settle(3);
     md_driver.capture_png(&dir.join("tour-markdown-live.png")).map_err(|e| e.to_string())?;
+
+    // 9. Workspace Mode: On-Demand Lazy Folder File Tree + Status Bar Mode Switcher (Dark).
+    let mut ws_driver = UiDriver::new(vec![PathBuf::from("crates/buffer/src/lib.rs"), PathBuf::from("README.md")], 1280.0, 800.0);
+    set_language_pref(lang);
+    ws_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
+    ws_driver.execute_command(Command::SwitchTab { index: 0 });
+    ws_driver.app_mut().set_workspace_root_for_automation(PathBuf::from("."));
+    ws_driver.app_mut().set_workbench_tier_for_automation(WorkbenchTier::Workspace);
+    ws_driver.settle(3);
+    ws_driver.capture_png(&dir.join("tour-workspace.png")).map_err(|e| e.to_string())?;
 
     Ok(())
 }

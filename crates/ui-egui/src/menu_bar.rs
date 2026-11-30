@@ -13,6 +13,7 @@ use crate::editor_view::EditorConfig;
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
+use crate::storage::WorkbenchTier;
 use crate::ui_kit::{
     UiRadius, UiType, clean_menu_label, compute_rect_popup_pos, compute_submenu_pos, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect,
     update_temp_state,
@@ -43,6 +44,8 @@ pub enum MenuAction {
     Command(Command),
     /// Open native file picker dialog.
     OpenDialog,
+    /// Open native folder picker dialog (activates Workspace Mode).
+    OpenFolderDialog,
     /// Open a recently accessed file path.
     OpenRecent(PathBuf),
     /// Clear the MRU recent-files list.
@@ -55,6 +58,10 @@ pub enum MenuAction {
     ExportPdfDialog,
     /// Open or focus the Settings tab (`Ctrl+,`).
     OpenSettings,
+    /// Open Settings directly on the Toolbar customization section.
+    OpenToolbarSettings,
+    /// Switch the progressive on-demand workbench tier (`Minimal` / `Standard` / `Workspace`).
+    SetWorkbenchTier(WorkbenchTier),
     /// Close the active document tab (`Ctrl+W`).
     CloseActiveTab,
     /// Open Find (or Find & Replace) floating bar.
@@ -179,6 +186,8 @@ pub struct MenuBarSnapshot<'a> {
     pub markdown_live_open: bool,
     /// Whether Rainbow CSV/TSV column highlighting is enabled.
     pub rainbow_csv_enabled: bool,
+    /// Active progressive on-demand workbench tier (`Minimal` / `Standard` / `Workspace`).
+    pub workbench_tier: WorkbenchTier,
 }
 
 /// One row inside a unified top-bar dropdown menu or nested submenu.
@@ -262,6 +271,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
             items: vec![
                 MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
                 MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
+                MenuRow::action(tr("Open Folder…"), "", MenuAction::OpenFolderDialog),
                 MenuRow::submenu(tr("Recent Files"), !snap.recent_files.is_empty(), recent_children),
                 MenuRow::Divider,
                 MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
@@ -447,8 +457,39 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
             items: vec![
                 MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
                 MenuRow::action(tr("Quick Switch File / Tab…"), "Ctrl+P", MenuAction::OpenQuickSwitcher),
+                MenuRow::submenu(
+                    tr("Workbench Mode"),
+                    true,
+                    vec![
+                        MenuRow::check(
+                            tr("Minimal Mode"),
+                            "",
+                            snap.workbench_tier == WorkbenchTier::Minimal,
+                            MenuAction::SetWorkbenchTier(WorkbenchTier::Minimal),
+                        ),
+                        MenuRow::check(
+                            tr("Standard Mode"),
+                            "",
+                            snap.workbench_tier == WorkbenchTier::Standard,
+                            MenuAction::SetWorkbenchTier(WorkbenchTier::Standard),
+                        ),
+                        MenuRow::check(
+                            tr("Workspace Mode"),
+                            "",
+                            snap.workbench_tier == WorkbenchTier::Workspace,
+                            MenuAction::SetWorkbenchTier(WorkbenchTier::Workspace),
+                        ),
+                    ],
+                ),
+                MenuRow::action(tr("Customize Toolbar…"), "", MenuAction::OpenToolbarSettings),
                 MenuRow::Divider,
-                MenuRow::check(tr("Document Outline"), "Ctrl+Shift+O", snap.outline_open, MenuAction::ToggleOutline),
+                MenuRow::Action {
+                    label: clean_menu_label(tr("Document Outline")),
+                    shortcut: "Ctrl+Shift+O",
+                    checked: snap.outline_open,
+                    enabled: snap.workbench_tier != WorkbenchTier::Minimal,
+                    value: MenuAction::ToggleOutline,
+                },
                 MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
                 MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
                 MenuRow::check(tr("Rainbow CSV Columns"), "", snap.rainbow_csv_enabled, MenuAction::ToggleRainbowCsv),
@@ -467,7 +508,7 @@ pub fn build_top_menus(snap: &MenuBarSnapshot<'_>) -> Vec<TopMenu<MenuAction>> {
                 MenuRow::Divider,
                 MenuRow::submenu(
                     tr("Split View"),
-                    true,
+                    snap.workbench_tier != WorkbenchTier::Minimal,
                     vec![
                         MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
                         MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
