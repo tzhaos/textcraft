@@ -101,11 +101,17 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Crash-Safe Transactional Windows Installer**: kernel-lock parent exit sync, Zip-slip/PE checks, automatic backup & rollback (plus permanent recovery fallback), MSI `1618` auto-retry, and persistent `self-update.log`
 - [x] **GitHub `README.md` Rendering Parity & UI Polish**: offline shields.io badges, HTML `<table>` image/caption grids, true `f32` page centering, borderless images, `#anchor` navigation, crisp 1px module seams, and popup-aware tooltip suppression
 
+## v1.8 — Unified Floating-Sheet UI, Pinning Tabs, Minimal Overhaul, In-App Release Notes & Markdown Ergonomics (Complete)
+- [x] **Unified 12px Floating-Sheet Architecture**: top-row Pill Tab Bar (always visible, including single-file) → below-tabs lightweight Menu Bar with pure-white floating island mode controls → flush extended sidebars with white floating rail capsules (zero sidebars in Minimal) → integrated rounded Status Bar footer & borderless whisper-thin floating scrollbars
+- [x] **Tab Pinning & Right-Aligned Hover Close**: pin/unpin tabs locked to leading edge, protected from bulk close, with crisp rose-tinted hover close pills
+- [x] **Minimal Mode Refinement & Hybrid Right-Click Markdown Toolbox**: 2-mode (`Source | Live`) Minimal workflow, left-vertical default floating toolbar (`FloatingLeft`), and 6-icon + `Heading ▸` + `Insert Block ▸` right-click toolbox in Source & Live modes
+- [x] **In-App Release Notes Preview & Configurable Updater**: read-only Live WYSIWYG Release Notes tab, configurable download concurrency (`1`/`4`/`6`), prerelease toggle, and HTTPS mirror prefix with mandatory official SHA-256 + automatic direct fallback
+- [x] **Markdown Synced Split Scroll & Drag-and-Drop Images**: Source ↔ Split Preview bi-directional scroll sync and drag-and-drop local image insertion (`<doc_dir>/assets/` auto-copy or relative link)
+
 ---
 
-## Next Planned Milestones (v1.8+)
-- **v1.8 — Update Experience & Engineering Observability**: Release Notes in-app preview drawer (rendered natively by TextCraft's Markdown engine!), configurable download concurrency / mirror / prerelease channel in `Settings -> System & Updates`, and Windows SmartScreen / code-signing readiness.
-- **v1.9 — Markdown & Document Power Tools**: Export Markdown to styled PDF/HTML, drag-and-drop / clipboard paste local image insertion in Live WYSIWYG, Mermaid / diagram & footnote enhancements, and synchronized scroll between Source and Split Preview.
+## Next Planned Milestones (v1.9+)
+- **v1.9 — Markdown Export & Rich Extensions**: Export Markdown to styled PDF/HTML, clipboard image paste in Live WYSIWYG, Mermaid / diagram & footnote enhancements, and Windows SmartScreen / code-signing readiness.
 - **v2.0 — Large-Workspace & Editing Ergonomics**: Background Git gutter diff indicators & file-tree status badges (pure-Rust, zero external `git` spawn required for basic status), editor minimap / sticky scroll headers, and multi-file refactoring / project-wide Search & Replace preview.
 
 ## Crafts Ecosystem (Post-1.5 Shared Core Reuse)

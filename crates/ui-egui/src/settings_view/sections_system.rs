@@ -561,7 +561,34 @@ pub(super) fn render_system_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: 
         }
     }
 
-    if matches_filter(filter, &["update", "version", "reset", "defaults", "system", "更新", "版本", "重置", "默认", "系统"]) {
+    if matches_filter(
+        filter,
+        &[
+            "update",
+            "version",
+            "reset",
+            "defaults",
+            "system",
+            "thread",
+            "parallel",
+            "prerelease",
+            "beta",
+            "mirror",
+            "proxy",
+            "cdn",
+            "更新",
+            "版本",
+            "重置",
+            "默认",
+            "系统",
+            "线程",
+            "并发",
+            "抢先",
+            "镜像",
+            "加速",
+            "代理",
+        ],
+    ) {
         grouped_card(ui, tr("Updates & Maintenance"), palette, |ui| {
             let mut first = true;
             if matches_filter(filter, &["update", "version", "check", "system", "更新", "版本"]) {
@@ -601,6 +628,75 @@ pub(super) fn render_system_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: 
                 )
             {
                 actions.push(SettingsAction::SetAutoCheckUpdates(on));
+            }
+
+            if matches_filter(filter, &["thread", "parallel", "download", "speed", "update", "system", "线程", "并发", "下载", "速度", "更新"])
+            {
+                let thread_labels = ["1", "4", "6"];
+                let cur_idx = match snap.prefs.update_download_threads {
+                    0..=1 => 0,
+                    2..=4 => 1,
+                    _ => 2,
+                };
+                card_setting_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    tr("Download Concurrency"),
+                    tr("Parallel HTTP Range connections used when downloading release packages."),
+                    |ui| {
+                        if let Some(picked) = render_segmented_control(ui, "settings_update_threads", &thread_labels, cur_idx, palette) {
+                            let threads = match picked {
+                                0 => 1,
+                                1 => 4,
+                                _ => 6,
+                            };
+                            actions.push(SettingsAction::SetUpdateDownloadThreads(threads));
+                        }
+                    },
+                );
+            }
+
+            if matches_filter(filter, &["prerelease", "beta", "rc", "channel", "update", "system", "抢先", "测试版", "预览版", "更新"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_update_prereleases",
+                    tr("Include Pre-release Builds"),
+                    tr("Offer release candidates and pre-release versions alongside stable GitHub Releases."),
+                    snap.prefs.update_include_prereleases,
+                )
+            {
+                actions.push(SettingsAction::SetUpdateIncludePrereleases(on));
+            }
+
+            if matches_filter(filter, &["mirror", "proxy", "cdn", "china", "download", "update", "system", "镜像", "加速", "代理", "更新"]) {
+                card_setting_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    tr("Download Mirror (HTTPS)"),
+                    tr(
+                        "Optional HTTPS prefix prepended to GitHub download URLs. SHA-256 verification and automatic direct fallback always remain enforced.",
+                    ),
+                    |ui| {
+                        let mut mirror = snap.prefs.update_mirror_prefix.clone();
+                        if !mirror.is_empty()
+                            && render_settings_button(ui, "settings_clear_mirror", tr("Clear"), SettingsButtonKind::Ghost, true, palette)
+                        {
+                            actions.push(SettingsAction::SetUpdateMirrorPrefix(String::new()));
+                        }
+                        ui.add_space(6.0);
+                        let resp = ui.add_sized(
+                            Vec2::new(210.0, CONTROL_HEIGHT),
+                            egui::TextEdit::singleline(&mut mirror).hint_text("https://...").font(UiType::proportional(12.0)),
+                        );
+                        if resp.changed() {
+                            actions.push(SettingsAction::SetUpdateMirrorPrefix(mirror));
+                        }
+                    },
+                );
             }
 
             if matches_filter(filter, &["reset", "defaults", "factory", "system", "重置", "恢复默认"]) {

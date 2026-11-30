@@ -160,6 +160,12 @@ pub struct AppPreferences {
     pub md_split_ratio_permille: u16,
     /// Visual Studio-style 4-edge dockable, auto-hide, and floating tool-window layout.
     pub dock: DockLayoutConfig,
+    /// Maximum parallel HTTP Range download threads for in-app updates (`1..=8`, default `6`).
+    pub update_download_threads: u8,
+    /// Whether in-app update checks include GitHub pre-release / release-candidate builds.
+    pub update_include_prereleases: bool,
+    /// Optional HTTPS download mirror prefix (e.g. `https://gh-proxy.com/`) with SHA-256 verification and automatic direct fallback.
+    pub update_mirror_prefix: String,
 }
 
 /// Visual rendering style preset for Markdown Preview and Live WYSIWYG.
@@ -440,9 +446,9 @@ pub enum ToolbarPosition {
     #[serde(alias = "DockedTop")]
     FloatingTop,
     /// Horizontal rounded floating pill anchored near the bottom of the Live WYSIWYG canvas.
-    #[default]
     FloatingBottom,
     /// Vertical rounded floating pill anchored along the left edge of the Live WYSIWYG canvas.
+    #[default]
     FloatingLeft,
     /// Vertical rounded floating pill anchored along the right edge of the Live WYSIWYG canvas.
     FloatingRight,
@@ -492,7 +498,7 @@ impl Default for ToolbarConfig {
         Self {
             visibility: ToolbarVisibility::LiveOnly,
             size: ToolbarSize::Standard,
-            position: ToolbarPosition::FloatingBottom,
+            position: ToolbarPosition::FloatingLeft,
             floating_anchor: None,
             color_scheme: ToolbarColorScheme::Monochrome,
             show_history: true,
@@ -533,6 +539,9 @@ impl Default for AppPreferences {
             markdown_style: MarkdownStylePreset::Antigravity,
             md_split_ratio_permille: 500,
             dock: DockLayoutConfig::default(),
+            update_download_threads: 6,
+            update_include_prereleases: false,
+            update_mirror_prefix: String::new(),
         }
     }
 }

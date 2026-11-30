@@ -33,10 +33,10 @@ pub use self::layout::{
 };
 pub use self::panels::{show_bookmarks_panel_body, show_dock_search_panel_body};
 
-/// Width of Left and Right vertical activity rails in logical points.
-pub const RAIL_WIDTH: f32 = 36.0;
-/// Height of Top and Bottom horizontal tool-window tab strips in logical points.
-pub const HORIZ_RAIL_HEIGHT: f32 = 28.0;
+/// Width of Left and Right vertical activity rail lanes hosting floating island capsules.
+pub const RAIL_WIDTH: f32 = 46.0;
+/// Height of Top and Bottom horizontal tool-window rail lanes hosting floating island capsules.
+pub const HORIZ_RAIL_HEIGHT: f32 = 40.0;
 pub(super) const DRAG_ACTIVATION_PX: f32 = 6.0;
 
 /// Metadata helpers for built-in dockable tool windows.
@@ -122,6 +122,9 @@ pub struct DockPanelContainerSpec {
     pub rect: Rect,
     pub edge: Option<DockEdge>,
     pub active_panel: DockPanelId,
+    /// When `true` (Auto-Hide flyout or Floating window), renders as a 12px floating Search-Studio card.
+    /// When `false` (Docked sidebar), extends seamlessly inside the unified rounded sheet with straight 1px edges.
+    pub floating_card: bool,
 }
 
 /// High-level action emitted by built-in dockable tool window bodies or layout mutations.

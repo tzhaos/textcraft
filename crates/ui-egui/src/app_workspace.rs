@@ -33,45 +33,136 @@ use crate::outline_view::{OutlinePanelEvent, OutlinePanelState, show_outline_pan
 use crate::palette::EditorPalette;
 use crate::panels::{FindInFilesEvent, FindReplaceEvent, apply_preserve_case};
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsSnapshot};
-use crate::split::{SplitRenderContext, SplitUiEvent, TAB_BAR_HEIGHT, show_active_editor_body_only, show_active_tab_bar_only, show_split_workspace};
+use crate::split::{SplitRenderContext, SplitUiEvent, show_active_editor_body_only, show_primary_tab_bar_in_titlebar, show_split_workspace};
 use crate::status_bar::{StatusBarEvent, StatusBarSnapshot, show_status_bar};
 use crate::storage::{DockEdge, DockPanelId, WorkbenchTier};
 use crate::toolbar::{
     ToolbarEvent, ToolbarStateSnapshot, WorkbenchViewControlEvent, WorkbenchViewControlsSnapshot, should_show_toolbar, show_floating_toolbar,
     show_titlebar_workbench_controls,
 };
+use crate::ui_kit::UiRadius;
 use crate::workers::{ASYNC_SEARCH_THRESHOLD_BYTES, AsyncSearchRequest};
 use crate::workspace_tree::{WorkspaceTreeEvent, WorkspaceTreeState, show_workspace_tree_body};
 use crate::{MAX_UI_SEARCH_MATCHES, TextCraftApp};
 
+/// Calm outer stage margins framing the unified 12px rounded master workbench sheet.
+pub(crate) const SHEET_MARGIN_X: f32 = 8.0;
+pub(crate) const SHEET_MARGIN_TOP: f32 = 4.0;
+pub(crate) const SHEET_MARGIN_BOTTOM: f32 = 8.0;
+const MENU_BAR_HEIGHT: f32 = 30.0;
+pub(crate) const INTEGRATED_STATUS_HEIGHT: f32 = 30.0;
+
 pub(crate) fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
     let ctx = ui.ctx().clone();
-    let mut chosen_action: Option<MenuAction> = None;
-
     let managed_by = app.managed_by.clone();
     let palette = EditorPalette::resolve_from_ui(ui);
+
+    let title_slot_rect = ui.available_rect_before_wrap();
+    let screen = ctx.content_rect();
+    let sheet_min_x = screen.min.x + SHEET_MARGIN_X;
+    let sheet_max_x = (screen.max.x - SHEET_MARGIN_X).max(sheet_min_x + 120.0);
+    let top_cap = egui::Rect::from_min_max(
+        egui::Pos2::new(sheet_min_x, title_slot_rect.min.y + SHEET_MARGIN_TOP),
+        egui::Pos2::new(sheet_max_x, title_slot_rect.max.y + 2.0),
+    );
+    let full_bar_rect = egui::Rect::from_min_max(
+        egui::Pos2::new(screen.min.x, title_slot_rect.min.y - 2.0),
+        egui::Pos2::new(screen.max.x, title_slot_rect.max.y + 2.0),
+    );
+
+    let title_inner = egui::Rect::from_min_max(
+        egui::Pos2::new(sheet_min_x + 4.0, (title_slot_rect.min.y + SHEET_MARGIN_TOP).min(title_slot_rect.max.y)),
+        egui::Pos2::new((sheet_max_x - 4.0).max(sheet_min_x + 4.0), title_slot_rect.max.y),
+    );
+    let trailing_reserve = if managed_by.is_some() { 260.0 } else { 156.0 };
+    let max_tabs_w = (title_inner.width() - trailing_reserve).max(160.0);
+    let active_doc_id = app.engine.active_document().map(|d| d.id);
+    let mut tab_events: Vec<SplitUiEvent> = Vec::new();
+
+    let out = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(title_inner).id_salt("textcraft_sheet_titlebar"), |ui| {
+            TitleBar::new().show_fitted(
+                ui,
+                |ui, _| {
+                    // Paint AFTER TitleBar's built-in square `SurfaceKind::Chrome` fill (and BEFORE
+                    // tabs, trailing items, and window captions) so zero gray inner box or double
+                    // corner layer ever appears inside the 12px rounded top cap.
+                    if !ui.is_sizing_pass() {
+                        let bg_painter = ui.ctx().layer_painter(ui.layer_id());
+                        bg_painter.rect_filled(full_bar_rect, 0.0, palette.stage_bg);
+                        let top_rounding = egui::CornerRadius { nw: UiRadius::CARD as u8, ne: UiRadius::CARD as u8, sw: 0, se: 0 };
+                        let shadow_col = egui::Color32::from_black_alpha(if palette.is_dark { 34 } else { 10 });
+                        bg_painter.rect_filled(top_cap.translate(egui::Vec2::new(0.0, 1.5)), top_rounding, shadow_col);
+                        bg_painter.rect_filled(top_cap, top_rounding, palette.island_header_bg);
+                    }
+                    let tab_ctx = SplitRenderContext {
+                        documents: app.engine.documents(),
+                        palette: &palette,
+                        config: app.editor_config,
+                        search_matches: &[],
+                        active_match: None,
+                        search_doc_id: active_doc_id,
+                        live_filter: None,
+                        rainbow_csv_enabled: app.prefs.rainbow_csv_enabled,
+                        settings: None,
+                    };
+                    let evs = show_primary_tab_bar_in_titlebar(ui, max_tabs_w, title_inner.height().max(28.0), &mut app.split, &tab_ctx);
+                    tab_events.extend(evs);
+                },
+                |ui, _| {
+                    if let Some(manager) = &managed_by {
+                        let _ = Text::new(tr_fmt("Managed by {manager}", &[("manager", manager)])).shade(Shade::Faint).show(ui);
+                    }
+                },
+            )
+        })
+        .inner;
+
+    apply_split_events(app, &ctx, tab_events);
+    if out.close_requested {
+        app.persist_state_now();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn show_integrated_menu_bar(ui: &mut Ui, menu_rect: egui::Rect, app: &mut TextCraftApp, palette: &EditorPalette) {
+    ui.painter().rect_filled(menu_rect, 0.0, palette.island_header_bg);
+    ui.painter().line_segment(
+        [egui::Pos2::new(menu_rect.min.x, menu_rect.max.y - 0.5), egui::Pos2::new(menu_rect.max.x, menu_rect.max.y - 0.5)],
+        egui::Stroke::new(1.0, palette.card_divider),
+    );
+
+    let ctx = ui.ctx().clone();
     let is_settings = app.split.active_doc_id() == Some(SETTINGS_DOC_ID);
+    let is_minimal = app.prefs.workbench_tier == WorkbenchTier::Minimal;
     let active_md_mode = app.active_markdown_mode();
     let show_md_modes = app.active_has_markdown_controls();
     let outline_visible = app.is_dock_panel_visible(DockPanelId::Outline);
     let workbench_controls = (!is_settings && app.diff_session.is_none()).then_some(WorkbenchViewControlsSnapshot {
+        is_minimal,
         show_md_modes,
         md_mode: active_md_mode,
         focus_mode: app.markdown.as_deref().is_some_and(|m| m.focus_mode),
-        show_outline_btn: app.prefs.workbench_tier != WorkbenchTier::Minimal,
+        show_outline_btn: !is_minimal,
         outline_open: outline_visible,
+        show_new_tab_btn: false,
     });
-    let mut view_ctrl_event: Option<WorkbenchViewControlEvent> = None;
 
-    // TitleBar spans `title_slot_rect` (34px) with a 1px bottom divider; centering on its
-    // exact midpoint guarantees equal top & bottom outer spacing (4px top / 4px bottom).
-    let title_slot_rect = ui.available_rect_before_wrap();
-    let bar_center_y = title_slot_rect.center().y;
+    let center_y = menu_rect.center().y;
+    let left_rect = egui::Rect::from_min_max(
+        egui::Pos2::new(menu_rect.min.x + 8.0, menu_rect.min.y),
+        egui::Pos2::new((menu_rect.max.x - 160.0).max(menu_rect.min.x + 120.0), menu_rect.max.y),
+    );
+    let right_rect = egui::Rect::from_min_max(
+        egui::Pos2::new((menu_rect.max.x - 220.0).max(menu_rect.min.x), menu_rect.min.y),
+        egui::Pos2::new((menu_rect.max.x - 8.0).max(menu_rect.min.x), menu_rect.max.y),
+    );
 
-    let out = TitleBar::new().show_fitted(
-        ui,
-        |ui, _| {
-            if let Some(action) = show_unified_menu_bar_lazy(ui, &TOP_MENU_TITLES, bar_center_y, &palette, |menu_idx| {
+    let mut chosen_action: Option<MenuAction> = None;
+    let _ = ui.scope_builder(
+        egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt("textcraft_sheet_menubar"),
+        |ui| {
+            if let Some(action) = show_unified_menu_bar_lazy(ui, &TOP_MENU_TITLES, center_y, palette, |menu_idx| {
                 let active_doc = app.engine.active_document();
                 let active_doc_id = active_doc.map(|d| d.id);
                 let other_tabs: Vec<(DocumentId, String)> = if menu_idx == 3 {
@@ -107,17 +198,22 @@ pub(crate) fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut Tex
                 chosen_action = Some(action);
             }
         },
-        |ui, _| {
-            if let Some(manager) = &managed_by {
-                let _ = Text::new(tr_fmt("Managed by {manager}", &[("manager", manager)])).shade(Shade::Faint).show(ui);
-            }
-            if let Some(ctrl) = workbench_controls
-                && let Some(ev) = show_titlebar_workbench_controls(ui, bar_center_y, &ctrl, &palette)
-            {
-                view_ctrl_event = Some(ev);
-            }
-        },
     );
+
+    let mut view_ctrl_event: Option<WorkbenchViewControlEvent> = None;
+    if let Some(ctrl) = workbench_controls {
+        let _ = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center))
+                .id_salt("textcraft_sheet_menu_controls"),
+            |ui| {
+                if let Some(ev) = show_titlebar_workbench_controls(ui, center_y, &ctrl, palette) {
+                    view_ctrl_event = Some(ev);
+                }
+            },
+        );
+    }
 
     if let Some(action) = chosen_action {
         app.apply_menu_action(&ctx, action);
@@ -125,18 +221,22 @@ pub(crate) fn show_title_bar_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut Tex
     if let Some(ev) = view_ctrl_event {
         handle_workbench_view_control(app, ev);
     }
-    if out.close_requested {
-        app.persist_state_now();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    }
 }
 
-pub(crate) fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraftApp) {
+fn show_integrated_status_bar(ui: &mut Ui, status_rect: egui::Rect, app: &mut TextCraftApp, palette: &EditorPalette) {
     let Some(doc) = app.engine.active_document() else {
         return;
     };
     let sel = doc.buffer.selections().primary();
-    let palette = EditorPalette::resolve_from_ui(ui);
+    let markdown_stats = app
+        .active_has_markdown_controls()
+        .then(|| {
+            app.markdown.as_deref().map(|m| {
+                let s = m.stats();
+                (s.words, s.read_minutes)
+            })
+        })
+        .flatten();
     let snap = StatusBarSnapshot {
         caret: doc.buffer.char_to_position(sel.head).unwrap_or_default(),
         cursor_count: doc.buffer.selections().len(),
@@ -159,9 +259,17 @@ pub(crate) fn show_status_slot(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCr
         notification_drawer_open: app.notifications.is_drawer_open(),
         active_task_progress: app.notifications.active_progress(),
         workbench_tier: app.prefs.workbench_tier,
+        markdown_stats,
     };
 
-    if let Some(event) = show_status_bar(ui, &snap, &palette) {
+    let status_ev = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(status_rect).id_salt("textcraft_sheet_statusbar"), |ui| {
+            ui.set_clip_rect(status_rect);
+            show_status_bar(ui, &snap, palette)
+        })
+        .inner;
+
+    if let Some(event) = status_ev {
         match event {
             StatusBarEvent::RunCommand(cmd) => app.run_command(cmd),
             StatusBarEvent::ToggleWordWrap => {
@@ -217,71 +325,119 @@ pub(crate) fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraf
     let palette = EditorPalette::resolve_from_ui(ui);
     palette.apply_egui_visuals(ui.ctx());
 
-    if let Some(session) = app.diff_session.as_mut() {
-        if let Some(ev) = show_diff_viewer(ui, session, app.editor_config.font_size, &palette) {
-            match ev {
-                DiffUiEvent::Close => {
-                    app.diff_session = None;
-                    app.status_note = String::from("Closed diff viewer");
-                }
-                DiffUiEvent::CopyPatch(patch) => {
-                    ui.ctx().copy_text(patch);
-                    app.status_note = tr("Copied unified patch to clipboard").to_owned();
-                    app.notifications.push_success(tr("Copied patch"), tr("Unified diff patch copied to clipboard."));
-                }
-                DiffUiEvent::ApplyMergedRight(merged) => {
-                    app.run_command(Command::ReplaceAllText { text: merged });
-                    app.notifications.push_success(tr("Merged hunk"), tr("Applied diff hunk to active document (Ctrl+Z to undo)."));
-                }
-            }
-        }
+    let total_rect = ui.available_rect_before_wrap();
+    if ui.is_sizing_pass() {
+        let _ = ui.allocate_rect(total_rect, egui::Sense::hover());
         return;
     }
 
-    show_external_change_banner(ui, app);
-
     let egui_ctx = ui.ctx().clone();
-    let active_has_md = app.active_has_markdown_controls();
-    let any_md_doc = app
-        .engine
-        .documents()
-        .iter()
-        .any(|d| app.markdown.as_deref().map_or_else(|| MarkdownWorkbench::is_markdown_doc(d), |m| m.has_controls_for(d)));
+    let screen = egui_ctx.content_rect();
+    ui.painter().rect_filled(total_rect, 0.0, palette.stage_bg);
 
-    // On-demand lazy activation & automatic reclamation: zero Markdown RAM when no `.md` tabs exist.
-    if !any_md_doc {
-        if let Some(mut md) = app.markdown.take() {
-            md.evict_caches();
-        }
-    } else if active_has_md && let Some(doc) = app.engine.active_document() {
-        let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-        md.ensure_synced(&egui_ctx, doc);
-    }
+    let sheet_min_x = screen.min.x + SHEET_MARGIN_X;
+    let sheet_max_x = (screen.max.x - SHEET_MARGIN_X).max(sheet_min_x + 120.0);
+    let body_sheet_rect = egui::Rect::from_min_max(
+        egui::Pos2::new(sheet_min_x, total_rect.min.y),
+        egui::Pos2::new(sheet_max_x, (total_rect.max.y - SHEET_MARGIN_BOTTOM).max(total_rect.min.y + 40.0)),
+    );
+    let bottom_rounding = egui::CornerRadius { nw: 0, ne: 0, sw: UiRadius::CARD as u8, se: UiRadius::CARD as u8 };
+    let shadow_col = egui::Color32::from_black_alpha(if palette.is_dark { 34 } else { 10 });
+    ui.painter().rect_filled(body_sheet_rect.translate(egui::Vec2::new(0.0, 1.5)), bottom_rounding, shadow_col);
+    ui.painter().rect_filled(body_sheet_rect, bottom_rounding, palette.card_bg);
 
-    if let Some(doc) = app.engine.active_document() {
-        let doc_id = doc.id;
-        let total_lines = doc.buffer.len_lines();
-        app.live_filter.sync_for_document(doc_id, &doc.buffer);
-        if let Some(ev) = show_live_filter_bar(ui, &mut app.live_filter, total_lines, &palette) {
-            match ev {
-                LiveFilterEvent::ExtractToNewTab => {
-                    let query = app.live_filter.query.clone();
-                    let options = app.live_filter.search_options();
-                    app.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers: true });
+    // Row 2: Lightweight Menu Bar directly below the Top Tab Bar (`MENU_BAR_HEIGHT`).
+    let menu_rect = egui::Rect::from_min_max(
+        body_sheet_rect.min,
+        egui::Pos2::new(body_sheet_rect.max.x, (body_sheet_rect.min.y + MENU_BAR_HEIGHT).min(body_sheet_rect.max.y)),
+    );
+    show_integrated_menu_bar(ui, menu_rect, app, &palette);
+
+    // Row 4 (optional): Integrated Status Bar tucked cleanly inside the bottom of the rounded sheet.
+    let status_h = if app.prefs.show_status_bar { INTEGRATED_STATUS_HEIGHT } else { 0.0 };
+    let middle_bottom = (body_sheet_rect.max.y - status_h).max(menu_rect.max.y);
+    let status_rect = (status_h > 0.0).then(|| egui::Rect::from_min_max(egui::Pos2::new(body_sheet_rect.min.x, middle_bottom), body_sheet_rect.max));
+    let middle_rect =
+        egui::Rect::from_min_max(egui::Pos2::new(body_sheet_rect.min.x, menu_rect.max.y), egui::Pos2::new(body_sheet_rect.max.x, middle_bottom));
+
+    // Row 3: Middle content area (Diff viewer, or flush extended sidebars + editor/Markdown/Settings).
+    let _ = ui.scope_builder(egui::UiBuilder::new().max_rect(middle_rect).id_salt("textcraft_sheet_middle"), |ui| {
+        ui.set_clip_rect(middle_rect);
+        if let Some(session) = app.diff_session.as_mut() {
+            if let Some(ev) = show_diff_viewer(ui, session, app.editor_config.font_size, &palette) {
+                match ev {
+                    DiffUiEvent::Close => {
+                        app.diff_session = None;
+                        app.status_note = String::from("Closed diff viewer");
+                    }
+                    DiffUiEvent::CopyPatch(patch) => {
+                        ui.ctx().copy_text(patch);
+                        app.status_note = tr("Copied unified patch to clipboard").to_owned();
+                        app.notifications.push_success(tr("Copied patch"), tr("Unified diff patch copied to clipboard."));
+                    }
+                    DiffUiEvent::ApplyMergedRight(merged) => {
+                        app.run_command(Command::ReplaceAllText { text: merged });
+                        app.notifications.push_success(tr("Merged hunk"), tr("Applied diff hunk to active document (Ctrl+Z to undo)."));
+                    }
                 }
-                LiveFilterEvent::Close => {
-                    app.live_filter.open = false;
+            }
+            return;
+        }
+
+        show_external_change_banner(ui, app);
+
+        let active_has_md = app.active_has_markdown_controls();
+        let any_md_doc = app
+            .engine
+            .documents()
+            .iter()
+            .any(|d| app.markdown.as_deref().map_or_else(|| MarkdownWorkbench::is_markdown_doc(d), |m| m.has_controls_for(d)));
+
+        // On-demand lazy activation & automatic reclamation: zero Markdown RAM when no `.md` tabs exist.
+        if !any_md_doc {
+            if let Some(mut md) = app.markdown.take() {
+                md.evict_caches();
+            }
+        } else if active_has_md && let Some(doc) = app.engine.active_document() {
+            let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            md.ensure_synced(&egui_ctx, doc);
+        }
+
+        if let Some(doc) = app.engine.active_document() {
+            let doc_id = doc.id;
+            let total_lines = doc.buffer.len_lines();
+            app.live_filter.sync_for_document(doc_id, &doc.buffer);
+            if let Some(ev) = show_live_filter_bar(ui, &mut app.live_filter, total_lines, &palette) {
+                match ev {
+                    LiveFilterEvent::ExtractToNewTab => {
+                        let query = app.live_filter.query.clone();
+                        let options = app.live_filter.search_options();
+                        app.run_command(Command::ExtractMatchingLines { query, options, include_line_numbers: true });
+                    }
+                    LiveFilterEvent::Close => {
+                        app.live_filter.open = false;
+                    }
                 }
             }
         }
+
+        let search_doc_id = app.engine.active_document().map(|d| d.id);
+        if app.split.doc_view_count(SETTINGS_DOC_ID) > 0 && app.shell_status.is_none() {
+            app.shell_status = Some(query_shell_integration_status());
+        }
+        let shell_status = app.shell_status.clone().unwrap_or(ShellIntegrationStatus::NotRegistered);
+        let events = render_workspace_with_side_panes(ui, app, &palette, search_doc_id, shell_status);
+        apply_split_events(app, &egui_ctx, events);
+    });
+
+    if let Some(sr) = status_rect {
+        show_integrated_status_bar(ui, sr, app, &palette);
     }
 
-    let search_doc_id = app.engine.active_document().map(|d| d.id);
-    if app.split.doc_view_count(SETTINGS_DOC_ID) > 0 && app.shell_status.is_none() {
-        app.shell_status = Some(query_shell_integration_status());
-    }
-    let shell_status = app.shell_status.clone().unwrap_or(ShellIntegrationStatus::NotRegistered);
-    let events = render_workspace_with_side_panes(ui, app, &palette, search_doc_id, shell_status);
+    let _ = ui.allocate_rect(total_rect, egui::Sense::hover());
+}
+
+fn apply_split_events(app: &mut TextCraftApp, ctx: &egui::Context, events: Vec<SplitUiEvent>) {
     for event in events {
         match event {
             SplitUiEvent::FocusPane { pane, doc_id } => {
@@ -295,27 +451,30 @@ pub(crate) fn workbench_body(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextCraf
             SplitUiEvent::CloseTab { pane, doc_id } => {
                 app.request_close_tab(pane, doc_id);
             }
+            SplitUiEvent::TogglePinTab(doc_id) => {
+                let _ = app.split.toggle_pin(doc_id);
+            }
             SplitUiEvent::NewTabInPane(pane) => {
                 let _ = app.split.focus_pane(pane);
                 app.run_command(Command::NewTab);
             }
             SplitUiEvent::TabContext { pane, action } => {
                 let _ = app.split.focus_pane(pane);
-                apply_tab_context_action(app, &egui_ctx, action);
+                apply_tab_context_action(app, ctx, action);
             }
             SplitUiEvent::TabBarContext { pane, action } => {
                 let _ = app.split.focus_pane(pane);
-                apply_tab_bar_context_action(app, &egui_ctx, action);
+                apply_tab_bar_context_action(app, ctx, action);
             }
             SplitUiEvent::Editor { pane, doc_id, action } => {
                 if app.split.active_pane() != pane {
                     let _ = app.split.focus_pane(pane);
                 }
                 app.sync_engine_to_doc(doc_id);
-                apply_editor_action(app, &egui_ctx, action);
+                apply_editor_action(app, ctx, action);
             }
-            SplitUiEvent::Settings(action) => app.apply_settings_action(&egui_ctx, action),
-            SplitUiEvent::Toolbar(ev) => handle_toolbar_event(app, &egui_ctx, ev),
+            SplitUiEvent::Settings(action) => app.apply_settings_action(ctx, action),
+            SplitUiEvent::Toolbar(ev) => handle_toolbar_event(app, ctx, ev),
         }
     }
 }
@@ -342,6 +501,7 @@ fn apply_editor_action(app: &mut TextCraftApp, ctx: &egui::Context, action: Edit
         EditorAction::Undo => app.run_command(Command::Undo),
         EditorAction::Redo => app.run_command(Command::Redo),
         EditorAction::Context(ctx_action) => match ctx_action {
+            EditorContextAction::MarkdownFormat(action) => app.apply_markdown_format(action),
             EditorContextAction::Undo => app.run_command(Command::Undo),
             EditorContextAction::Redo => app.run_command(Command::Redo),
             EditorContextAction::Cut | EditorContextAction::Copy | EditorContextAction::SelectAll => {}
@@ -365,13 +525,17 @@ fn apply_editor_action(app: &mut TextCraftApp, ctx: &egui::Context, action: Edit
 
 fn apply_tab_context_action(app: &mut TextCraftApp, ctx: &egui::Context, action: TabContextAction) {
     match action {
+        TabContextAction::TogglePin(id) => {
+            let _ = app.split.toggle_pin(id);
+        }
         TabContextAction::Close(id) => {
             if let Some(index) = app.doc_index(id) {
                 app.run_command(Command::CloseTab { index });
             }
         }
         TabContextAction::CloseOthers(keep_id) => {
-            let to_close: Vec<DocumentId> = app.engine.documents().iter().map(|d| d.id).filter(|&id| id != keep_id).collect();
+            let to_close: Vec<DocumentId> =
+                app.engine.documents().iter().map(|d| d.id).filter(|&id| id != keep_id && !app.split.is_pinned(id)).collect();
             for id in to_close {
                 if let Some(index) = app.doc_index(id) {
                     app.run_command(Command::CloseTab { index });
@@ -380,7 +544,8 @@ fn apply_tab_context_action(app: &mut TextCraftApp, ctx: &egui::Context, action:
         }
         TabContextAction::CloseToRight(pivot_id) => {
             if let Some(pivot_idx) = app.doc_index(pivot_id) {
-                let to_close: Vec<DocumentId> = app.engine.documents().iter().skip(pivot_idx + 1).map(|d| d.id).collect();
+                let to_close: Vec<DocumentId> =
+                    app.engine.documents().iter().skip(pivot_idx + 1).map(|d| d.id).filter(|&id| !app.split.is_pinned(id)).collect();
                 for id in to_close {
                     if let Some(index) = app.doc_index(id) {
                         app.run_command(Command::CloseTab { index });
@@ -462,8 +627,10 @@ fn handle_workbench_view_control(app: &mut TextCraftApp, ev: WorkbenchViewContro
     match ev {
         WorkbenchViewControlEvent::SetMarkdownMode(mode) => {
             if let Some(doc_id) = app.engine.active_document().map(|d| d.id) {
+                let effective =
+                    if app.prefs.workbench_tier == WorkbenchTier::Minimal && mode == MarkdownViewMode::Split { MarkdownViewMode::Live } else { mode };
                 let md = app.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                md.set_mode_for(doc_id, mode);
+                md.set_mode_for(doc_id, effective);
             }
         }
         WorkbenchViewControlEvent::ToggleFocusMode => {
@@ -472,6 +639,7 @@ fn handle_workbench_view_control(app: &mut TextCraftApp, ev: WorkbenchViewContro
             }
         }
         WorkbenchViewControlEvent::ToggleOutline => app.toggle_outline(),
+        WorkbenchViewControlEvent::NewTab => app.run_command(Command::NewTab),
     }
 }
 
@@ -616,13 +784,14 @@ fn render_workspace_with_side_panes(
     }
 
     let is_settings = app.split.active_doc_id() == Some(SETTINGS_DOC_ID);
+    let is_minimal = app.prefs.workbench_tier == WorkbenchTier::Minimal;
     let active_read_only = app.engine.active_document().is_some_and(|d| d.read_only);
     let md_mode = app.active_markdown_mode();
     let md_style = app.prefs.markdown_style;
     let show_live = md_mode == MarkdownViewMode::Live && !is_settings;
-    let show_split_preview = md_mode == MarkdownViewMode::Split && !is_settings;
+    let show_split_preview = md_mode == MarkdownViewMode::Split && !is_settings && !is_minimal;
 
-    let toolbar_snap = (show_live && !active_read_only && should_show_toolbar(app.prefs.toolbar, show_live))
+    let toolbar_snap = (!is_minimal && show_live && !active_read_only && should_show_toolbar(app.prefs.toolbar, show_live))
         .then_some(ToolbarStateSnapshot { config: app.prefs.toolbar });
 
     let settings_snap = (app.split.doc_view_count(SETTINGS_DOC_ID) > 0).then(|| SettingsSnapshot {
@@ -643,7 +812,10 @@ fn render_workspace_with_side_panes(
         shell_feedback: app.shell_feedback.clone(),
     });
 
-    let rails_visible = app.prefs.workbench_tier != WorkbenchTier::Minimal;
+    // In Minimal mode, ALL edge rails and side panels disappear completely.
+    // In Standard / Workspace modes, rails & docked panels extend the unified rounded sheet flush.
+    let rails_visible = !is_minimal;
+    ui.painter().rect_filled(total_rect, 0.0, palette.editor_bg);
     let mut dock_layout = std::mem::take(&mut app.prefs.dock);
     let mut dock_runtime = std::mem::take(&mut app.dock_runtime);
     let mut dock_dirty = false;
@@ -670,30 +842,26 @@ fn render_workspace_with_side_panes(
 
     let mut md_split_ev: Option<VerticalSplitterEvent> = None;
     let mut events = if show_live {
-        let tab_rect = egui::Rect::from_min_size(center_rect.min, egui::Vec2::new(center_rect.width(), TAB_BAR_HEIGHT.min(center_rect.height())));
-        show_active_tab_bar_only(ui, tab_rect, &mut app.split, &split_ctx)
+        Vec::new()
     } else if show_split_preview && !app.split.is_split() {
-        let tab_rect = egui::Rect::from_min_size(center_rect.min, egui::Vec2::new(center_rect.width(), TAB_BAR_HEIGHT.min(center_rect.height())));
-        let mut evs = show_active_tab_bar_only(ui, tab_rect, &mut app.split, &split_ctx);
-        let body_rect =
-            egui::Rect::from_min_max(egui::pos2(center_rect.min.x, (center_rect.min.y + TAB_BAR_HEIGHT).min(center_rect.max.y)), center_rect.max);
-        let left_w = (body_rect.width() * app.md_split_ratio.clamp(0.22, 0.78)).round().clamp(160.0, (body_rect.width() - 180.0).max(160.0));
-        let left_rect = egui::Rect::from_min_size(body_rect.min, egui::Vec2::new(left_w, body_rect.height()));
-        let preview_rect = egui::Rect::from_min_max(egui::pos2(left_rect.max.x, body_rect.min.y), body_rect.max);
+        let left_w = (center_rect.width() * app.md_split_ratio.clamp(0.22, 0.78)).round().clamp(160.0, (center_rect.width() - 180.0).max(160.0));
+        let left_rect = egui::Rect::from_min_size(center_rect.min, egui::Vec2::new(left_w, center_rect.height()));
+        let preview_rect = egui::Rect::from_min_max(egui::pos2(left_rect.max.x, center_rect.min.y), center_rect.max);
 
-        evs.extend(show_active_editor_body_only(ui, left_rect, &mut app.split, &split_ctx));
+        let evs = show_active_editor_body_only(ui, left_rect, &mut app.split, &split_ctx);
+        let source_top_line = app.split.active_editor().map(|e| e.top_visible_line);
         if let Some(doc) = app.engine.active_document()
             && let Some(md) = app.markdown.as_mut()
         {
             let prev_evs = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
                     ui.set_clip_rect(preview_rect);
-                    md.show_split_preview(ui, doc, app.editor_config.font_size, md_style, palette)
+                    md.show_split_preview(ui, doc, app.editor_config.font_size, md_style, source_top_line, palette)
                 })
                 .inner;
             md_events.extend(prev_evs);
         }
-        md_split_ev = show_vertical_splitter(ui, "textcraft_md_split_divider", left_rect.max.x, body_rect.min.y, body_rect.max.y, palette);
+        md_split_ev = show_vertical_splitter(ui, "textcraft_md_split_divider", left_rect.max.x, center_rect.min.y, center_rect.max.y, palette);
         evs
     } else if show_split_preview {
         let left_w = (center_rect.width() * app.md_split_ratio.clamp(0.22, 0.78)).round().clamp(180.0, (center_rect.width() - 200.0).max(180.0));
@@ -705,13 +873,14 @@ fn render_workspace_with_side_panes(
                 show_split_workspace(ui, &mut app.split, &split_ctx)
             })
             .inner;
+        let source_top_line = app.split.active_editor().map(|e| e.top_visible_line);
         if let Some(doc) = app.engine.active_document()
             && let Some(md) = app.markdown.as_mut()
         {
             let prev_evs = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(preview_rect).id_salt("textcraft_markdown_preview_pane"), |ui| {
                     ui.set_clip_rect(preview_rect);
-                    md.show_split_preview(ui, doc, app.editor_config.font_size, md_style, palette)
+                    md.show_split_preview(ui, doc, app.editor_config.font_size, md_style, source_top_line, palette)
                 })
                 .inner;
             md_events.extend(prev_evs);
@@ -741,12 +910,10 @@ fn render_workspace_with_side_panes(
     }
 
     if show_live {
-        let body_rect =
-            egui::Rect::from_min_max(egui::pos2(center_rect.min.x, (center_rect.min.y + TAB_BAR_HEIGHT).min(center_rect.max.y)), center_rect.max);
-        render_live_wysiwyg_body(ui, body_rect, app, toolbar_snap, palette, &mut events, &mut md_events);
+        render_live_wysiwyg_body(ui, center_rect, app, toolbar_snap, palette, &mut events, &mut md_events);
     }
 
-    // Render pinned Visual Studio docked panels on Left, Right, Top, and Bottom + interactive splitters.
+    // Render pinned flush extended panels on Left, Right, Top, and Bottom + interactive splitters.
     for (edge, maybe_panel) in [
         (DockEdge::Left, dock_rects.left_panel),
         (DockEdge::Right, dock_rects.right_panel),
@@ -756,7 +923,7 @@ fn render_workspace_with_side_panes(
         if let Some((panel_rect, panel_id)) = maybe_panel {
             if show_dock_panel_container(
                 ui,
-                DockPanelContainerSpec { rect: panel_rect, edge: Some(edge), active_panel: panel_id },
+                DockPanelContainerSpec { rect: panel_rect, edge: Some(edge), active_panel: panel_id, floating_card: false },
                 &mut dock_layout,
                 &mut dock_runtime,
                 palette,
@@ -986,6 +1153,27 @@ fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: Mar
         }
         MarkdownWorkbenchEvent::CopiedCode => {
             app.status_note = tr("Copied code block").to_owned();
+        }
+        MarkdownWorkbenchEvent::JumpToSourceLine(line) => {
+            if let Some(doc) = app.engine.active_document() {
+                let total = doc.buffer.len_lines().max(1);
+                let clamped = line.min(total.saturating_sub(1));
+                if let Ok(char_idx) = doc.buffer.line_to_char(clamped) {
+                    app.run_command(Command::SetSelections { selections: SelectionSet::single(Selection::caret(char_idx)) });
+                }
+                if let Some(ed) = app.split.active_editor_mut() {
+                    ed.pending_scroll_line = Some(clamped);
+                }
+            }
+        }
+        MarkdownWorkbenchEvent::Undo => app.run_command(Command::Undo),
+        MarkdownWorkbenchEvent::Redo => app.run_command(Command::Redo),
+        MarkdownWorkbenchEvent::SwitchToSource => {
+            if let Some(doc_id) = app.engine.active_document().map(|d| d.id)
+                && let Some(md) = app.markdown.as_mut()
+            {
+                md.set_mode_for(doc_id, MarkdownViewMode::Source);
+            }
         }
     }
 }

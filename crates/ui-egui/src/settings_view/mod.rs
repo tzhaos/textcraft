@@ -203,6 +203,9 @@ pub enum SettingsAction {
     RegisterShellContextMenu,
     UnregisterShellContextMenu,
     SetAutoCheckUpdates(bool),
+    SetUpdateDownloadThreads(u8),
+    SetUpdateIncludePrereleases(bool),
+    SetUpdateMirrorPrefix(String),
     CheckForUpdatesNow,
     ResetAllSettings,
 }
@@ -338,11 +341,6 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    let active_fill = if palette.is_dark {
-        blend_rgb(palette.gutter_bg, palette.text_normal, 0.11)
-    } else {
-        blend_rgb(palette.chrome_bg, palette.text_normal, 0.08)
-    };
     let hover_fill = if palette.is_dark {
         blend_rgb(palette.gutter_bg, palette.text_normal, 0.06)
     } else {
@@ -350,12 +348,24 @@ fn render_nav_item(ui: &mut Ui, section: SettingsSection, active: &mut SettingsS
     };
 
     if is_active {
-        paint_smooth_rounded_rect(ui.painter(), item_rect, UiRadius::CONTROL, active_fill, Stroke::NONE);
+        let active_border = egui::Color32::from_rgba_unmultiplied(
+            palette.accent_solid.r(),
+            palette.accent_solid.g(),
+            palette.accent_solid.b(),
+            if palette.is_dark { 84 } else { 62 },
+        );
+        paint_smooth_rounded_rect(ui.painter(), item_rect, UiRadius::CONTROL, palette.accent_soft, Stroke::new(1.0, active_border));
     } else if hovered {
         paint_smooth_rounded_rect(ui.painter(), item_rect, UiRadius::CONTROL, hover_fill, Stroke::NONE);
     }
 
-    let ink = if is_active || hovered { palette.text_normal } else { palette.text_muted };
+    let ink = if is_active {
+        palette.accent_text
+    } else if hovered {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
     // Lock every sidebar icon to the exact same 12x12 pixel-snapped optical column aligned with group headings.
     let ppp = ui.ctx().pixels_per_point();
     let icon_cx = snap_to_pixel(item_rect.min.x + SIDEBAR_INSET_X + NAV_ICON_BOX * 0.5, ppp);

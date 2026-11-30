@@ -97,6 +97,10 @@ pub struct EditorPalette {
     pub whitespace_ink: Color32,
     /// Status/panel border (`line.border`).
     pub border: Color32,
+    /// Airy outer stage backdrop behind 12px rounded island cards (`#F2F4F8` Light / soft dark slate).
+    pub stage_bg: Color32,
+    /// Search-Studio-matched elevated card header tint (`#F8F9FC` Light / lifted dark slate).
+    pub island_header_bg: Color32,
     /// Surface chrome for bars (`surface.chrome`).
     pub chrome_bg: Color32,
     /// Distinct pill hover fill over chrome surfaces (TitleBar & Status Bar).
@@ -215,10 +219,22 @@ impl EditorPalette {
         let row_alpha = if is_dark { 0.16 } else { 0.14 };
         let emph_alpha = if is_dark { 0.34 } else { 0.30 };
 
-        let chrome_bg = to_color32(c.surface.chrome);
+        let raw_chrome = to_color32(c.surface.chrome);
         let raised_bg = to_color32(c.surface.raised);
         let text_normal = to_color32(c.text.normal);
-        let chrome_hover_bg = blend_rgb(chrome_bg, text_normal, if is_dark { 0.11 } else { 0.08 });
+        let editor_bg = to_opaque_color32(bg_rgba, bg_rgba);
+        let raw_gutter = to_opaque_color32(c.surface.panel, bg_rgba);
+        let raw_border = to_color32(c.line.border);
+        let raw_gutter_divider = to_color32(c.line.divider);
+
+        // Preserve strict crisp separation in High Contrast themes (where border luminance sits far
+        // from chrome), while lifting standard Light/Dark chrome into Search Studio's airy cool-alabaster
+        // / soft-slate surface grammar (shedding heavy flat IDE chrome).
+        let border_delta = (i16::from(raw_border.r()) - i16::from(raw_chrome.r())).abs()
+            + (i16::from(raw_border.g()) - i16::from(raw_chrome.g())).abs()
+            + (i16::from(raw_border.b()) - i16::from(raw_chrome.b())).abs();
+        let is_high_contrast = border_delta > 260;
+
         let card_bg = if is_dark { Color32::from_rgb(raised_bg.r(), raised_bg.g(), raised_bg.b()) } else { Color32::WHITE };
         let card_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(225, 228, 234) };
         let card_row_hover_bg = if is_dark { blend_rgb(raised_bg, text_normal, 0.11) } else { Color32::from_rgb(239, 241, 245) };
@@ -226,6 +242,44 @@ impl EditorPalette {
         let control_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.08) } else { Color32::from_rgb(242, 244, 247) };
         let control_hover_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(233, 236, 241) };
         let control_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.16) } else { Color32::from_rgb(220, 224, 231) };
+
+        let stage_bg = if is_high_contrast {
+            raw_chrome
+        } else if is_dark {
+            blend_rgb(raw_chrome, Color32::from_rgb(20, 22, 27), 0.25)
+        } else {
+            blend_rgb(raw_chrome, Color32::from_rgb(243, 245, 249), 0.32)
+        };
+        let island_header_bg = if is_high_contrast {
+            raw_chrome
+        } else if is_dark {
+            blend_rgb(card_bg, Color32::WHITE, 0.03)
+        } else {
+            Color32::from_rgb(248, 249, 252)
+        };
+        let chrome_bg = stage_bg;
+        let gutter_bg = if is_high_contrast {
+            raw_gutter
+        } else if is_dark {
+            blend_rgb(raw_gutter, editor_bg, 0.35)
+        } else {
+            blend_rgb(raw_gutter, Color32::from_rgb(250, 251, 253), 0.72)
+        };
+        let border = if is_high_contrast {
+            raw_border
+        } else if is_dark {
+            blend_rgb(raw_border, card_divider, 0.55)
+        } else {
+            blend_rgb(raw_border, card_divider, 0.76)
+        };
+        let gutter_divider = if is_high_contrast {
+            raw_gutter_divider
+        } else if is_dark {
+            blend_rgb(raw_gutter_divider, card_divider, 0.45)
+        } else {
+            blend_rgb(raw_gutter_divider, card_divider, 0.65)
+        };
+        let chrome_hover_bg = blend_rgb(chrome_bg, text_normal, if is_dark { 0.11 } else { 0.065 });
 
         // Default UI chrome accent is Deep Indigo (`#2B458F`), softened slightly on dark surfaces
         // for crisp luminance balance while preserving full WCAG AA contrast for white foreground ink.
@@ -245,12 +299,19 @@ impl EditorPalette {
         let accent_on_solid = contrast_ink_on(accent_solid);
         let accent_on_solid_muted = blend_rgb(accent_solid, accent_on_solid, 0.72);
         let menu_hover_bg = if is_dark { blend_rgb(raised_bg, text_normal, 0.11) } else { Color32::from_rgb(238, 240, 244) };
+        let accent_soft = if is_high_contrast {
+            to_color32(c.accent.soft)
+        } else if is_dark {
+            blend_rgb(raised_bg, accent_solid, 0.20)
+        } else {
+            blend_rgb(Color32::WHITE, accent_solid, 0.10)
+        };
 
         Self {
             is_dark,
-            editor_bg: to_opaque_color32(bg_rgba, bg_rgba),
-            gutter_bg: to_opaque_color32(c.surface.panel, bg_rgba),
-            gutter_divider: to_color32(c.line.divider),
+            editor_bg,
+            gutter_bg,
+            gutter_divider,
             gutter_text: to_color32(c.text.faint),
             gutter_active_text: to_color32(c.text.normal),
             current_line_bg: to_color32(c.state.stripe),
@@ -262,7 +323,9 @@ impl EditorPalette {
             accent_on_solid,
             accent_on_solid_muted,
             whitespace_ink: to_color32(c.text.faint),
-            border: to_color32(c.line.border),
+            border,
+            stage_bg,
+            island_header_bg,
             chrome_bg,
             chrome_hover_bg,
             raised_bg,
@@ -278,7 +341,7 @@ impl EditorPalette {
             text_normal,
             text_muted: to_color32(c.text.muted),
             accent_text: to_color32(c.accent.text),
-            accent_soft: to_color32(c.accent.soft),
+            accent_soft,
             warn_bg: to_color32(c.status.warn.bg),
             warn_fg: to_color32(c.status.warn.fg),
             diff_add_bg: blend(c.status.good.fg, row_alpha),
@@ -321,29 +384,28 @@ impl EditorPalette {
         visuals.override_text_color = Some(self.text_normal);
         visuals.selection.bg_fill = self.selection_bg;
         visuals.selection.stroke = Stroke::new(1.0, self.caret);
-        // Scrollbar and raw egui widget handles need opaque theme-derived tones so resting,
-        // hovered, and dragged states stay crisp in both Light and Dark themes.
-        let scroll_inactive = opaque_blend(self.text_muted, self.editor_bg, if self.is_dark { 0.36 } else { 0.34 });
-        let scroll_hovered_base = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.56 } else { 0.50 });
-        let scroll_hovered = blend_rgb(scroll_hovered_base, self.accent_solid, 0.14);
-        let scroll_active_base = opaque_blend(self.text_normal, self.editor_bg, if self.is_dark { 0.68 } else { 0.62 });
-        let scroll_active = blend_rgb(scroll_active_base, self.accent_solid, 0.38);
-        let scroll_pill_radius = egui::CornerRadius::same(6);
+        // Scrollbar thumbs follow Search Studio's whisper-light floating pill grammar: borderless,
+        // soft cool resting tint, subtle indigo hover glow, zero rectangular track box.
+        let scroll_inactive = opaque_blend(self.text_muted, self.editor_bg, if self.is_dark { 0.25 } else { 0.22 });
+        let scroll_hovered_base = opaque_blend(self.text_muted, self.editor_bg, if self.is_dark { 0.45 } else { 0.42 });
+        let scroll_hovered = blend_rgb(scroll_hovered_base, self.accent_solid, 0.24);
+        let scroll_active = blend_rgb(self.accent_solid, self.text_normal, if self.is_dark { 0.10 } else { 0.06 });
+        let scroll_pill_radius = egui::CornerRadius::same(8);
 
-        visuals.widgets.noninteractive.bg_fill = self.chrome_bg;
+        visuals.widgets.noninteractive.bg_fill = self.stage_bg;
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_normal);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.gutter_divider);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.card_divider);
         visuals.widgets.inactive.bg_fill = scroll_inactive;
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_normal);
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
+        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         visuals.widgets.inactive.corner_radius = scroll_pill_radius;
         visuals.widgets.hovered.bg_fill = scroll_hovered;
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_normal);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, scroll_hovered);
+        visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         visuals.widgets.hovered.corner_radius = scroll_pill_radius;
         visuals.widgets.active.bg_fill = scroll_active;
         visuals.widgets.active.fg_stroke = Stroke::new(1.0, self.text_normal);
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, self.caret);
+        visuals.widgets.active.bg_stroke = Stroke::NONE;
         visuals.widgets.active.corner_radius = scroll_pill_radius;
         ctx.set_visuals(visuals);
 
@@ -355,27 +417,27 @@ impl EditorPalette {
         }
     }
 
-    /// Refined overlay scrollbar geometry and opacity shared by vertical and horizontal scrollbars.
+    /// Refined Search-Studio-matched overlay floating pill scrollbar geometry.
     ///
-    /// Uses `foreground_color = false` so handles respect the theme-blended `bg_fill` tokens
-    /// rather than harsh pure-black/white `fg_stroke`, keeps a legible 5px resting thumb, and
-    /// provides a generous 13px hover trigger zone & expanded drag target.
+    /// Keeps a whisper-thin 4.5px resting pill inset 5px from 12px card borders (never clipping
+    /// rounded island corners), with transparent background track (`0.0` opacity) and smooth 9px
+    /// hover expansion.
     #[must_use]
     pub fn scrollbar_style() -> egui::style::ScrollStyle {
         egui::style::ScrollStyle {
             floating: true,
-            bar_width: 13.0,
+            bar_width: 9.0,
             handle_min_length: 36.0,
             bar_inner_margin: 3.0,
-            bar_outer_margin: 2.0,
-            floating_width: 5.0,
+            bar_outer_margin: 5.0,
+            floating_width: 4.5,
             floating_allocated_width: 0.0,
             foreground_color: false,
             dormant_background_opacity: 0.0,
-            active_background_opacity: 0.08,
-            interact_background_opacity: 0.45,
-            dormant_handle_opacity: 0.48,
-            active_handle_opacity: 0.72,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            dormant_handle_opacity: 0.58,
+            active_handle_opacity: 0.88,
             interact_handle_opacity: 1.0,
             ..egui::style::ScrollStyle::floating()
         }

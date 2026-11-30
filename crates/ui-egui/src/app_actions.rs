@@ -227,7 +227,13 @@ impl TextCraftApp {
             MenuAction::ToggleMarkdownPreview => {
                 if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
                     let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                    let next = if md.mode_for(doc_id) == MarkdownViewMode::Split { MarkdownViewMode::Source } else { MarkdownViewMode::Split };
+                    let next = if self.prefs.workbench_tier == WorkbenchTier::Minimal {
+                        if md.mode_for(doc_id) == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live }
+                    } else if md.mode_for(doc_id) == MarkdownViewMode::Split {
+                        MarkdownViewMode::Source
+                    } else {
+                        MarkdownViewMode::Split
+                    };
                     md.set_mode_for(doc_id, next);
                 }
             }
@@ -883,13 +889,32 @@ impl TextCraftApp {
                 self.prefs.auto_check_updates = on;
                 self.settings_dirty = true;
             }
-            SettingsAction::CheckForUpdatesNow => self.updater.check_now_interactive(ctx, &mut self.notifications),
+            SettingsAction::SetUpdateDownloadThreads(threads) => {
+                self.prefs.update_download_threads = threads.clamp(1, 8);
+                self.sync_updater_prefs();
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetUpdateIncludePrereleases(on) => {
+                self.prefs.update_include_prereleases = on;
+                self.sync_updater_prefs();
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetUpdateMirrorPrefix(prefix) => {
+                self.prefs.update_mirror_prefix = prefix.trim().to_owned();
+                self.sync_updater_prefs();
+                self.settings_dirty = true;
+            }
+            SettingsAction::CheckForUpdatesNow => {
+                self.sync_updater_prefs();
+                self.updater.check_now_interactive(ctx, &mut self.notifications);
+            }
             SettingsAction::ResetAllSettings => {
                 let defaults = PersistedSettings::default();
                 let default_density = defaults.density();
                 self.editor_config = defaults.to_editor_config();
                 self.editor_config.font_revision = self.editor_config.font_revision.wrapping_add(1);
                 self.prefs = defaults.prefs;
+                self.sync_updater_prefs();
                 self.set_workbench_tier(self.prefs.workbench_tier);
                 self.keymap = defaults.keymap;
                 self.split.sync_scroll = self.prefs.sync_scroll;

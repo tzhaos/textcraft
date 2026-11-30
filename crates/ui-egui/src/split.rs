@@ -6,12 +6,10 @@
 //! or a target group's center/tab-bar merge zone; dropping into another group automatically
 //! collapses an emptied source group to cancel split cleanly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use craft_behavior::{Cursor, CursorIcon, CursorPriority, EditEvent, SelectionChange, keyed};
-use craft_ui::contract::{CollectionEvent, ReorderRule, RowPreview, ShowCollection as _};
-use craft_ui::tabs::{Tab, TabStrip};
-use egui::{Align2, Area, Color32, FontId, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority};
+use egui::{Align2, Area, Color32, FontId, Order, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2};
 use textcraft_engine::{Document, DocumentId};
 use textcraft_search::MatchSpan;
 
@@ -20,15 +18,15 @@ use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighligh
 use crate::editor_view::{EditorAction, EditorConfig, EditorFrame, EditorViewState, show_editor_view};
 use crate::i18n::tr;
 use crate::icons::{LucideIcon, paint_lucide_icon};
-use crate::palette::EditorPalette;
+use crate::palette::{EditorPalette, blend_rgb};
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSnapshot, show_settings_view};
 use crate::toolbar::ToolbarEvent;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed, show_codex_tooltip_rect};
 use crate::ui_kit::{UiRadius, paint_down_chevron, paint_smooth_rounded_rect};
 
 const SPLITTER_HIT_THICKNESS: f32 = 6.0;
-/// Height of every split pane's tab strip header row in logical points.
-pub const TAB_BAR_HEIGHT: f32 = 32.0;
+/// Height of every split pane's Search-Studio-styled pill tab header row in logical points.
+pub const TAB_BAR_HEIGHT: f32 = 36.0;
 const MIN_SPLIT_RATIO: f32 = 0.18;
 const MAX_SPLIT_RATIO: f32 = 0.82;
 const DRAG_TEAR_THRESHOLD_Y: f32 = 18.0;
@@ -213,6 +211,7 @@ pub struct SplitWorkspace {
     root: SplitNode,
     active_pane: PaneId,
     panes: HashMap<PaneId, PaneState>,
+    pinned_tabs: HashSet<DocumentId>,
     next_id: u64,
     drag: Option<ActiveTabDrag>,
     /// When `true`, scrolling one pane propagates its vertical delta to all other panes.
@@ -228,7 +227,56 @@ impl SplitWorkspace {
         let first = PaneId(1);
         let mut panes = HashMap::new();
         panes.insert(first, PaneState::new(initial_tabs, active_doc));
-        Self { root: SplitNode::Leaf(first), active_pane: first, panes, next_id: 2, drag: None, sync_scroll: false, drag_to_split: true }
+        Self {
+            root: SplitNode::Leaf(first),
+            active_pane: first,
+            panes,
+            pinned_tabs: HashSet::new(),
+            next_id: 2,
+            drag: None,
+            sync_scroll: false,
+            drag_to_split: true,
+        }
+    }
+
+    /// Returns `true` when `doc_id` is pinned to the leading edge of tab strips.
+    #[must_use]
+    pub fn is_pinned(&self, doc_id: DocumentId) -> bool {
+        self.pinned_tabs.contains(&doc_id)
+    }
+
+    /// Sets whether `doc_id` is pinned and re-partitions all pane tab lists so pinned tabs always
+    /// remain cleanly grouped on the left.
+    pub fn set_pinned(&mut self, doc_id: DocumentId, pinned: bool) {
+        if pinned {
+            self.pinned_tabs.insert(doc_id);
+        } else {
+            self.pinned_tabs.remove(&doc_id);
+        }
+        self.normalize_pinned_order();
+    }
+
+    /// Toggles the pinned state of `doc_id` and returns its new pinned state.
+    pub fn toggle_pin(&mut self, doc_id: DocumentId) -> bool {
+        let next = !self.pinned_tabs.contains(&doc_id);
+        self.set_pinned(doc_id, next);
+        next
+    }
+
+    fn normalize_pinned_order(&mut self) {
+        for pane in self.panes.values_mut() {
+            let mut pinned = Vec::new();
+            let mut regular = Vec::new();
+            for &id in &pane.tabs {
+                if self.pinned_tabs.contains(&id) {
+                    pinned.push(id);
+                } else {
+                    regular.push(id);
+                }
+            }
+            pinned.extend(regular);
+            pane.tabs = pinned;
+        }
     }
 
     /// Number of currently open split groups (`>= 1`).
@@ -249,10 +297,24 @@ impl SplitWorkspace {
         self.active_pane
     }
 
+    /// Returns the primary (first/leading) leaf [`PaneId`] whose tab strip lives in the top TitleBar.
+    #[must_use]
+    pub fn primary_pane(&self) -> PaneId {
+        let mut leaves = Vec::new();
+        self.root.collect_leaves(&mut leaves);
+        leaves.first().copied().unwrap_or(self.active_pane)
+    }
+
     /// Returns the [`DocumentId`] currently active in the focused pane.
     #[must_use]
     pub fn active_doc_id(&self) -> Option<DocumentId> {
         self.panes.get(&self.active_pane).map(|p| p.active_doc)
+    }
+
+    /// Read-only access to the active pane's [`EditorViewState`].
+    #[must_use]
+    pub fn active_editor(&self) -> Option<&EditorViewState> {
+        self.panes.get(&self.active_pane).map(|p| &p.editor)
     }
 
     /// Mutable access to the active pane's [`EditorViewState`].
@@ -418,6 +480,7 @@ impl SplitWorkspace {
     /// Reconciles every split group's tab list against the engine's authoritative open `valid_ids`.
     /// Removes closed tabs, collapses emptied non-last groups, and ensures all valid docs exist in at least one group.
     pub fn reconcile_documents(&mut self, valid_ids: &[DocumentId], fallback: DocumentId) {
+        self.pinned_tabs.retain(|id| *id == SETTINGS_DOC_ID || valid_ids.contains(id));
         let pane_ids: Vec<PaneId> = self.panes.keys().copied().collect();
         let mut empty_panes = Vec::new();
         for pid in pane_ids {
@@ -471,6 +534,8 @@ pub enum SplitUiEvent {
     SelectTab { pane: PaneId, doc_id: DocumentId },
     /// User requested closing a tab inside `pane`.
     CloseTab { pane: PaneId, doc_id: DocumentId },
+    /// User toggled the pinned state of a tab directly from its pin icon.
+    TogglePinTab(DocumentId),
     /// User clicked `+` or double-clicked empty space in `pane`'s tab bar.
     NewTabInPane(PaneId),
     /// User triggered a right-click action on a tab inside `pane`.
@@ -516,7 +581,10 @@ struct LeafGeometry {
 
 struct RenderPass<'a> {
     panes: &'a mut HashMap<PaneId, PaneState>,
+    pinned_tabs: &'a HashSet<DocumentId>,
     active_pane: PaneId,
+    primary_pane: PaneId,
+    primary_tab_bar_rect: Option<Rect>,
     is_split: bool,
     ctx: &'a SplitRenderContext<'a>,
     doc_index: HashMap<DocumentId, usize>,
@@ -525,6 +593,8 @@ struct RenderPass<'a> {
     geometries: Vec<LeafGeometry>,
     drag_start: Option<ActiveTabDrag>,
 }
+
+const PRIMARY_TAB_BAR_RECT_KEY: &str = "textcraft_primary_tab_bar_rect";
 
 /// Renders the entire tab-strip-level split workspace and interactive drag-to-split hover overlay.
 pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &SplitRenderContext<'_>) -> Vec<SplitUiEvent> {
@@ -535,12 +605,17 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
     }
 
     let active_pane = workspace.active_pane;
+    let primary_pane = workspace.primary_pane();
+    let primary_tab_bar_rect = ui.ctx().data(|d| d.get_temp::<Rect>(egui::Id::NULL.with(PRIMARY_TAB_BAR_RECT_KEY)));
     let is_split = workspace.is_split();
     let doc_index: HashMap<DocumentId, usize> = ctx.documents.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
     let mut root = std::mem::replace(&mut workspace.root, SplitNode::Leaf(active_pane));
     let mut pass = RenderPass {
         panes: &mut workspace.panes,
+        pinned_tabs: &workspace.pinned_tabs,
         active_pane,
+        primary_pane,
+        primary_tab_bar_rect,
         is_split,
         ctx,
         doc_index,
@@ -583,19 +658,26 @@ pub fn show_split_workspace(ui: &mut Ui, workspace: &mut SplitWorkspace, ctx: &S
     events
 }
 
-/// Renders ONLY the active pane's Tab Bar (used when single-canvas Live WYSIWYG or unified
-/// single-pane Markdown Split Preview owns the body below the full-width tab strip).
-pub fn show_active_tab_bar_only(ui: &mut Ui, tab_bar_rect: Rect, workspace: &mut SplitWorkspace, ctx: &SplitRenderContext<'_>) -> Vec<SplitUiEvent> {
-    if ui.is_sizing_pass() {
-        let _ = ui.allocate_rect(tab_bar_rect, Sense::hover());
-        return Vec::new();
-    }
+/// Renders the primary pane's Pill Tab Bar compactly inline inside the top window TitleBar,
+/// allocating only the natural width of its tabs + `+` + switcher (capped at `max_width`) so the
+/// remaining top bar stays free for native window dragging and caption buttons.
+pub fn show_primary_tab_bar_in_titlebar(
+    ui: &mut Ui,
+    max_width: f32,
+    bar_height: f32,
+    workspace: &mut SplitWorkspace,
+    ctx: &SplitRenderContext<'_>,
+) -> Vec<SplitUiEvent> {
+    let primary_pane = workspace.primary_pane();
     let active_pane = workspace.active_pane;
     let is_split = workspace.is_split();
     let doc_index: HashMap<DocumentId, usize> = ctx.documents.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
     let mut pass = RenderPass {
         panes: &mut workspace.panes,
+        pinned_tabs: &workspace.pinned_tabs,
         active_pane,
+        primary_pane,
+        primary_tab_bar_rect: None,
         is_split,
         ctx,
         doc_index,
@@ -604,12 +686,35 @@ pub fn show_active_tab_bar_only(ui: &mut Ui, tab_bar_rect: Rect, workspace: &mut
         geometries: Vec::new(),
         drag_start: None,
     };
-    render_pane_tab_bar(ui, tab_bar_rect, active_pane, &mut pass);
+
+    let tab_ids = pass.panes.get(&primary_pane).map(|p| p.tabs.clone()).unwrap_or_default();
+    let entries = collect_tab_entries(&tab_ids, &pass);
+    let show_switcher = entries.len() > 1;
+    let pinned_count = entries.iter().filter(|e| e.pinned).count();
+    let tab_widths = compute_pill_tab_widths(ui, &entries, (max_width - 72.0).max(110.0));
+    let tabs_sum: f32 = tab_widths.iter().sum();
+    let gaps = entries.len().saturating_sub(1) as f32 * 4.0;
+    let pin_sep = if pinned_count > 0 && pinned_count < entries.len() { 11.0 } else { 0.0 };
+    let trailing_controls = 34.0 + if show_switcher { 28.0 } else { 0.0 };
+    let desired_w = (tabs_sum + gaps + pin_sep + trailing_controls + 12.0).clamp(120.0, max_width.max(120.0));
+
+    let (tab_bar_rect, _) = ui.allocate_exact_size(Vec2::new(desired_w, bar_height), Sense::hover());
+    if ui.is_sizing_pass() {
+        return Vec::new();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with(PRIMARY_TAB_BAR_RECT_KEY), tab_bar_rect));
+    render_pane_tab_bar(ui, tab_bar_rect, primary_pane, true, &mut pass);
+    if workspace.drag_to_split
+        && workspace.drag.is_none()
+        && let Some(started) = pass.drag_start
+    {
+        workspace.drag = Some(started);
+    }
     pass.events
 }
 
 /// Renders ONLY the active pane's editor body inside `editor_rect` (used by unified single-pane
-/// Markdown Split Preview so Source Editor and Live Preview sit evenly beneath one shared Tab Bar).
+/// Markdown Split Preview so Source Editor and Live Preview sit evenly beneath the shared top Tab Bar).
 pub fn show_active_editor_body_only(
     ui: &mut Ui,
     editor_rect: Rect,
@@ -621,11 +726,15 @@ pub fn show_active_editor_body_only(
         return Vec::new();
     }
     let active_pane = workspace.active_pane;
+    let primary_pane = workspace.primary_pane();
     let is_split = workspace.is_split();
     let doc_index: HashMap<DocumentId, usize> = ctx.documents.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
     let mut pass = RenderPass {
         panes: &mut workspace.panes,
+        pinned_tabs: &workspace.pinned_tabs,
         active_pane,
+        primary_pane,
+        primary_tab_bar_rect: None,
         is_split,
         ctx,
         doc_index,
@@ -815,17 +924,17 @@ fn handle_splitter(ui: &mut Ui, split_id: u64, axis: SplitAxis, parent_rect: Rec
         craft_ui::runtime::cursor::request(ui.ctx(), Cursor::System(icon), CursorPriority::Hover);
     }
 
+    // Crisp 1px internal divider separating flush split panes inside the unified rounded sheet;
+    // widens to a 2px accent line on hover/drag.
     let painter = ui.painter();
-    painter.rect_filled(divider_rect, 0.0, palette.chrome_bg);
-    let line_color = if active { palette.caret } else { palette.border };
-    let stroke = Stroke::new(if active { 2.0 } else { 1.0 }, line_color);
+    let stroke = if active { Stroke::new(2.0, palette.accent_solid) } else { Stroke::new(1.0, palette.card_divider) };
     match axis {
         SplitAxis::Horizontal => {
-            let x = divider_rect.center().x;
+            let x = divider_rect.center().x.round();
             painter.line_segment([Pos2::new(x, divider_rect.min.y), Pos2::new(x, divider_rect.max.y)], stroke);
         }
         SplitAxis::Vertical => {
-            let y = divider_rect.center().y;
+            let y = divider_rect.center().y.round();
             painter.line_segment([Pos2::new(divider_rect.min.x, y), Pos2::new(divider_rect.max.x, y)], stroke);
         }
     }
@@ -836,16 +945,37 @@ struct GroupTabEntry {
     title: String,
     modified: bool,
     read_only: bool,
+    pinned: bool,
     tooltip: Option<String>,
     shortcut: Option<&'static str>,
 }
 
+const SUB_TAB_BAR_HEIGHT: f32 = 34.0;
+
 fn render_leaf_pane(ui: &mut Ui, rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
-    let tab_bar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + TAB_BAR_HEIGHT).min(rect.max.y)));
+    let palette = pass.ctx.palette;
+    let body_fill = if pass.panes.get(&pane_id).is_some_and(|p| p.active_doc == SETTINGS_DOC_ID) { palette.card_bg } else { palette.editor_bg };
+    ui.painter().rect_filled(rect, 0.0, body_fill);
+
+    if pane_id == pass.primary_pane {
+        // Primary pane's tab strip already lives at the very top of the unified sheet (TitleBar).
+        let tab_bar_rect = pass.primary_tab_bar_rect.unwrap_or(Rect::NOTHING);
+        pass.geometries.push(LeafGeometry { pane_id, full_rect: rect, tab_bar_rect, editor_rect: rect });
+        render_leaf_body(ui, rect, pane_id, pass);
+        return;
+    }
+
+    // Secondary split pane: sleek flush sub-tab strip directly at the top of its own region.
+    let tab_bar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + SUB_TAB_BAR_HEIGHT).min(rect.max.y)));
+    ui.painter().rect_filled(tab_bar_rect, 0.0, palette.island_header_bg);
+    ui.painter().line_segment(
+        [Pos2::new(tab_bar_rect.min.x, tab_bar_rect.max.y - 0.5), Pos2::new(tab_bar_rect.max.x, tab_bar_rect.max.y - 0.5)],
+        Stroke::new(1.0, palette.card_divider),
+    );
     let editor_rect = Rect::from_min_max(Pos2::new(rect.min.x, tab_bar_rect.max.y), rect.max);
     pass.geometries.push(LeafGeometry { pane_id, full_rect: rect, tab_bar_rect, editor_rect });
 
-    render_pane_tab_bar(ui, tab_bar_rect, pane_id, pass);
+    render_pane_tab_bar(ui, tab_bar_rect, pane_id, false, pass);
     render_leaf_body(ui, editor_rect, pane_id, pass);
 }
 
@@ -985,29 +1115,182 @@ fn render_open_tabs_switcher(
     show_dropdown_popup(ui.ctx(), &cfg, &tab_entries, palette)
 }
 
-fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &mut RenderPass<'_>) {
+fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, in_titlebar: bool, pass: &mut RenderPass<'_>) {
     let Some((tab_ids, active_doc, saved_ctx_target)) = pass.panes.get(&pane_id).map(|p| (p.tabs.clone(), p.active_doc, p.tab_context_target)) else {
         return;
     };
     let is_active_pane = pane_id == pass.active_pane;
     let palette = pass.ctx.palette;
 
-    let painter = ui.painter();
-    painter.rect_filled(tab_bar_rect, 0.0, palette.chrome_bg);
-    painter.line_segment(
-        [Pos2::new(tab_bar_rect.min.x, tab_bar_rect.max.y - 0.5), Pos2::new(tab_bar_rect.max.x, tab_bar_rect.max.y - 0.5)],
-        Stroke::new(1.0, palette.border),
+    let entries = collect_tab_entries(&tab_ids, pass);
+    let show_switcher = entries.len() > 1;
+    let right_controls_total = if show_switcher { 30.0 } else { 4.0 };
+    let left_pad = if in_titlebar { 4.0 } else { 6.0 };
+    let strip_rect = Rect::from_min_max(
+        Pos2::new(tab_bar_rect.min.x + left_pad, tab_bar_rect.min.y),
+        Pos2::new((tab_bar_rect.max.x - right_controls_total).max(tab_bar_rect.min.x + 48.0), tab_bar_rect.max.y),
     );
 
-    let entries: Vec<GroupTabEntry> = tab_ids
+    let mut new_tab_clicked = false;
+    let mut tab_rects: Vec<(DocumentId, Rect)> = Vec::with_capacity(entries.len());
+    let mut ctx_target = saved_ctx_target;
+    let mut tab_ctx_trigger: Option<Pos2> = None;
+    let mut bar_ctx_trigger: Option<Pos2> = None;
+    let mut hovered_tab: Option<(DocumentId, Rect)> = None;
+    let mut reorder_req: Option<(DocumentId, Option<DocumentId>)> = None;
+
+    let tab_widths = compute_pill_tab_widths(ui, &entries, (strip_rect.width() - 34.0).max(80.0));
+    let pinned_count = entries.iter().filter(|e| e.pinned).count();
+
+    let _ = ui.scope_builder(UiBuilder::new().max_rect(strip_rect).id_salt(("textcraft_pill_tabs", pane_id.0)), |ui| {
+        ui.set_clip_rect(strip_rect);
+        ScrollArea::horizontal()
+            .id_salt(("textcraft_pill_tabs_scroll", pane_id.0))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (idx, entry) in entries.iter().enumerate() {
+                        if idx == pinned_count && pinned_count > 0 {
+                            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(7.0, 22.0), Sense::hover());
+                            let x = sep_rect.center().x.round();
+                            ui.painter().line_segment(
+                                [Pos2::new(x, sep_rect.min.y + 3.0), Pos2::new(x, sep_rect.max.y - 3.0)],
+                                Stroke::new(1.0, palette.card_divider),
+                            );
+                        }
+                        let w = tab_widths.get(idx).copied().unwrap_or(128.0);
+                        let is_active = entry.id == active_doc;
+                        let pill_out = paint_pill_tab(ui, pane_id, entry, w, is_active, is_active_pane || !pass.is_split, palette);
+                        tab_rects.push((entry.id, pill_out.rect));
+                        if pill_out.hovered {
+                            hovered_tab = Some((entry.id, pill_out.rect));
+                        }
+                        if pill_out.toggle_pin {
+                            pass.events.push(SplitUiEvent::TogglePinTab(entry.id));
+                        } else if pill_out.closed {
+                            pass.events.push(SplitUiEvent::CloseTab { pane: pane_id, doc_id: entry.id });
+                        } else if pill_out.selected {
+                            pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: entry.id });
+                        }
+                        if let Some(pos) = pill_out.right_clicked {
+                            ctx_target = Some(entry.id);
+                            tab_ctx_trigger = Some(pos);
+                        }
+                        if let Some(origin) = pill_out.drag_started {
+                            pass.drag_start = Some(ActiveTabDrag { source_pane: pane_id, doc_id: entry.id, origin, torn_out: false });
+                        }
+                    }
+
+                    // Inline `+` New Tab pill right after the last tab.
+                    let (plus_rect, plus_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                    plus_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("New Tab")));
+                    if plus_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        paint_smooth_rounded_rect(ui.painter(), plus_rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
+                    }
+                    let ink = if plus_resp.hovered() { palette.text_normal } else { palette.text_muted };
+                    paint_lucide_icon(ui.ctx(), ui.painter(), plus_rect.center(), 14.0, LucideIcon::Plus, ink);
+                    show_codex_tooltip_placed(ui, &plus_resp, tr("New Tab"), Some("Ctrl+N"), TooltipPlacement::Below, palette);
+                    if plus_resp.clicked() {
+                        new_tab_clicked = true;
+                    }
+                });
+            });
+    });
+
+    // Empty-strip double-click opens a new tab; right-click opens the tab bar menu (sub-tab bars only,
+    // since the top TitleBar owns empty-space window dragging).
+    let empty_left = tab_rects.last().map_or(strip_rect.min.x, |(_, r)| r.max.x + 32.0).min(strip_rect.max.x);
+    if !in_titlebar && strip_rect.max.x - empty_left > 8.0 {
+        let empty_rect = Rect::from_min_max(Pos2::new(empty_left, tab_bar_rect.min.y), Pos2::new(strip_rect.max.x, tab_bar_rect.max.y));
+        let empty_resp = ui.interact(empty_rect, ui.make_persistent_id(("textcraft_tabbar_empty", pane_id.0)), Sense::click());
+        if empty_resp.double_clicked() {
+            new_tab_clicked = true;
+        } else if empty_resp.secondary_clicked() {
+            ctx_target = None;
+            bar_ctx_trigger = ui.ctx().pointer_latest_pos().or(Some(empty_rect.center()));
+        }
+    }
+
+    // Horizontal in-strip drag-to-reorder (respects pinned/unpinned partition boundary).
+    if let Some(drag) = pass.drag_start
+        && drag.source_pane == pane_id
+        && let Some(ptr) = ui.ctx().pointer_interact_pos()
+        && tab_bar_rect.contains(ptr)
+    {
+        let drag_pinned = pass.pinned_tabs.contains(&drag.doc_id);
+        for &(other_id, other_rect) in &tab_rects {
+            if other_id != drag.doc_id && pass.pinned_tabs.contains(&other_id) == drag_pinned && other_rect.contains(ptr) {
+                let before =
+                    if ptr.x < other_rect.center().x { Some(other_id) } else { tab_ids.iter().skip_while(|&&id| id != other_id).nth(1).copied() };
+                reorder_req = Some((drag.doc_id, before));
+                break;
+            }
+        }
+    }
+    if let Some((doc_id, before)) = reorder_req
+        && let Some(pane) = pass.panes.get_mut(&pane_id)
+    {
+        pane.reorder_tab(doc_id, before);
+    }
+
+    // Show Codex dark pill tooltip on hovered tab (full path or Settings shortcut).
+    if pass.drag_start.is_none()
+        && let Some((doc_id, tab_rect)) = hovered_tab
+        && let Some(entry) = entries.iter().find(|e| e.id == doc_id)
+        && let Some(tip) = &entry.tooltip
+    {
+        let tip_id = ui.make_persistent_id(("textcraft_tab_tooltip", pane_id.0, doc_id.0));
+        show_codex_tooltip_rect(ui, tip_id, tab_rect, tip, entry.shortcut, TooltipPlacement::Below, palette);
+    }
+
+    // Searchable Open Tabs quick switcher (`▾`) anchored cleanly at the right edge of the header.
+    if show_switcher && let Some(picked_doc) = render_open_tabs_switcher(ui, tab_bar_rect, pane_id, &entries, active_doc, palette) {
+        pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: picked_doc });
+    }
+
+    if new_tab_clicked {
+        pass.events.push(SplitUiEvent::NewTabInPane(pane_id));
+    }
+
+    if let Some(pane) = pass.panes.get_mut(&pane_id) {
+        pane.tab_context_target = ctx_target;
+    }
+
+    if let Some(target_id) = ctx_target
+        && let Some(pos_in_group) = tab_ids.iter().position(|&id| id == target_id)
+        && let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == target_id)
+    {
+        let info = TabContextInfo {
+            doc_id: target_id,
+            is_active: pass.ctx.search_doc_id == Some(target_id),
+            is_pinned: pass.pinned_tabs.contains(&target_id),
+            has_path: doc.path.is_some(),
+            read_only: doc.read_only,
+            has_others: pass.ctx.documents.len() > 1,
+            has_tabs_to_right: pos_in_group + 1 < tab_ids.len(),
+        };
+        if let Some(action) = show_tab_context_menu(ui, tab_ctx_trigger, &info, palette) {
+            pass.events.push(SplitUiEvent::TabContext { pane: pane_id, action });
+        }
+    } else if let Some(action) = show_tab_bar_context_menu(ui, bar_ctx_trigger, palette) {
+        pass.events.push(SplitUiEvent::TabBarContext { pane: pane_id, action });
+    }
+}
+
+fn collect_tab_entries(tab_ids: &[DocumentId], pass: &RenderPass<'_>) -> Vec<GroupTabEntry> {
+    tab_ids
         .iter()
         .filter_map(|&id| {
+            let pinned = pass.pinned_tabs.contains(&id);
             if id == SETTINGS_DOC_ID {
                 return Some(GroupTabEntry {
                     id: SETTINGS_DOC_ID,
                     title: tr("Settings").to_owned(),
                     modified: false,
                     read_only: false,
+                    pinned,
                     tooltip: Some(tr("Settings").to_owned()),
                     shortcut: Some("Ctrl+,"),
                 });
@@ -1025,183 +1308,153 @@ fn render_pane_tab_bar(ui: &mut Ui, tab_bar_rect: Rect, pane_id: PaneId, pass: &
                     title: doc.title.clone(),
                     modified: doc.is_dirty(),
                     read_only: doc.read_only,
+                    pinned,
                     tooltip: tip,
                     shortcut: None,
                 }
             })
         })
-        .collect();
-    let source = keyed(&entries, |entry: &GroupTabEntry| entry.id).with_text(|entry| std::borrow::Cow::Borrowed(entry.title.as_str()));
+        .collect()
+}
 
-    let mut new_tab_clicked = false;
-    let mut strip_out = None;
-    let show_switcher = entries.len() > 1;
-    let right_controls_total = if show_switcher { 32.0 } else { 6.0 };
-    let trailing_reserve = right_controls_total + 28.0;
-    let strip_rect =
-        Rect::from_min_max(tab_bar_rect.min, Pos2::new((tab_bar_rect.max.x - trailing_reserve).max(tab_bar_rect.min.x + 48.0), tab_bar_rect.max.y));
-    let _ = ui.scope_builder(UiBuilder::new().max_rect(strip_rect).id_salt(("textcraft_pane_tabs", pane_id.0)), |ui| {
-        ui.set_clip_rect(strip_rect);
-        let mut strip =
-            TabStrip::new(format!("Documents {}", pane_id.0)).can_close(|_| true).reorder(ReorderRule::new()).drag_preview(RowPreview::None);
-        if entries.iter().any(|e| e.id == active_doc) {
-            strip = strip.shown(active_doc);
-        }
-        let out = strip.show_items(ui, &source, &mut |key, _| {
-            let Some(entry) = entries.iter().find(|e| e.id == *key) else {
-                return Tab::new("").closable(false);
-            };
-            let mut tab = Tab::new(entry.title.clone()).closable(true);
-            if entry.modified {
-                tab = tab.modified();
-            }
-            tab
-        });
-
-        // Paint a crisp 2px ArtCraft accent top bar on the active tab (unified accent_solid on
-        // active pane, muted divider on inactive split panes), plus a subtle 10px monochrome lock
-        // badge directly on any read-only tab (replacing the displaced bottom-left Read-Only tag).
-        if let Some((_, tab_rect)) = out.tab_rects.iter().find(|(id, _)| *id == active_doc) {
-            let accent = if is_active_pane || !pass.is_split { palette.accent_solid } else { palette.border };
-            let bar = Rect::from_min_size(tab_rect.min, Vec2::new(tab_rect.width(), 2.0));
-            ui.painter().rect_filled(bar, 0.0, accent);
-        }
-        for (doc_id, tab_rect) in &out.tab_rects {
-            if entries.iter().any(|e| e.id == *doc_id && e.read_only) {
-                let lock_center = Pos2::new(tab_rect.min.x + 8.5, tab_rect.center().y + 0.5);
-                let lock_color = if *doc_id == active_doc { palette.accent_text } else { palette.text_muted };
-                paint_lucide_icon(ui.ctx(), ui.painter(), lock_center, 11.5, LucideIcon::Lock, lock_color);
+fn compute_pill_tab_widths(ui: &mut Ui, entries: &[GroupTabEntry], avail_w: f32) -> Vec<f32> {
+    let font = FontId::proportional(12.5);
+    let mut ideal: Vec<f32> = Vec::with_capacity(entries.len());
+    ui.fonts_mut(|f| {
+        for e in entries {
+            let text_w = f.layout_no_wrap(e.title.clone(), font.clone(), Color32::WHITE).size().x;
+            if e.pinned {
+                ideal.push((text_w + 38.0).clamp(72.0, 142.0).round());
+            } else {
+                let lock_extra = if e.read_only { 16.0 } else { 0.0 };
+                ideal.push((text_w + 46.0 + lock_extra).clamp(112.0, 188.0).round());
             }
         }
-
-        strip_out = Some(out);
     });
+    let gap_total = entries.len().saturating_sub(1) as f32 * 4.0 + 10.0;
+    let sum: f32 = ideal.iter().sum::<f32>() + gap_total;
+    if sum <= avail_w || entries.is_empty() {
+        return ideal;
+    }
+    let scale = ((avail_w - gap_total) / (sum - gap_total).max(1.0)).clamp(0.55, 1.0);
+    entries
+        .iter()
+        .zip(ideal)
+        .map(|(e, w)| if e.pinned { (w * scale).clamp(64.0, 142.0).round() } else { (w * scale).clamp(96.0, 188.0).round() })
+        .collect()
+}
 
-    // Show Codex dark pill tooltip on hovered tab (full file path or Settings shortcut),
-    // replacing craft-ui's legacy light tooltip bubble completely.
-    if let Some(out) = strip_out.as_ref()
-        && pass.drag_start.is_none()
-        && let Some(hover_pos) = ui.ctx().pointer_hover_pos()
-        && let Some((doc_id, tab_rect)) = out.tab_rects.iter().find(|(_, r)| r.contains(hover_pos))
-        && let Some(entry) = entries.iter().find(|e| e.id == *doc_id)
-        && let Some(tip) = &entry.tooltip
-    {
-        let tip_id = ui.make_persistent_id(("textcraft_tab_tooltip", pane_id.0, doc_id.0));
-        show_codex_tooltip_rect(ui, tip_id, *tab_rect, tip, entry.shortcut, TooltipPlacement::Below, palette);
+struct TabPillOutcome {
+    rect: Rect,
+    selected: bool,
+    closed: bool,
+    toggle_pin: bool,
+    hovered: bool,
+    right_clicked: Option<Pos2>,
+    drag_started: Option<Pos2>,
+}
+
+fn paint_pill_tab(
+    ui: &mut Ui,
+    pane_id: PaneId,
+    entry: &GroupTabEntry,
+    width: f32,
+    is_active: bool,
+    pane_focused: bool,
+    palette: &EditorPalette,
+) -> TabPillOutcome {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click_and_drag());
+    let tab_hovered = resp.hovered() || ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p));
+
+    // Reserve dedicated right-aligned hit zone for Close (`×`) on unpinned tabs, or left Pin zone on pinned tabs.
+    let close_rect = (!entry.pinned).then(|| Rect::from_center_size(Pos2::new(rect.max.x - 13.0, rect.center().y), Vec2::splat(20.0)));
+    let pin_rect = entry.pinned.then(|| Rect::from_center_size(Pos2::new(rect.min.x + 14.0, rect.center().y), Vec2::splat(20.0)));
+
+    let close_resp = close_rect.map(|r| ui.interact(r, ui.make_persistent_id(("pill_tab_close", pane_id.0, entry.id.0)), Sense::click()));
+    let pin_resp = pin_rect.map(|r| ui.interact(r, ui.make_persistent_id(("pill_tab_pin", pane_id.0, entry.id.0)), Sense::click()));
+    let close_hovered = close_resp.as_ref().is_some_and(egui::Response::hovered);
+    let pin_hovered = pin_resp.as_ref().is_some_and(egui::Response::hovered);
+
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, is_active, entry.title.as_str()));
+    if tab_hovered || close_hovered || pin_hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    // Place the `+` New Tab button immediately after the last tab (like browsers / VS Code),
-    // clamped cleanly before the right-aligned pane view controls & Open Tabs switcher chevron.
-    if let Some(out) = strip_out.as_ref() {
-        let plus_clamp_right = tab_bar_rect.max.x - right_controls_total - 26.0;
-        let plus_left =
-            out.tab_rects.last().map_or(tab_bar_rect.min.x + 6.0, |(_, r)| r.max.x + 5.0).min(plus_clamp_right.max(tab_bar_rect.min.x + 4.0));
-        let plus_rect = Rect::from_center_size(Pos2::new(plus_left + 12.0, tab_bar_rect.center().y), Vec2::splat(24.0));
-        let plus_id = ui.make_persistent_id(("textcraft_new_tab_btn", pane_id.0));
-        let plus_resp = ui.interact(plus_rect, plus_id, Sense::click());
-        plus_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("New Tab")));
-        if plus_resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            paint_smooth_rounded_rect(ui.painter(), plus_rect, UiRadius::SM, palette.hover_bg, Stroke::NONE);
+    // Elevated Search-Studio pill surface: pure white card pill (Light) or lifted slate pill (Dark) when active.
+    if is_active {
+        let active_fill = if palette.is_dark { blend_rgb(palette.card_bg, Color32::WHITE, 0.08) } else { palette.card_bg };
+        let active_border = if pane_focused { palette.control_border } else { palette.card_divider };
+        if !palette.is_dark {
+            paint_smooth_rounded_rect(
+                ui.painter(),
+                rect.translate(Vec2::new(0.0, 1.0)),
+                UiRadius::CONTROL,
+                Color32::from_black_alpha(9),
+                Stroke::NONE,
+            );
         }
-        let ink = if plus_resp.hovered() { palette.text_normal } else { palette.text_muted };
-        let c = plus_rect.center();
-        let stroke = Stroke::new(1.45, ink);
-        ui.painter().line_segment([Pos2::new(c.x - 4.8, c.y), Pos2::new(c.x + 4.8, c.y)], stroke);
-        ui.painter().line_segment([Pos2::new(c.x, c.y - 4.8), Pos2::new(c.x, c.y + 4.8)], stroke);
-        show_codex_tooltip_placed(ui, &plus_resp, tr("New Tab"), Some("Ctrl+N"), TooltipPlacement::Below, palette);
-        if plus_resp.clicked() {
-            new_tab_clicked = true;
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, active_fill, Stroke::new(1.0, active_border));
+    } else if tab_hovered {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
+    }
+
+    // Left leading indicator: clickable Pin icon (pinned tab) or subtle Lock icon (read-only tab).
+    let mut text_left = rect.min.x + 10.0;
+    if let (Some(pr), Some(presp)) = (pin_rect, pin_resp.as_ref()) {
+        if pin_hovered {
+            paint_smooth_rounded_rect(ui.painter(), pr, UiRadius::SM, palette.accent_soft, Stroke::NONE);
         }
+        let pin_ink = if is_active || pin_hovered { palette.accent_text } else { palette.text_muted };
+        paint_lucide_icon(ui.ctx(), ui.painter(), pr.center(), 12.0, LucideIcon::Pin, pin_ink);
+        show_codex_tooltip_placed(ui, presp, tr("Unpin Tab"), None, TooltipPlacement::Below, palette);
+        text_left = pr.max.x + 3.0;
+    } else if entry.read_only {
+        let lock_c = Pos2::new(rect.min.x + 13.0, rect.center().y);
+        let lock_ink = if is_active { palette.accent_text } else { palette.text_muted };
+        paint_lucide_icon(ui.ctx(), ui.painter(), lock_c, 11.5, LucideIcon::Lock, lock_ink);
+        text_left = rect.min.x + 23.0;
     }
 
-    // Searchable Open Tabs quick switcher (`▾`) anchored cleanly at the right edge of the tab bar.
-    if show_switcher && let Some(picked_doc) = render_open_tabs_switcher(ui, tab_bar_rect, pane_id, &entries, active_doc, palette) {
-        pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: picked_doc });
-    }
+    // Title text cleanly clipped before right-aligned close button (or right edge on pinned tabs).
+    let text_right = close_rect.map_or(rect.max.x - 8.0, |cr| cr.min.x - 4.0);
+    let title_ink = if is_active || tab_hovered { palette.text_normal } else { palette.text_muted };
+    let display_title = if entry.pinned && entry.modified { format!("• {}", entry.title) } else { entry.title.clone() };
+    let clip = Rect::from_min_max(Pos2::new(text_left, rect.min.y), Pos2::new(text_right.max(text_left + 8.0), rect.max.y));
+    ui.painter().with_clip_rect(clip).text(
+        Pos2::new(text_left, rect.center().y),
+        Align2::LEFT_CENTER,
+        display_title,
+        FontId::proportional(12.5),
+        title_ink,
+    );
 
-    if new_tab_clicked {
-        pass.events.push(SplitUiEvent::NewTabInPane(pane_id));
-    }
-
-    let Some(out) = strip_out else {
-        return;
-    };
-
-    // Detect pointer press on any tab rect to drive active drag-to-split hover previews.
-    let (primary_pressed, press_pos) = ui.ctx().input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos()));
-    if primary_pressed
-        && let Some(pos) = press_pos
-        && let Some((doc_id, _)) = out.tab_rects.iter().find(|(_, r)| r.contains(pos))
-    {
-        pass.drag_start = Some(ActiveTabDrag { source_pane: pane_id, doc_id: *doc_id, origin: pos, torn_out: false });
-    }
-
-    // Track per-group tab right-click context menu target and unified edge-aware trigger position.
-    let mut ctx_target = saved_ctx_target;
-    let mut tab_ctx_trigger: Option<Pos2> = None;
-    let mut bar_ctx_trigger: Option<Pos2> = None;
-    let click_pos = ui.ctx().pointer_latest_pos().or_else(|| out.response.response.interact_pointer_pos()).unwrap_or(tab_bar_rect.center());
-    if let Some(req) = &out.menu {
-        ctx_target = Some(req.key);
-        tab_ctx_trigger = Some(click_pos);
-    } else if out.response.response.secondary_clicked() {
-        ctx_target = None;
-        bar_ctx_trigger = Some(click_pos);
-    }
-    if let Some(pane) = pass.panes.get_mut(&pane_id) {
-        pane.tab_context_target = ctx_target;
-    }
-
-    if let Some(target_id) = ctx_target
-        && let Some(pos_in_group) = tab_ids.iter().position(|&id| id == target_id)
-        && let Some(doc) = pass.ctx.documents.iter().find(|d| d.id == target_id)
-    {
-        let info = TabContextInfo {
-            doc_id: target_id,
-            is_active: pass.ctx.search_doc_id == Some(target_id),
-            has_path: doc.path.is_some(),
-            read_only: doc.read_only,
-            has_others: pass.ctx.documents.len() > 1,
-            has_tabs_to_right: pos_in_group + 1 < tab_ids.len(),
-        };
-        if let Some(action) = show_tab_context_menu(ui, tab_ctx_trigger, &info, palette) {
-            pass.events.push(SplitUiEvent::TabContext { pane: pane_id, action });
-        }
-    } else if let Some(action) = show_tab_bar_context_menu(ui, bar_ctx_trigger, palette) {
-        pass.events.push(SplitUiEvent::TabBarContext { pane: pane_id, action });
-    }
-
-    for event in out.response.events {
-        match event {
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                if let Some(&id) = keys.last() {
-                    pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: id });
-                }
-            }
-            CollectionEvent::Reorder(edit) => {
-                if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
-                    let remaining: Vec<DocumentId> = entries.iter().map(|e| e.id).filter(|id| !moved.keys.contains(id)).collect();
-                    let before = remaining.get(moved.to).copied();
-                    if let Some(pane) = pass.panes.get_mut(&pane_id) {
-                        for &doc_id in &moved.keys {
-                            pane.reorder_tab(doc_id, before);
-                        }
-                    }
-                }
-            }
-            _ => {}
+    // Strictly right-aligned close button (`×`) with crisp rounded hover background pill!
+    if let (Some(cr), Some(cresp)) = (close_rect, close_resp.as_ref()) {
+        cresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Close Tab")));
+        if close_hovered {
+            let hover_bg = blend_rgb(palette.card_bg, palette.diff_del_fg, if palette.is_dark { 0.28 } else { 0.14 });
+            paint_smooth_rounded_rect(ui.painter(), cr, UiRadius::SM, hover_bg, Stroke::NONE);
+            paint_lucide_icon(ui.ctx(), ui.painter(), cr.center(), 11.5, LucideIcon::X, palette.diff_del_fg);
+        } else if entry.modified && !tab_hovered {
+            ui.painter().circle_filled(cr.center(), 3.2, palette.accent_solid);
+        } else {
+            let x_ink = if tab_hovered || is_active {
+                palette.text_muted
+            } else {
+                Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 150)
+            };
+            paint_lucide_icon(ui.ctx(), ui.painter(), cr.center(), 11.0, LucideIcon::X, x_ink);
         }
     }
-    for id in out.closed {
-        pass.events.push(SplitUiEvent::CloseTab { pane: pane_id, doc_id: id });
-    }
-    if let Some(id) = out.picked {
-        pass.events.push(SplitUiEvent::SelectTab { pane: pane_id, doc_id: id });
-    }
-    if out.empty_double {
-        pass.events.push(SplitUiEvent::NewTabInPane(pane_id));
-    }
+
+    let toggle_pin = pin_resp.as_ref().is_some_and(egui::Response::clicked);
+    let closed = !entry.pinned && (close_resp.as_ref().is_some_and(egui::Response::clicked) || resp.middle_clicked());
+    let selected = !toggle_pin && !closed && resp.clicked();
+    let right_clicked =
+        resp.secondary_clicked().then(|| ui.ctx().pointer_latest_pos().or_else(|| resp.interact_pointer_pos()).unwrap_or(rect.center()));
+    let drag_started = (!close_hovered && !pin_hovered && resp.drag_started()).then(|| ui.ctx().pointer_interact_pos().unwrap_or(rect.center()));
+
+    TabPillOutcome { rect, selected, closed, toggle_pin, hovered: tab_hovered && !close_hovered && !pin_hovered, right_clicked, drag_started }
 }
 
 #[cfg(test)]
@@ -1269,5 +1522,24 @@ mod tests {
         assert_eq!(ws.active_pane(), p1);
         // Closing d1 in the final remaining pane signals the engine to close the document.
         assert!(ws.close_tab_in_pane(p1, d1));
+    }
+
+    #[test]
+    fn pin_tabs_lock_to_leading_edge_and_toggle_cleanly() {
+        let d1 = DocumentId(1);
+        let d2 = DocumentId(2);
+        let d3 = DocumentId(3);
+        let mut ws = SplitWorkspace::new(vec![d1, d2, d3], d1);
+        assert!(!ws.is_pinned(d3));
+        assert!(ws.toggle_pin(d3));
+        assert!(ws.is_pinned(d3));
+        assert_eq!(ws.panes.get(&ws.active_pane()).map(|p| p.tabs.clone()), Some(vec![d3, d1, d2]));
+
+        assert!(ws.toggle_pin(d2));
+        assert_eq!(ws.panes.get(&ws.active_pane()).map(|p| p.tabs.clone()), Some(vec![d3, d2, d1]));
+
+        assert!(!ws.toggle_pin(d3));
+        assert!(!ws.is_pinned(d3));
+        assert_eq!(ws.panes.get(&ws.active_pane()).map(|p| p.tabs.clone()), Some(vec![d2, d3, d1]));
     }
 }

@@ -13,7 +13,10 @@ use textcraft_engine::DocumentId;
 
 use crate::dropdown::close_active_dropdown;
 use crate::i18n::tr;
-use crate::menu_bar::{MenuCardParams, MenuRow, close_menu_bar, estimate_menu_height, estimate_menu_width, show_menu_card_inner};
+use crate::icons::LucideIcon;
+use crate::markdown::MarkdownFormatAction;
+use crate::markdown::parser::AlertKind;
+use crate::menu_bar::{MenuCardParams, MenuIconButton, MenuRow, close_menu_bar, estimate_menu_height, estimate_menu_width, show_menu_card_inner};
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
 use crate::ui_kit::{compute_point_popup_pos, compute_submenu_pos, update_temp_state};
@@ -151,9 +154,111 @@ fn action_row<T>(label: &str, shortcut: &'static str, enabled: bool, checked: bo
     MenuRow::Action { label: label.to_owned(), shortcut, checked, enabled, value }
 }
 
+fn build_markdown_toolbox_rows<T>(enabled: bool, map_fmt: impl Fn(MarkdownFormatAction) -> T) -> Vec<MenuRow<T>> {
+    let icon_strip = MenuRow::IconStrip(vec![
+        MenuIconButton { icon: LucideIcon::Bold, tooltip: tr("Bold (Ctrl+B)"), enabled, value: map_fmt(MarkdownFormatAction::Bold) },
+        MenuIconButton { icon: LucideIcon::Italic, tooltip: tr("Italic (Ctrl+I)"), enabled, value: map_fmt(MarkdownFormatAction::Italic) },
+        MenuIconButton {
+            icon: LucideIcon::Strikethrough,
+            tooltip: tr("Strikethrough (Ctrl+Shift+X)"),
+            enabled,
+            value: map_fmt(MarkdownFormatAction::Strike),
+        },
+        MenuIconButton { icon: LucideIcon::Code, tooltip: tr("Inline Code"), enabled, value: map_fmt(MarkdownFormatAction::InlineCode) },
+        MenuIconButton { icon: LucideIcon::Link2, tooltip: tr("Insert Link (Ctrl+K)"), enabled, value: map_fmt(MarkdownFormatAction::Link) },
+        MenuIconButton {
+            icon: LucideIcon::RemoveFormatting,
+            tooltip: tr("Clear Formatting"),
+            enabled,
+            value: map_fmt(MarkdownFormatAction::ClearFormatting),
+        },
+    ]);
+
+    let heading_menu = MenuRow::Submenu {
+        label: tr("Heading").to_owned(),
+        enabled,
+        children: vec![
+            action_row(tr("Plain Paragraph"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(0))),
+            MenuRow::Divider,
+            action_row(tr("Heading 1"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(1))),
+            action_row(tr("Heading 2"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(2))),
+            action_row(tr("Heading 3"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(3))),
+            action_row(tr("Heading 4"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(4))),
+            action_row(tr("Heading 5"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(5))),
+            action_row(tr("Heading 6"), "", enabled, false, map_fmt(MarkdownFormatAction::Heading(6))),
+        ],
+    };
+
+    let insert_menu = MenuRow::Submenu {
+        label: tr("Insert Block").to_owned(),
+        enabled,
+        children: vec![
+            action_row(tr("Insert Table"), "", enabled, false, map_fmt(MarkdownFormatAction::Table)),
+            action_row(tr("Insert Task List"), "", enabled, false, map_fmt(MarkdownFormatAction::TaskItem)),
+            action_row(tr("Insert Code Block"), "", enabled, false, map_fmt(MarkdownFormatAction::CodeFence)),
+            action_row(tr("Bullet List"), "", enabled, false, map_fmt(MarkdownFormatAction::BulletList)),
+            action_row(tr("Blockquote"), "", enabled, false, map_fmt(MarkdownFormatAction::Quote)),
+            MenuRow::Divider,
+            MenuRow::Heading(tr("Alert").to_owned()),
+            action_row(AlertKind::Note.title(), "", enabled, false, map_fmt(MarkdownFormatAction::Alert(AlertKind::Note))),
+            action_row(AlertKind::Tip.title(), "", enabled, false, map_fmt(MarkdownFormatAction::Alert(AlertKind::Tip))),
+            action_row(AlertKind::Important.title(), "", enabled, false, map_fmt(MarkdownFormatAction::Alert(AlertKind::Important))),
+            action_row(AlertKind::Warning.title(), "", enabled, false, map_fmt(MarkdownFormatAction::Alert(AlertKind::Warning))),
+            action_row(AlertKind::Caution.title(), "", enabled, false, map_fmt(MarkdownFormatAction::Alert(AlertKind::Caution))),
+        ],
+    };
+
+    vec![icon_strip, heading_menu, insert_menu]
+}
+
+/// High-level action selected from the Markdown Live WYSIWYG canvas right-click toolbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveContextAction {
+    Format(MarkdownFormatAction),
+    Undo,
+    Redo,
+    Copy,
+    SwitchToSource,
+}
+
+/// Renders the unified hybrid right-click syntax toolbox for the Markdown Live WYSIWYG canvas.
+pub fn show_markdown_live_context_menu(
+    ui: &Ui,
+    trigger_pos: Option<Pos2>,
+    read_only: bool,
+    has_copyable: bool,
+    palette: &EditorPalette,
+) -> Option<LiveContextAction> {
+    let mut items = Vec::with_capacity(10);
+    if !read_only {
+        items.extend(build_markdown_toolbox_rows(true, LiveContextAction::Format));
+        items.push(MenuRow::Divider);
+    }
+    items.extend([
+        action_row(tr("Undo"), "Ctrl+Z", !read_only, false, LiveContextAction::Undo),
+        action_row(tr("Redo"), "Ctrl+Y", !read_only, false, LiveContextAction::Redo),
+        MenuRow::Divider,
+        action_row(tr("Copy"), "Ctrl+C", has_copyable, false, LiveContextAction::Copy),
+        MenuRow::Divider,
+        action_row(tr("Source Mode"), "Ctrl+Shift+V", true, false, LiveContextAction::SwitchToSource),
+    ]);
+
+    show_unified_context_menu(ui, "markdown_live_ctx", trigger_pos, &items, palette)
+}
+
+/// Options describing the active editor state when building its right-click context menu.
+#[derive(Clone, Copy, Debug)]
+pub struct EditorContextOpts {
+    pub has_selection: bool,
+    pub read_only: bool,
+    pub word_wrap: bool,
+    pub is_markdown: bool,
+}
+
 /// High-level action selected from the editor canvas right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorContextAction {
+    MarkdownFormat(MarkdownFormatAction),
     Undo,
     Redo,
     Cut,
@@ -173,37 +278,35 @@ pub enum EditorContextAction {
 }
 
 /// Renders the unified edge-aware right-click context menu for an editor canvas.
-pub fn show_editor_context_menu(
-    ui: &mut Ui,
-    opener: &Response,
-    has_selection: bool,
-    read_only: bool,
-    word_wrap: bool,
-    palette: &EditorPalette,
-) -> Option<EditorContextAction> {
+pub fn show_editor_context_menu(ui: &mut Ui, opener: &Response, opts: EditorContextOpts, palette: &EditorPalette) -> Option<EditorContextAction> {
     let trigger_pos = if opener.secondary_clicked() {
         ui.ctx().pointer_latest_pos().or_else(|| opener.interact_pointer_pos()).or(Some(opener.rect.center()))
     } else {
         None
     };
 
-    let items = vec![
-        action_row(tr("Undo"), "Ctrl+Z", !read_only, false, EditorContextAction::Undo),
-        action_row(tr("Redo"), "Ctrl+Y", !read_only, false, EditorContextAction::Redo),
+    let mut items = Vec::with_capacity(24);
+    if opts.is_markdown && !opts.read_only {
+        items.extend(build_markdown_toolbox_rows(true, EditorContextAction::MarkdownFormat));
+        items.push(MenuRow::Divider);
+    }
+    items.extend([
+        action_row(tr("Undo"), "Ctrl+Z", !opts.read_only, false, EditorContextAction::Undo),
+        action_row(tr("Redo"), "Ctrl+Y", !opts.read_only, false, EditorContextAction::Redo),
         MenuRow::Divider,
-        action_row(tr("Cut"), "Ctrl+X", has_selection && !read_only, false, EditorContextAction::Cut),
-        action_row(tr("Copy"), "Ctrl+C", has_selection, false, EditorContextAction::Copy),
+        action_row(tr("Cut"), "Ctrl+X", opts.has_selection && !opts.read_only, false, EditorContextAction::Cut),
+        action_row(tr("Copy"), "Ctrl+C", opts.has_selection, false, EditorContextAction::Copy),
         action_row(tr("Select All"), "Ctrl+A", true, false, EditorContextAction::SelectAll),
         MenuRow::Divider,
         action_row(tr("Find…"), "Ctrl+F", true, false, EditorContextAction::Find),
         action_row(tr("Replace…"), "Ctrl+H", true, false, EditorContextAction::Replace),
         MenuRow::Divider,
-        action_row(tr("Duplicate Line / Selection"), "Ctrl+D", !read_only, false, EditorContextAction::DuplicateLines),
-        action_row(tr("Delete Line"), "Ctrl+Shift+K", !read_only, false, EditorContextAction::DeleteLines),
-        action_row(tr("Toggle Line Comment"), "Ctrl+/", !read_only, false, EditorContextAction::ToggleComment),
+        action_row(tr("Duplicate Line / Selection"), "Ctrl+D", !opts.read_only, false, EditorContextAction::DuplicateLines),
+        action_row(tr("Delete Line"), "Ctrl+Shift+K", !opts.read_only, false, EditorContextAction::DeleteLines),
+        action_row(tr("Toggle Line Comment"), "Ctrl+/", !opts.read_only, false, EditorContextAction::ToggleComment),
         MenuRow::Submenu {
             label: tr("Convert Case").to_owned(),
-            enabled: !read_only,
+            enabled: !opts.read_only,
             children: vec![
                 action_row(tr("UPPERCASE"), "Ctrl+Shift+U", true, false, EditorContextAction::Uppercase),
                 action_row(tr("lowercase"), "Ctrl+U", true, false, EditorContextAction::Lowercase),
@@ -213,9 +316,9 @@ pub fn show_editor_context_menu(
         action_row(tr("Toggle Bookmark"), "Ctrl+F2", true, false, EditorContextAction::ToggleBookmark),
         action_row(tr("Toggle Code Fold"), "Ctrl+Shift+[", true, false, EditorContextAction::ToggleFold),
         MenuRow::Divider,
-        action_row(tr("Word Wrap"), "", true, word_wrap, EditorContextAction::ToggleWordWrap),
-        action_row(tr("Read-Only Mode"), "", true, read_only, EditorContextAction::ToggleReadOnly),
-    ];
+        action_row(tr("Word Wrap"), "", true, opts.word_wrap, EditorContextAction::ToggleWordWrap),
+        action_row(tr("Read-Only Mode"), "", true, opts.read_only, EditorContextAction::ToggleReadOnly),
+    ]);
 
     show_unified_context_menu(ui, "editor_canvas_ctx", trigger_pos, &items, palette)
 }
@@ -227,6 +330,8 @@ pub struct TabContextInfo {
     pub doc_id: DocumentId,
     /// Whether this tab is currently the active tab.
     pub is_active: bool,
+    /// Whether this tab is currently pinned to the left edge of the tab bar.
+    pub is_pinned: bool,
     /// Whether this tab has a backing path on disk.
     pub has_path: bool,
     /// Whether this tab is read-only.
@@ -240,6 +345,7 @@ pub struct TabContextInfo {
 /// High-level action selected from an individual tab's right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabContextAction {
+    TogglePin(DocumentId),
     Close(DocumentId),
     CloseOthers(DocumentId),
     CloseToRight(DocumentId),
@@ -258,7 +364,10 @@ pub enum TabContextAction {
 /// Renders the unified edge-aware right-click context menu for a specific document tab.
 pub fn show_tab_context_menu(ui: &mut Ui, trigger_pos: Option<Pos2>, info: &TabContextInfo, palette: &EditorPalette) -> Option<TabContextAction> {
     let id = info.doc_id;
+    let pin_label = if info.is_pinned { tr("Unpin Tab") } else { tr("Pin Tab") };
     let mut items = vec![
+        action_row(pin_label, "", true, info.is_pinned, TabContextAction::TogglePin(id)),
+        MenuRow::Divider,
         action_row(tr("Close Tab"), "Ctrl+W", true, false, TabContextAction::Close(id)),
         action_row(tr("Close Other Tabs"), "", info.has_others, false, TabContextAction::CloseOthers(id)),
         action_row(tr("Close Tabs to the Right"), "", info.has_tabs_to_right, false, TabContextAction::CloseToRight(id)),
@@ -325,5 +434,25 @@ pub fn reveal_in_file_explorer(path: &Path) {
         if let Some(parent) = path.parent() {
             let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LiveContextAction, build_markdown_toolbox_rows};
+    use crate::menu_bar::{MenuRow, estimate_menu_height};
+
+    #[test]
+    fn markdown_toolbox_rows_produce_compact_icon_strip_and_two_submenus() {
+        let rows = build_markdown_toolbox_rows(true, LiveContextAction::Format);
+        assert_eq!(rows.len(), 3);
+        let MenuRow::IconStrip(btns) = &rows[0] else {
+            panic!("expected top MenuRow::IconStrip");
+        };
+        assert_eq!(btns.len(), 6);
+        assert!(matches!(&rows[1], MenuRow::Submenu { children, .. } if children.len() == 8));
+        assert!(matches!(&rows[2], MenuRow::Submenu { children, .. } if children.len() == 12));
+        let h = estimate_menu_height(&rows, 800.0);
+        assert!(h > 90.0 && h < 140.0, "compact toolbox height should stay tight: {h}");
     }
 }

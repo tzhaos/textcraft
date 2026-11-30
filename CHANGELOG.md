@@ -3,6 +3,26 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.8.0] - 2026-12-01
+
+### Added — Unified Search-Studio Floating-Sheet UI, Pinning Tabs, Minimal Overhaul, In-App Release Notes & Markdown Ergonomics
+- **Unified 12px Rounded Master Sheet & Floating-Island Design System**:
+  - Redesigned the workbench shell around a single continuous 12px rounded master sheet wrapped in a unified `#F8F9FC` (light) / elevated slate (dark) chrome ring over a calm matte backdrop, eliminating heavy IDE framing and legacy top/bottom chrome seams.
+  - Promoted the **Primary Tab Strip** directly into the top window title bar (always visible even for single files, with native drag space and caption controls), placed a lightweight **30px Menu Bar** directly below the tabs with pure-white floating island mode switchers (`[Focus]`, `[Source | Split | Live]` / `[Source | Live]`, `[Outline]`), integrated the **Status Bar** cleanly inside the rounded bottom footer with micro-pill controls, and upgraded scrollbars to borderless whisper-thin floating pills.
+  - Restyled Left/Right/Top/Bottom edge rails as white 12px floating island button capsules on `#F8F9FC` lanes, while docked Explorer / Search / Outline / Bookmarks sidebars extend flush inside the sheet with crisp 1px straight internal boundaries (and vanish completely in Minimal mode).
+- **Native Pill Tab Bar with Tab Pinning & Crisp Hover Close (`split.rs`)**:
+  - Replaced boxy tab strips with pure-Rust rounded pill tabs featuring **Pin / Unpin Tab** (locked to leading edge with clickable pin icon, protected from `Close Others` / `Close Tabs to the Right`, right-click menu entry) and strictly right-aligned `×` close buttons with rose-tinted hover feedback and dirty-dot hover morph.
+- **Minimal Mode Refinement & Hybrid Right-Click Markdown Syntax Toolbox**:
+  - Streamlined Minimal mode to 2 Markdown states (`Source | Live`, auto-demoting `Split` to `Live`), hid side rails and the floating toolbar, and simplified the integrated footer to mode switcher + reading metrics + notification bell.
+  - Added a unified **Hybrid Right-Click Markdown Syntax Toolbox** (6-icon inline strip + `Heading ▸` + `Insert Block ▸` + standard edit actions) in both `Source` and `Live` modes, with lazy Live-mode block targeting that avoids expanding rendered blocks into raw source until an action is chosen.
+  - Changed the default Markdown floating toolbar position to **Left Vertical (`FloatingLeft`)** with automatic left canvas breathing room.
+- **In-App Release Notes Preview & Configurable Updater Settings**:
+  - Clicking **Release Notes** on update notifications now opens the release notes natively inside a read-only Live WYSIWYG Markdown tab (`Engine::open_virtual_document`) instead of bouncing out to a browser.
+  - Added granular update controls in `Settings -> System & Updates` (persisted in `settings.toml`): download concurrency (`1` / `4` / `6` threads), prerelease channel opt-in, and HTTPS-only download mirror prefix with mandatory official SHA-256 verification and automatic direct GitHub fallback.
+- **Markdown Bi-Directional Synced Scrolling & Drag-and-Drop Local Image Insertion**:
+  - Synchronized scrolling between Source Editor and Split Preview (`top_visible_line` → Preview, Preview block click → Source line).
+  - Dragging local PNG/JPEG/WebP/GIF/SVG files onto a Markdown document copies external images into `<doc_dir>/assets/` (with collision avoidance) or links internal images cleanly via relative Markdown image syntax.
+
 ## [1.7.0] - 2026-12-01
 
 ### Added — Multi-Threaded Resumable Self-Updater, Atomic Windows Installer & GitHub Markdown Parity

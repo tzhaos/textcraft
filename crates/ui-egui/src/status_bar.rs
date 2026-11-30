@@ -99,6 +99,8 @@ pub struct StatusBarSnapshot<'a> {
     pub active_task_progress: Option<f32>,
     /// Active progressive workbench mode (`Minimal`, `Standard`, or `Workspace`).
     pub workbench_tier: WorkbenchTier,
+    /// Optional Markdown `(words, reading_minutes)` stats surfaced in breathing-room Minimal mode.
+    pub markdown_stats: Option<(usize, usize)>,
 }
 
 /// User interaction emitted by the bottom status bar.
@@ -116,13 +118,11 @@ pub enum StatusBarEvent {
     SetWorkbenchTier(WorkbenchTier),
 }
 
-const STATUS_BAR_HEIGHT: f32 = 32.0;
-const STATUS_PILL_HEIGHT: f32 = 24.0;
-const STATUS_PILL_PAD_X: f32 = 9.0;
-const STATUS_SEP_PILL_GAP: f32 = 5.0;
-const STATUS_SEP_TEXT_GAP: f32 = 10.0;
+const STATUS_BAR_HEIGHT: f32 = 30.0;
+const STATUS_PILL_HEIGHT: f32 = 21.0;
+const STATUS_PILL_PAD_X: f32 = 8.0;
 
-/// Render the vertically-symmetric bottom status strip and return any triggered event.
+/// Render the integrated footer status strip inside the bottom of the unified 12px rounded sheet.
 pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &EditorPalette) -> Option<StatusBarEvent> {
     let slot_rect = ui.available_rect_before_wrap();
     if ui.is_sizing_pass() {
@@ -130,8 +130,16 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
         return None;
     }
 
-    // Center all status-bar pills symmetrically on the exact visual strip midpoint (matching
-    // TitleBar's 24px pills inside a 32px even strip -> exact 4px top / 4px bottom outer margin).
+    // Integrated rounded footer band inside the unified 12px master sheet: bottom corners hug the
+    // sheet's `UiRadius::CARD` radius, with a crisp 1px internal divider above.
+    let footer_rounding = egui::CornerRadius { nw: 0, ne: 0, sw: UiRadius::CARD as u8, se: UiRadius::CARD as u8 };
+    ui.painter().rect_filled(slot_rect, footer_rounding, palette.island_header_bg);
+    ui.painter().line_segment(
+        [egui::Pos2::new(slot_rect.min.x, slot_rect.min.y + 0.5), egui::Pos2::new(slot_rect.max.x, slot_rect.min.y + 0.5)],
+        egui::Stroke::new(1.0, palette.card_divider),
+    );
+
+    // Center all status-bar micro-pills symmetrically with crisp 10px inner margins inside the sheet.
     let inner_rect = egui::Rect::from_min_max(
         egui::Pos2::new(slot_rect.min.x + 10.0, slot_rect.min.y),
         egui::Pos2::new((slot_rect.max.x - 10.0).max(slot_rect.min.x + 10.0), slot_rect.max.y),
@@ -140,58 +148,60 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
     let mut right_x = inner_rect.max.x.round();
     let mut event: Option<StatusBarEvent> = None;
 
-    // Right-aligned status items (built right-to-left so caret width changes expand leftward with zero jitter).
+    // Right-aligned Search-Studio micro-pills (no heavy `|` pipes; airy 6px gaps between pills).
     if show_notification_bell_button(ui, &mut right_x, center_y, snap, palette) {
         event = Some(StatusBarEvent::ToggleNotificationCenter);
     }
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_TEXT_GAP, palette);
 
-    let zoom_label = format!("{}%", snap.zoom_pct);
-    paint_right_text(ui, &mut right_x, center_y, &zoom_label, 34.0, palette.text_muted);
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_PILL_GAP, palette);
+    if snap.workbench_tier != WorkbenchTier::Minimal {
+        right_x -= 6.0;
+        let zoom_label = format!("{}%", snap.zoom_pct);
+        paint_right_pill_chip(ui, &mut right_x, center_y, &zoom_label, 42.0, palette);
 
-    let wrap_label = if snap.word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
-    let wrap_min_w = ui.fonts_mut(|f| {
-        let font = UiType::proportional(UiType::STATUS);
-        let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), font.clone(), palette.text_normal).size().x;
-        let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), font, palette.text_normal).size().x;
-        (a.max(b) + STATUS_PILL_PAD_X * 2.0).round()
-    });
-    let wrap_btn = show_pill_button(
-        ui,
-        &mut right_x,
-        center_y,
-        &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: false },
-        palette,
-    );
-    if wrap_btn.clicked() {
-        event = Some(StatusBarEvent::ToggleWordWrap);
+        right_x -= 5.0;
+        let wrap_label = if snap.word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
+        let wrap_min_w = ui.fonts_mut(|f| {
+            let font = UiType::proportional(UiType::STATUS);
+            let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), font.clone(), palette.text_normal).size().x;
+            let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), font, palette.text_normal).size().x;
+            (a.max(b) + STATUS_PILL_PAD_X * 2.0).round()
+        });
+        let wrap_btn = show_pill_button(
+            ui,
+            &mut right_x,
+            center_y,
+            &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: snap.word_wrap },
+            palette,
+        );
+        if wrap_btn.clicked() {
+            event = Some(StatusBarEvent::ToggleWordWrap);
+        }
+
+        right_x -= 5.0;
+        if let Some(cmd) = show_language_picker(ui, &mut right_x, center_y, snap.language, palette) {
+            event = Some(StatusBarEvent::RunCommand(cmd));
+        }
+
+        right_x -= 5.0;
+        if let Some(cmd) = show_eol_picker(ui, &mut right_x, center_y, snap.line_ending, palette) {
+            event = Some(StatusBarEvent::RunCommand(cmd));
+        }
+
+        right_x -= 5.0;
+        if let Some(cmd) = show_encoding_picker(ui, &mut right_x, center_y, snap.encoding, snap.has_path, palette) {
+            event = Some(StatusBarEvent::RunCommand(cmd));
+        }
+
+        right_x -= 12.0;
+        let lines_s = snap.lines.to_string();
+        let chars_s = snap.chars.to_string();
+        let stats_label = tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)]);
+        paint_right_text(ui, &mut right_x, center_y, &stats_label, 0.0, palette.text_muted);
+
+        right_x -= 10.0;
+        let caret_label = format_caret_label(snap);
+        paint_right_text(ui, &mut right_x, center_y, &caret_label, 0.0, palette.text_normal);
     }
-
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_PILL_GAP, palette);
-    if let Some(cmd) = show_language_picker(ui, &mut right_x, center_y, snap.language, palette) {
-        event = Some(StatusBarEvent::RunCommand(cmd));
-    }
-
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_PILL_GAP, palette);
-    if let Some(cmd) = show_eol_picker(ui, &mut right_x, center_y, snap.line_ending, palette) {
-        event = Some(StatusBarEvent::RunCommand(cmd));
-    }
-
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_PILL_GAP, palette);
-    if let Some(cmd) = show_encoding_picker(ui, &mut right_x, center_y, snap.encoding, snap.has_path, palette) {
-        event = Some(StatusBarEvent::RunCommand(cmd));
-    }
-
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_PILL_GAP, STATUS_SEP_TEXT_GAP, palette);
-    let lines_s = snap.lines.to_string();
-    let chars_s = snap.chars.to_string();
-    let stats_label = tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)]);
-    paint_right_text(ui, &mut right_x, center_y, &stats_label, 0.0, palette.text_muted);
-
-    advance_sep(ui, &mut right_x, center_y, STATUS_SEP_TEXT_GAP, STATUS_SEP_TEXT_GAP, palette);
-    let caret_label = format_caret_label(snap);
-    paint_right_text(ui, &mut right_x, center_y, &caret_label, 0.0, palette.text_normal);
 
     // Left-aligned status badges & transient notifications, cleanly clipped before trailing items.
     let left_limit = (right_x - 16.0).max(inner_rect.min.x);
@@ -217,15 +227,17 @@ fn format_caret_label(snap: &StatusBarSnapshot<'_>) -> String {
     }
 }
 
-fn advance_sep(ui: &Ui, right_x: &mut f32, center_y: f32, gap_right: f32, gap_left: f32, palette: &EditorPalette) {
-    let ppp = ui.ctx().pixels_per_point();
-    *right_x -= gap_right;
-    let sep_x = snap_to_pixel_center(*right_x - 0.5, ppp);
-    ui.painter().line_segment(
-        [egui::Pos2::new(sep_x, snap_to_pixel(center_y - 6.0, ppp)), egui::Pos2::new(sep_x, snap_to_pixel(center_y + 6.0, ppp))],
-        egui::Stroke::new(hairline_stroke_width(ppp), palette.gutter_divider),
+fn paint_right_pill_chip(ui: &Ui, right_x: &mut f32, center_y: f32, text: &str, min_w: f32, palette: &EditorPalette) {
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), UiType::proportional(UiType::CHIP), palette.text_muted));
+    let w = ((galley.size().x + STATUS_PILL_PAD_X * 2.0).round()).max(min_w.round());
+    let rect = egui::Rect::from_min_size(
+        egui::Pos2::new((*right_x - w).round(), (center_y - STATUS_PILL_HEIGHT * 0.5).round()),
+        egui::Vec2::new(w, STATUS_PILL_HEIGHT),
     );
-    *right_x = snap_to_pixel(*right_x - 1.0 - gap_left, ppp);
+    *right_x = rect.min.x;
+    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
+    let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley, palette.text_muted);
 }
 
 struct PillBtnSpec<'a> {
@@ -235,9 +247,9 @@ struct PillBtnSpec<'a> {
     active: bool,
 }
 
-/// Crisp vertically-symmetric rounded-pill button on the status bar (exact 24px height -> 4px top & bottom).
+/// Crisp Search-Studio-matched floating micro-pill button on the stage bottom bar.
 fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &PillBtnSpec<'_>, palette: &EditorPalette) -> egui::Response {
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(spec.text.to_owned(), UiType::proportional(UiType::STATUS), palette.text_normal));
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(spec.text.to_owned(), UiType::proportional(UiType::CHIP), palette.text_normal));
     let w = ((galley.size().x + STATUS_PILL_PAD_X * 2.0).round()).max(spec.min_w.round());
     let h = STATUS_PILL_HEIGHT;
     let rect = egui::Rect::from_min_size(egui::Pos2::new((*right_x - w).round(), (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
@@ -247,11 +259,22 @@ fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &PillBt
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if spec.active || resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, egui::Stroke::NONE);
+    if spec.active {
+        let border = egui::Color32::from_rgba_unmultiplied(
+            palette.accent_solid.r(),
+            palette.accent_solid.g(),
+            palette.accent_solid.b(),
+            if palette.is_dark { 96 } else { 72 },
+        );
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+    } else if resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
+    } else {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
     }
+    let ink = if spec.active { palette.accent_text } else { palette.text_normal };
     let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
-    ui.painter().galley(text_pos, galley, palette.text_normal);
+    ui.painter().galley(text_pos, galley, ink);
     resp
 }
 
@@ -279,8 +302,18 @@ fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, 
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if snap.notification_drawer_open || resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, egui::Stroke::NONE);
+    if snap.notification_drawer_open || snap.active_task_progress.is_some() {
+        let border = egui::Color32::from_rgba_unmultiplied(
+            palette.accent_solid.r(),
+            palette.accent_solid.g(),
+            palette.accent_solid.b(),
+            if palette.is_dark { 96 } else { 72 },
+        );
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+    } else if resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
+    } else {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
     }
 
     let bell_center = egui::Pos2::new(rect.min.x + 13.0, rect.center().y);
@@ -478,6 +511,31 @@ fn show_leading_items(
         event = Some(StatusBarEvent::SetWorkbenchTier(next_tier));
     }
 
+    if snap.workbench_tier == WorkbenchTier::Minimal && left_x + 48.0 < left_limit {
+        let ppp = ui.ctx().pixels_per_point();
+        let sep_x = snap_to_pixel_center(left_x + 1.0, ppp);
+        ui.painter().line_segment(
+            [egui::Pos2::new(sep_x, snap_to_pixel(center_y - 5.5, ppp)), egui::Pos2::new(sep_x, snap_to_pixel(center_y + 5.5, ppp))],
+            egui::Stroke::new(hairline_stroke_width(ppp), palette.gutter_divider),
+        );
+        left_x += 10.0;
+        let metric = if let Some((words, mins)) = snap.markdown_stats {
+            let w_s = words.to_string();
+            let m_s = mins.to_string();
+            tr_fmt("{words} words · {min} min", &[("words", &w_s), ("min", &m_s)])
+        } else {
+            let lines_s = snap.lines.to_string();
+            let chars_s = snap.chars.to_string();
+            tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)])
+        };
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(metric, UiType::proportional(UiType::STATUS), palette.text_muted));
+        let metric_w = galley.size().x;
+        let clip_rect = egui::Rect::from_min_max(egui::Pos2::new(left_x, inner_rect.min.y), egui::Pos2::new(left_limit, inner_rect.max.y));
+        let pos = egui::Pos2::new(left_x, center_y - galley.size().y * 0.5);
+        ui.painter().with_clip_rect(clip_rect).galley(pos, galley, palette.text_muted);
+        left_x += metric_w + 12.0;
+    }
+
     if snap.follow_tail {
         let (fill, stroke, fg) = if palette.is_dark {
             (egui::Color32::from_rgb(20, 62, 52), egui::Color32::from_rgb(56, 152, 124), egui::Color32::from_rgb(166, 240, 214))
@@ -498,11 +556,11 @@ fn show_leading_items(
         };
         let _ = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg, false);
     }
-    if snap.large_file {
+    if snap.workbench_tier != WorkbenchTier::Minimal && snap.large_file {
         let (fill, stroke, fg) = (palette.accent_soft, palette.caret, palette.accent_text);
         let _ = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg, false);
     }
-    if snap.bookmark_count > 0 && left_x + 40.0 < left_limit {
+    if snap.workbench_tier != WorkbenchTier::Minimal && snap.bookmark_count > 0 && left_x + 40.0 < left_limit {
         let bm_s = snap.bookmark_count.to_string();
         let text = tr_fmt("{count} bm", &[("count", &bm_s)]);
         let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, UiType::proportional(UiType::STATUS), palette.text_muted));
@@ -549,8 +607,18 @@ fn show_workbench_tier_pill(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if is_open || resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.chrome_hover_bg, egui::Stroke::NONE);
+    if is_open {
+        let border = egui::Color32::from_rgba_unmultiplied(
+            palette.accent_solid.r(),
+            palette.accent_solid.g(),
+            palette.accent_solid.b(),
+            if palette.is_dark { 96 } else { 72 },
+        );
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+    } else if resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
+    } else {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
     }
     let icon_color = if is_open || resp.hovered() { palette.accent_text } else { palette.text_muted };
     let icon_c = egui::Pos2::new(rect.min.x + 11.0, center_y);

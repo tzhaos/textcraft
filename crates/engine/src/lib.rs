@@ -653,6 +653,31 @@ impl Engine {
         id
     }
 
+    /// Opens an in-memory virtual document (such as Release Notes) marked clean (non-dirty) so
+    /// closing the tab never triggers an unsaved-changes prompt.
+    pub fn open_virtual_document(&mut self, title: String, text: &str, syntax_name: &str, read_only: bool) -> DocumentId {
+        let id = self.alloc_id();
+        let mut buffer = TextBuffer::from_text(text);
+        buffer.mark_saved();
+        let doc = Document {
+            id,
+            title,
+            path: None,
+            buffer,
+            encoding: TextEncoding::Utf8,
+            syntax_name: syntax_name.to_owned(),
+            read_only,
+            follow_tail: false,
+            bookmarks: BTreeSet::new(),
+            folded_lines: BTreeSet::new(),
+            pending_load: false,
+            encoding_dirty: false,
+        };
+        self.documents.push(doc);
+        self.active_index = Some(self.documents.len().saturating_sub(1));
+        id
+    }
+
     fn cmd_open_file(&mut self, path: PathBuf) -> Result<CommandOutcome, EngineError> {
         let (buffer, meta) = load_buffer_streaming(&path, None)?;
         let id = self.open_preloaded_document(path, buffer, meta.encoding, meta.is_binary);

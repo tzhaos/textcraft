@@ -6,7 +6,6 @@ use egui::{Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Ord
 use crate::i18n::tr;
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
-use crate::split::TAB_BAR_HEIGHT;
 use crate::storage::{DockEdge, DockLayoutConfig, DockPanelId, DockPanelMode};
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
@@ -52,36 +51,71 @@ fn render_single_rail(
     palette: &EditorPalette,
 ) -> bool {
     let mut changed = false;
-    let painter = ui.painter();
-    painter.rect_filled(rail_rect, 0.0, palette.chrome_bg);
-    let divider = match edge {
-        DockEdge::Left => [Pos2::new(rail_rect.max.x - 0.5, rail_rect.min.y), Pos2::new(rail_rect.max.x - 0.5, rail_rect.max.y)],
-        DockEdge::Right => [Pos2::new(rail_rect.min.x + 0.5, rail_rect.min.y), Pos2::new(rail_rect.min.x + 0.5, rail_rect.max.y)],
-        DockEdge::Top => [Pos2::new(rail_rect.min.x, rail_rect.max.y - 0.5), Pos2::new(rail_rect.max.x, rail_rect.max.y - 0.5)],
-        DockEdge::Bottom => [Pos2::new(rail_rect.min.x, rail_rect.min.y + 0.5), Pos2::new(rail_rect.max.x, rail_rect.min.y + 0.5)],
-    };
-    painter.line_segment(divider, Stroke::new(1.0, palette.border));
+    // Calm `#F8F9FC` (light) / elevated slate (dark) rail lane matching the menu bar, sidebars,
+    // and footer, letting the pure-white 12px floating island button capsule float cleanly above it.
+    ui.painter().rect_filled(rail_rect, 0.0, palette.island_header_bg);
+    let divider_stroke = Stroke::new(1.0, palette.card_divider);
+    match edge {
+        DockEdge::Left => {
+            ui.painter()
+                .line_segment([Pos2::new(rail_rect.max.x - 0.5, rail_rect.min.y), Pos2::new(rail_rect.max.x - 0.5, rail_rect.max.y)], divider_stroke);
+        }
+        DockEdge::Right => {
+            ui.painter()
+                .line_segment([Pos2::new(rail_rect.min.x + 0.5, rail_rect.min.y), Pos2::new(rail_rect.min.x + 0.5, rail_rect.max.y)], divider_stroke);
+        }
+        DockEdge::Top => {
+            ui.painter()
+                .line_segment([Pos2::new(rail_rect.min.x, rail_rect.max.y - 0.5), Pos2::new(rail_rect.max.x, rail_rect.max.y - 0.5)], divider_stroke);
+        }
+        DockEdge::Bottom => {
+            ui.painter()
+                .line_segment([Pos2::new(rail_rect.min.x, rail_rect.min.y + 0.5), Pos2::new(rail_rect.max.x, rail_rect.min.y + 0.5)], divider_stroke);
+        }
+    }
 
     let panels = panels_on_edge(layout, edge);
-    let mut cursor = if edge.is_vertical() { rail_rect.min.y + 8.0 } else { rail_rect.min.x + 8.0 };
+    if panels.is_empty() {
+        return false;
+    }
 
-    for panel in panels {
-        let mode = panel_mode(layout, panel);
-        let is_active = (mode == DockPanelMode::Docked && layout.active_on(edge) == Some(panel))
-            || (mode == DockPanelMode::AutoHide && runtime.flyout == Some((edge, panel)));
-
-        let btn_rect = if edge.is_vertical() {
-            let r = Rect::from_center_size(Pos2::new(rail_rect.center().x, cursor + 14.0), Vec2::splat(28.0));
-            cursor += 34.0;
-            r
-        } else {
+    // Floating Search-Studio 12px rounded capsule framing the rail buttons with soft elevation.
+    let mut item_rects: Vec<(DockPanelId, Rect)> = Vec::with_capacity(panels.len());
+    if edge.is_vertical() {
+        let cap_top = rail_rect.min.y + 8.0;
+        let mut cy = cap_top + 4.0;
+        for &panel in &panels {
+            let r = Rect::from_center_size(Pos2::new(rail_rect.center().x, cy + 14.0), Vec2::splat(28.0));
+            item_rects.push((panel, r));
+            cy += 34.0;
+        }
+        let cap_h = (panels.len() as f32 * 34.0 + 6.0).min((rail_rect.height() - 12.0).max(36.0));
+        let cap_rect = Rect::from_min_size(Pos2::new((rail_rect.center().x - 18.0).round(), cap_top), Vec2::new(36.0, cap_h));
+        let shadow_col = Color32::from_black_alpha(if palette.is_dark { 36 } else { 11 });
+        paint_smooth_rounded_rect(ui.painter(), cap_rect.translate(Vec2::new(0.0, 1.5)), UiRadius::CARD, shadow_col, Stroke::NONE);
+        paint_smooth_rounded_rect(ui.painter(), cap_rect, UiRadius::CARD, palette.card_bg, Stroke::new(1.0, palette.card_border));
+    } else {
+        let cap_left = rail_rect.min.x + 8.0;
+        let mut cx = cap_left + 4.0;
+        for &panel in &panels {
             let label = panel.title();
             let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(11.5), palette.text_normal).size().x);
             let w = (text_w + 34.0).round().max(64.0);
-            let r = Rect::from_center_size(Pos2::new(cursor + w * 0.5, rail_rect.center().y), Vec2::new(w, 22.0));
-            cursor += w + 5.0;
-            r
-        };
+            let r = Rect::from_center_size(Pos2::new(cx + w * 0.5, rail_rect.center().y), Vec2::new(w, 24.0));
+            item_rects.push((panel, r));
+            cx += w + 5.0;
+        }
+        let cap_w = (cx - cap_left + 1.0).min((rail_rect.width() - 16.0).max(72.0));
+        let cap_rect = Rect::from_min_size(Pos2::new(cap_left, (rail_rect.center().y - 16.0).round()), Vec2::new(cap_w, 32.0));
+        let shadow_col = Color32::from_black_alpha(if palette.is_dark { 36 } else { 11 });
+        paint_smooth_rounded_rect(ui.painter(), cap_rect.translate(Vec2::new(0.0, 1.5)), UiRadius::CARD, shadow_col, Stroke::NONE);
+        paint_smooth_rounded_rect(ui.painter(), cap_rect, UiRadius::CARD, palette.card_bg, Stroke::new(1.0, palette.card_border));
+    }
+
+    for (panel, btn_rect) in item_rects {
+        let mode = panel_mode(layout, panel);
+        let is_active = (mode == DockPanelMode::Docked && layout.active_on(edge) == Some(panel))
+            || (mode == DockPanelMode::AutoHide && runtime.flyout == Some((edge, panel)));
 
         let resp = ui.interact(btn_rect, ui.make_persistent_id(("dock_rail_btn", edge as u8, panel as u8)), Sense::click_and_drag());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, panel.title()));
@@ -90,20 +124,15 @@ fn render_single_rail(
         }
 
         if is_active {
-            paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, palette.accent_soft, Stroke::NONE);
-            let bar = match edge {
-                DockEdge::Left => Rect::from_min_size(Pos2::new(rail_rect.min.x, btn_rect.min.y + 4.0), Vec2::new(2.5, btn_rect.height() - 8.0)),
-                DockEdge::Right => {
-                    Rect::from_min_size(Pos2::new(rail_rect.max.x - 2.5, btn_rect.min.y + 4.0), Vec2::new(2.5, btn_rect.height() - 8.0))
-                }
-                DockEdge::Top => Rect::from_min_size(Pos2::new(btn_rect.min.x + 6.0, rail_rect.min.y), Vec2::new(btn_rect.width() - 12.0, 2.5)),
-                DockEdge::Bottom => {
-                    Rect::from_min_size(Pos2::new(btn_rect.min.x + 6.0, rail_rect.max.y - 2.5), Vec2::new(btn_rect.width() - 12.0, 2.5))
-                }
-            };
-            ui.painter().rect_filled(bar, 1.0, palette.accent_solid);
+            let pill_border = Color32::from_rgba_unmultiplied(
+                palette.accent_solid.r(),
+                palette.accent_solid.g(),
+                palette.accent_solid.b(),
+                if palette.is_dark { 96 } else { 72 },
+            );
+            paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::CONTROL, palette.accent_soft, Stroke::new(1.0, pill_border));
         } else if resp.hovered() {
-            paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
+            paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::NONE);
         }
 
         let ink = if is_active {
@@ -180,17 +209,35 @@ pub fn show_dock_panel_container(
     }
     let edge_or_floating = spec.edge;
     let active_panel = spec.active_panel;
+    let floating_card = spec.floating_card;
     let mut layout_changed = false;
-    ui.painter().rect_filled(panel_rect, 0.0, palette.gutter_bg);
 
-    let header_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), TAB_BAR_HEIGHT.min(panel_rect.height())));
-    let body_rect = Rect::from_min_max(Pos2::new(panel_rect.min.x, header_rect.max.y), panel_rect.max);
-
-    ui.painter().rect_filled(header_rect, 0.0, palette.chrome_bg);
-    ui.painter().line_segment(
-        [Pos2::new(header_rect.min.x, header_rect.max.y - 0.5), Pos2::new(header_rect.max.x, header_rect.max.y - 0.5)],
-        Stroke::new(1.0, palette.border),
-    );
+    let header_h = 34.0_f32.min(panel_rect.height());
+    let header_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), header_h));
+    let body_rect = if floating_card {
+        let shadow_col = Color32::from_black_alpha(if palette.is_dark { 34 } else { 10 });
+        paint_smooth_rounded_rect(ui.painter(), panel_rect.translate(Vec2::new(0.0, 1.5)), UiRadius::CARD, shadow_col, Stroke::NONE);
+        paint_smooth_rounded_rect(ui.painter(), panel_rect, UiRadius::CARD, palette.card_bg, Stroke::NONE);
+        let header_rounding = CornerRadius { nw: UiRadius::CARD as u8, ne: UiRadius::CARD as u8, sw: 0, se: 0 };
+        ui.painter().rect_filled(header_rect, header_rounding, palette.island_header_bg);
+        ui.painter().line_segment(
+            [Pos2::new(header_rect.min.x + 1.0, header_rect.max.y - 0.5), Pos2::new(header_rect.max.x - 1.0, header_rect.max.y - 0.5)],
+            Stroke::new(1.0, palette.card_divider),
+        );
+        Rect::from_min_max(
+            Pos2::new(panel_rect.min.x + 2.0, header_rect.max.y),
+            Pos2::new(panel_rect.max.x - 2.0, (panel_rect.max.y - 8.0).max(header_rect.max.y)),
+        )
+    } else {
+        // Flush extended sidebar inside the unified rounded sheet: subtle elevated header/sidebar tone
+        // with straight 1px internal borders and zero redundant rounded corners.
+        ui.painter().rect_filled(panel_rect, 0.0, palette.island_header_bg);
+        ui.painter().line_segment(
+            [Pos2::new(header_rect.min.x, header_rect.max.y - 0.5), Pos2::new(header_rect.max.x, header_rect.max.y - 0.5)],
+            Stroke::new(1.0, palette.card_divider),
+        );
+        Rect::from_min_max(Pos2::new(panel_rect.min.x, header_rect.max.y), panel_rect.max)
+    };
 
     // Right-aligned header action buttons: Pin/Auto-Hide, Float/Dock, Close.
     let mode = panel_mode(layout, active_panel);
@@ -291,29 +338,28 @@ pub fn show_dock_panel_container(
         });
     }
 
-    // Paint crisp 1px seam borders on every interior edge of docked panels AFTER rendering the body
-    // so adjacent modules (Left/Right/Top/Bottom panels, rails, and center editor) always have clean edges.
-    if let Some(edge) = edge_or_floating {
-        let seam = Stroke::new(1.0, palette.border);
-        let p = ui.painter();
+    if floating_card {
+        // Floating/flyout cards keep their crisp 12px Search-Studio perimeter.
+        paint_smooth_rounded_rect(ui.painter(), panel_rect, UiRadius::CARD, Color32::TRANSPARENT, Stroke::new(1.0, palette.card_border));
+    } else if let Some(edge) = edge_or_floating {
+        // Docked sidebars separate cleanly from the editor canvas with a straight 1px hairline.
+        let stroke = Stroke::new(1.0, palette.card_divider);
         match edge {
             DockEdge::Left => {
-                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
-                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+                ui.painter()
+                    .line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], stroke);
             }
             DockEdge::Right => {
-                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
-                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+                ui.painter()
+                    .line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], stroke);
             }
             DockEdge::Top => {
-                p.line_segment([Pos2::new(panel_rect.min.x, panel_rect.max.y - 0.5), Pos2::new(panel_rect.max.x, panel_rect.max.y - 0.5)], seam);
-                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
-                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+                ui.painter()
+                    .line_segment([Pos2::new(panel_rect.min.x, panel_rect.max.y - 0.5), Pos2::new(panel_rect.max.x, panel_rect.max.y - 0.5)], stroke);
             }
             DockEdge::Bottom => {
-                p.line_segment([Pos2::new(panel_rect.min.x, panel_rect.min.y + 0.5), Pos2::new(panel_rect.max.x, panel_rect.min.y + 0.5)], seam);
-                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
-                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+                ui.painter()
+                    .line_segment([Pos2::new(panel_rect.min.x, panel_rect.min.y + 0.5), Pos2::new(panel_rect.max.x, panel_rect.min.y + 0.5)], stroke);
             }
         }
     }
@@ -390,8 +436,9 @@ pub fn show_dock_edge_splitter(ui: &mut Ui, edge: DockEdge, panel_rect: Rect, la
     if active {
         ui.ctx().set_cursor_icon(if edge.is_vertical() { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
     }
-    let stroke = if active { Stroke::new(2.0, palette.accent_solid) } else { Stroke::new(1.0, palette.border) };
-    ui.painter().line_segment(seg, stroke);
+    if active {
+        ui.painter().line_segment(seg, Stroke::new(2.0, palette.accent_solid));
+    }
 
     if resp.double_clicked() {
         let def = match edge {
@@ -462,10 +509,10 @@ pub fn show_auto_hide_flyout(
     let _ =
         Area::new(Id::NULL.with("textcraft_dock_autohide_flyout")).order(Order::Middle).fade_in(false).fixed_pos(flyout_rect.min).show(ctx, |ui| {
             let (local_rect, _) = ui.allocate_exact_size(flyout_rect.size(), Sense::hover());
-            ui.painter().add(shadow.as_shape(local_rect, CornerRadius::same(4)));
+            ui.painter().add(shadow.as_shape(local_rect, CornerRadius::same(UiRadius::CARD as u8)));
             if show_dock_panel_container(
                 ui,
-                DockPanelContainerSpec { rect: local_rect, edge: Some(edge), active_panel: panel },
+                DockPanelContainerSpec { rect: local_rect, edge: Some(edge), active_panel: panel, floating_card: true },
                 layout,
                 runtime,
                 palette,
@@ -475,7 +522,6 @@ pub fn show_auto_hide_flyout(
             ) {
                 changed = true;
             }
-            ui.painter().rect_stroke(local_rect, CornerRadius::same(2), Stroke::new(1.0, palette.card_border), egui::StrokeKind::Inside);
         });
 
     // Auto-hide smoothly when clicking outside the flyout & its rail, or pressing Escape.
@@ -527,10 +573,10 @@ pub fn show_floating_dock_windows(
             .fixed_pos(win_rect.min)
             .show(ctx, |ui| {
                 let (local_rect, _) = ui.allocate_exact_size(win_rect.size(), Sense::hover());
-                ui.painter().add(shadow.as_shape(local_rect, CornerRadius::same(8)));
+                ui.painter().add(shadow.as_shape(local_rect, CornerRadius::same(UiRadius::CARD as u8)));
                 if show_dock_panel_container(
                     ui,
-                    DockPanelContainerSpec { rect: local_rect, edge: None, active_panel: panel },
+                    DockPanelContainerSpec { rect: local_rect, edge: None, active_panel: panel, floating_card: true },
                     layout,
                     runtime,
                     palette,
@@ -540,7 +586,6 @@ pub fn show_floating_dock_windows(
                 ) {
                     changed = true;
                 }
-                ui.painter().rect_stroke(local_rect, CornerRadius::same(8), Stroke::new(1.0, palette.card_border), egui::StrokeKind::Inside);
 
                 // Bottom-right corner resize grip.
                 let grip = Rect::from_min_max(Pos2::new(local_rect.max.x - 14.0, local_rect.max.y - 14.0), local_rect.max);

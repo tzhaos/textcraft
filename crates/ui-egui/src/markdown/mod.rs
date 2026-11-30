@@ -14,6 +14,7 @@ use egui::{Align, Align2, CursorIcon, FontId, Key, Pos2, Rect, RichText, ScrollA
 use textcraft_engine::{Document, DocumentId};
 use web_time::Instant;
 
+use crate::context_menus::{LiveContextAction, show_markdown_live_context_menu};
 use crate::fonts::ensure_markdown_typography_installed;
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
@@ -60,6 +61,14 @@ pub enum MarkdownWorkbenchEvent {
     ToggleOutline,
     /// Copy code text to clipboard (shows subtle status note).
     CopiedCode,
+    /// Jump the paired Source editor to zero-based `line` (Split Preview block click).
+    JumpToSourceLine(usize),
+    /// Undo last document edit (from Live WYSIWYG right-click toolbox).
+    Undo,
+    /// Redo last document edit (from Live WYSIWYG right-click toolbox).
+    Redo,
+    /// Switch the active Markdown document back to Source mode.
+    SwitchToSource,
 }
 
 /// Lazily-allocated MarkCraft subsystem (`Option<Box<MarkdownWorkbench>>` in `TextCraftApp`).
@@ -81,6 +90,8 @@ pub struct MarkdownWorkbench {
     copied_block: Option<(usize, Instant)>,
     live_edit: Option<ActiveLiveEdit>,
     pending_scroll_line: Option<usize>,
+    last_synced_source_line: Option<(DocumentId, usize)>,
+    live_context_target: Option<(DocumentId, usize, usize)>,
 }
 
 fn collect_headings_recursive(nodes: &[MdNode], out: &mut Vec<(usize, u8, String)>) {
@@ -144,6 +155,16 @@ impl MarkdownWorkbench {
         }
     }
 
+    /// Demotes any Markdown tab currently in [`MarkdownViewMode::Split`] to [`MarkdownViewMode::Live`]
+    /// when switching into single-canvas Minimal mode.
+    pub fn demote_splits_to_live(&mut self) {
+        for mode in self.doc_modes.values_mut() {
+            if *mode == MarkdownViewMode::Split {
+                *mode = MarkdownViewMode::Live;
+            }
+        }
+    }
+
     /// Returns `true` when the Markdown view-mode switcher (`Source | Split | Live`) should be shown
     /// for `doc` — stays visible even after switching back to `Source` mode!
     #[must_use]
@@ -156,6 +177,9 @@ impl MarkdownWorkbench {
         self.doc_modes.remove(&doc_id);
         if self.live_edit.as_ref().is_some_and(|e| e.doc_id == doc_id) {
             self.live_edit = None;
+        }
+        if self.last_synced_source_line.is_some_and(|(id, _)| id == doc_id) {
+            self.last_synced_source_line = None;
         }
     }
 
@@ -191,6 +215,7 @@ impl MarkdownWorkbench {
         self.cached_key = None;
         self.last_line_count = 0;
         self.live_edit = None;
+        self.last_synced_source_line = None;
     }
 
     /// Returns cached headings `(zero_based_line, level, text)` if this workbench already holds an
@@ -342,6 +367,21 @@ impl MarkdownWorkbench {
         Some(MarkdownWorkbenchEvent::ReplaceLineRange { start_line: old_start, end_line: old_end, new_text: next_text })
     }
 
+    fn resolve_split_scroll_target(&mut self, ui: &Ui, rect: Rect, doc_id: DocumentId, source_top_line: Option<usize>) -> Option<usize> {
+        if let Some(explicit) = self.pending_scroll_line.take() {
+            if let Some(src) = source_top_line {
+                self.last_synced_source_line = Some((doc_id, src));
+            }
+            return Some(explicit);
+        }
+        let src_line = source_top_line?;
+        let user_scrolling_preview =
+            ui.ctx().input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)) && i.smooth_scroll_delta.y.abs() > 0.1);
+        let prev = self.last_synced_source_line;
+        self.last_synced_source_line = Some((doc_id, src_line));
+        if prev != Some((doc_id, src_line)) && !user_scrolling_preview { Some(src_line) } else { None }
+    }
+
     /// Renders the side preview pane (used in [`MarkdownViewMode::Split`]).
     pub fn show_split_preview(
         &mut self,
@@ -349,6 +389,7 @@ impl MarkdownWorkbench {
         doc: &Document,
         base_font_size: f32,
         style: MarkdownStylePreset,
+        source_top_line: Option<usize>,
         palette: &EditorPalette,
     ) -> Vec<MarkdownWorkbenchEvent> {
         self.ensure_synced(ui.ctx(), doc);
@@ -359,7 +400,9 @@ impl MarkdownWorkbench {
         let content_w = (rect.width() - 48.0).clamp(180.0, 820.0).floor();
         let cache_key = RenderCacheKey::for_frame(ui.ctx(), doc.id, doc.buffer.revision(), style, base_font_size, content_w, palette);
         self.render_cache.sync(cache_key, self.nodes.len());
-        let scroll_target = self.pending_scroll_line.take();
+        let scroll_target = self.resolve_split_scroll_target(ui, rect, doc.id, source_top_line);
+        let click_pos = ui.ctx().input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
+        let mut clicked_source_line: Option<usize> = None;
 
         ScrollArea::vertical().id_salt(("textcraft_md_split_preview", doc.id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -394,6 +437,7 @@ impl MarkdownWorkbench {
                     };
                     let mut scrolled = false;
                     for (idx, node) in self.nodes.iter().enumerate() {
+                        let x0 = ui.cursor().min.x;
                         let y0 = ui.cursor().min.y;
                         let is_scroll_hit = !scrolled && scroll_target.is_some_and(|t| node.end_line >= t);
                         if !is_scroll_hit
@@ -403,15 +447,25 @@ impl MarkdownWorkbench {
                             let _ = ui.allocate_exact_size(Vec2::new(content_w, known_h), Sense::hover());
                             continue;
                         }
+                        let ev_before = raw_events.len();
                         render_md_node(ui, idx, node, &mut rctx, &mut raw_events);
                         let measured = (ui.cursor().min.y - y0).max(0.0);
                         if measured > 0.0 {
                             rctx.cache.set_block_height(idx, measured);
                         }
+                        let block_rect = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(content_w, measured.max(24.0)));
                         if is_scroll_hit {
-                            let target_rect = Rect::from_min_size(Pos2::new(ui.cursor().min.x, y0), Vec2::new(content_w, measured.max(24.0)));
-                            ui.scroll_to_rect_animation(target_rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                            ui.scroll_to_rect_animation(block_rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
                             scrolled = true;
+                        }
+                        if clicked_source_line.is_none()
+                            && raw_events.len() == ev_before
+                            && let Some(pos) = click_pos
+                            && rect.contains(pos)
+                            && block_rect.contains(pos)
+                            && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+                        {
+                            clicked_source_line = Some(node.start_line);
                         }
                     }
                 });
@@ -419,7 +473,11 @@ impl MarkdownWorkbench {
             ui.add_space(24.0);
         });
 
-        self.convert_render_events(ui.ctx(), raw_events)
+        let mut events = self.convert_render_events(ui.ctx(), raw_events);
+        if let Some(line) = clicked_source_line {
+            events.push(MarkdownWorkbenchEvent::JumpToSourceLine(line));
+        }
+        events
     }
 
     /// Renders the single-canvas Live WYSIWYG editor (used in [`MarkdownViewMode::Live`]).
@@ -470,6 +528,9 @@ impl MarkdownWorkbench {
         let mut active_block_rect: Option<Rect> = None;
 
         let escape_pressed = self.live_edit.is_some() && ui.ctx().input(|i| i.key_pressed(Key::Escape));
+        let right_click_pos =
+            ui.ctx().input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten()).filter(|p| rect.contains(*p));
+        let mut right_clicked_node: Option<(usize, usize)> = None;
         let cache_key = RenderCacheKey::for_frame(ui.ctx(), doc.id, doc.buffer.revision(), style, base_font_size, content_w, palette);
         self.render_cache.sync(cache_key, self.nodes.len());
         let scroll_target = self.pending_scroll_line.take();
@@ -555,15 +616,18 @@ impl MarkdownWorkbench {
                                             click_to_edit: true,
                                             dimmed: self.focus_mode && has_active,
                                         };
+                                        let x0 = ui.cursor().min.x;
                                         render_md_node(ui, idx, node, &mut rctx, &mut raw_events);
                                         let measured = (ui.cursor().min.y - y0).max(0.0);
                                         if measured > 0.0 {
                                             rctx.cache.set_block_height(idx, measured);
                                         }
+                                        let node_rect = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(content_w, measured.max(24.0)));
+                                        if right_clicked_node.is_none() && right_click_pos.is_some_and(|p| node_rect.contains(p)) {
+                                            right_clicked_node = Some((node.start_line, node.end_line));
+                                        }
                                         if is_scroll_hit {
-                                            let target_rect =
-                                                Rect::from_min_size(Pos2::new(ui.cursor().min.x, y0), Vec2::new(content_w, measured.max(24.0)));
-                                            ui.scroll_to_rect_animation(target_rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                                            ui.scroll_to_rect_animation(node_rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
                                             scrolled = true;
                                         }
                                     }
@@ -672,7 +736,55 @@ impl MarkdownWorkbench {
             self.live_edit = None;
         }
 
+        self.handle_live_context_menu(ui, doc, right_click_pos, right_clicked_node, palette, &mut out_events);
+
         out_events
+    }
+
+    fn handle_live_context_menu(
+        &mut self,
+        ui: &Ui,
+        doc: &Document,
+        right_click_pos: Option<Pos2>,
+        right_clicked_node: Option<(usize, usize)>,
+        palette: &EditorPalette,
+        out_events: &mut Vec<MarkdownWorkbenchEvent>,
+    ) {
+        if right_click_pos.is_some() {
+            self.live_context_target = right_clicked_node.map(|(s, e)| (doc.id, s, e));
+        }
+        let has_copyable = self.live_edit.as_ref().is_some_and(|e| !e.text.is_empty()) || !doc.buffer.is_empty();
+        let Some(action) = show_markdown_live_context_menu(ui, right_click_pos, doc.read_only, has_copyable, palette) else {
+            return;
+        };
+        let target_node = self.live_context_target.take().filter(|(id, _, _)| *id == doc.id);
+        match action {
+            LiveContextAction::Format(fmt) => {
+                if !doc.read_only
+                    && let Some((_, start_line, end_line)) = target_node
+                    && self.live_edit.as_ref().is_none_or(|e| e.start_line != start_line || e.end_line != end_line)
+                {
+                    self.activate_block_at(doc, start_line, end_line, LiveCursorPos::End);
+                }
+                out_events.push(MarkdownWorkbenchEvent::Format(fmt));
+            }
+            LiveContextAction::Undo => out_events.push(MarkdownWorkbenchEvent::Undo),
+            LiveContextAction::Redo => out_events.push(MarkdownWorkbenchEvent::Redo),
+            LiveContextAction::Copy => {
+                let copied = if let Some(edit) = self.live_edit.as_ref() {
+                    let (a, b) = clamped_char_range(&edit.text, edit.selection);
+                    if a < b { char_slice(&edit.text, a, b).to_owned() } else { serialize_live_edit(edit) }
+                } else if let Some((_, start_line, end_line)) = target_node {
+                    extract_line_range_text(doc, start_line, end_line)
+                } else {
+                    doc.buffer.text()
+                };
+                if !copied.is_empty() {
+                    ui.ctx().copy_text(copied);
+                }
+            }
+            LiveContextAction::SwitchToSource => out_events.push(MarkdownWorkbenchEvent::SwitchToSource),
+        }
     }
 
     fn activate_block_at(&mut self, doc: &Document, start_line: usize, end_line: usize, cursor: LiveCursorPos) {
@@ -1050,5 +1162,20 @@ mod tests {
                 LiveItem::BlankLine(7),
             ]
         );
+    }
+
+    #[test]
+    fn demote_splits_to_live_only_converts_split_tabs() {
+        let mut wb = super::MarkdownWorkbench::default();
+        let d1 = textcraft_engine::DocumentId(1);
+        let d2 = textcraft_engine::DocumentId(2);
+        let d3 = textcraft_engine::DocumentId(3);
+        wb.set_mode_for(d1, super::MarkdownViewMode::Source);
+        wb.set_mode_for(d2, super::MarkdownViewMode::Split);
+        wb.set_mode_for(d3, super::MarkdownViewMode::Live);
+        wb.demote_splits_to_live();
+        assert_eq!(wb.mode_for(d1), super::MarkdownViewMode::Source);
+        assert_eq!(wb.mode_for(d2), super::MarkdownViewMode::Live);
+        assert_eq!(wb.mode_for(d3), super::MarkdownViewMode::Live);
     }
 }

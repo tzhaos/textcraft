@@ -7,8 +7,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use craft_ui::contract::{Bind, Show as _};
-use craft_ui::text::TextField;
 use egui::{Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 use crate::i18n::tr;
@@ -170,23 +168,6 @@ pub fn show_workspace_tree_body(
     palette: &EditorPalette,
 ) -> Option<WorkspaceTreeEvent> {
     let mut event = None;
-    if let Some(root) = &state.root {
-        let root_name = root.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| tr("Workspace"));
-        Frame::NONE.inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(root_name).size(11.5).strong().color(palette.text_muted));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if header_icon_btn(ui, "ws_dock_open_dir", LucideIcon::FolderOpen, tr("Open Folder…"), palette) {
-                        event = Some(WorkspaceTreeEvent::PickRootFolder);
-                    }
-                    if header_icon_btn(ui, "ws_dock_refresh", LucideIcon::RefreshCw, tr("Refresh Workspace"), palette) {
-                        event = Some(WorkspaceTreeEvent::Refresh);
-                    }
-                });
-            });
-        });
-    }
-
     if state.root.is_none() {
         Frame::NONE.inner_margin(Margin::symmetric(14, 24)).show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -207,9 +188,22 @@ pub fn show_workspace_tree_body(
         return event;
     }
 
-    // Instant filename filter input.
-    Frame::NONE.inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-        let _ = TextField::search("Filter Workspace Files", Bind::bound(&mut state.filter)).placeholder(tr("Filter files…")).width_chars(24).show(ui);
+    // Single compact search + folder action strip (no redundant second header bar under the card header).
+    Frame::NONE.inner_margin(Margin::symmetric(8, 8)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let avail_w = (ui.available_width() - 52.0).max(80.0);
+            let _ = ui.add_sized(
+                Vec2::new(avail_w, 26.0),
+                egui::TextEdit::singleline(&mut state.filter).hint_text(tr("Filter files…")).font(FontId::proportional(12.0)),
+            );
+            if header_icon_btn(ui, "ws_dock_refresh", LucideIcon::RefreshCw, tr("Refresh Workspace"), palette) {
+                event = Some(WorkspaceTreeEvent::Refresh);
+            }
+            if header_icon_btn(ui, "ws_dock_open_dir", LucideIcon::FolderOpen, tr("Open Folder…"), palette) {
+                event = Some(WorkspaceTreeEvent::PickRootFolder);
+            }
+        });
     });
 
     let needle = state.filter.trim().to_ascii_lowercase();

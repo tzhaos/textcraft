@@ -61,11 +61,13 @@ pub struct ToolbarStateSnapshot {
 /// Window-level view controls anchored at the fixed far-right of the TitleBar (before window captions).
 #[derive(Clone, Copy, Debug)]
 pub struct WorkbenchViewControlsSnapshot {
+    pub is_minimal: bool,
     pub show_md_modes: bool,
     pub md_mode: MarkdownViewMode,
     pub focus_mode: bool,
     pub show_outline_btn: bool,
     pub outline_open: bool,
+    pub show_new_tab_btn: bool,
 }
 
 /// Event emitted by the fixed TitleBar workbench view controls ([`show_titlebar_workbench_controls`]).
@@ -74,6 +76,7 @@ pub enum WorkbenchViewControlEvent {
     SetMarkdownMode(MarkdownViewMode),
     ToggleFocusMode,
     ToggleOutline,
+    NewTab,
 }
 
 const HEADING_POPUP_KEY: &str = "textcraft_tb_heading_popup";
@@ -556,17 +559,19 @@ pub fn show_titlebar_workbench_controls(
     palette: &EditorPalette,
 ) -> Option<WorkbenchViewControlEvent> {
     let show_focus = snap.show_md_modes && snap.md_mode == MarkdownViewMode::Live;
+    let has_trailing = snap.show_outline_btn || snap.show_new_tab_btn;
+    let mode_w = if snap.is_minimal { 56.0 } else { 84.0 };
     let mut total_w = 0.0f32;
     if show_focus {
         total_w += 26.0 + 6.0;
     }
     if snap.show_md_modes {
-        total_w += 84.0;
+        total_w += mode_w;
     }
-    if snap.show_md_modes && snap.show_outline_btn {
+    if snap.show_md_modes && has_trailing {
         total_w += 11.0;
     }
-    if snap.show_outline_btn {
+    if has_trailing {
         total_w += 26.0;
     }
     if total_w <= 0.0 {
@@ -583,7 +588,8 @@ pub fn show_titlebar_workbench_controls(
     let ctrl_h = bar_rect.height().min(22.0);
     let mut cursor_right = bar_rect.max.x - 4.0;
 
-    // 1. Far-right fixed slot: Document Outline sidebar toggle (never moves!).
+    // 1. Far-right fixed slot: Document Outline sidebar toggle (Standard/Workspace) or `+` New Tab
+    //    shortcut when Minimal mode collapses the single-tab strip.
     if snap.show_outline_btn {
         let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, ctrl_h));
         let resp = ui.interact(rect, ui.make_persistent_id("titlebar_outline_btn"), Sense::click());
@@ -591,7 +597,7 @@ pub fn show_titlebar_workbench_controls(
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        paint_tool_button_bg(ui.painter(), rect, snap.outline_open, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
+        paint_header_floating_icon_btn_bg(ui.painter(), rect, snap.outline_open, resp.hovered(), palette);
         let color = if snap.outline_open {
             palette.accent_text
         } else if resp.hovered() {
@@ -605,19 +611,33 @@ pub fn show_titlebar_workbench_controls(
             event = Some(WorkbenchViewControlEvent::ToggleOutline);
         }
         cursor_right = rect.min.x;
+    } else if snap.show_new_tab_btn {
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, ctrl_h));
+        let resp = ui.interact(rect, ui.make_persistent_id("titlebar_new_tab_btn"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("New Tab (Ctrl+N)")));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint_tool_button_bg(ui.painter(), rect, false, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
+        let color = if resp.hovered() { palette.text_normal } else { palette.text_muted };
+        paint_lucide_icon(ui.ctx(), ui.painter(), rect.center(), 14.5, LucideIcon::Plus, color);
+        show_codex_tooltip_placed(ui, &resp, tr("New Tab"), Some("Ctrl+N"), TooltipPlacement::Below, palette);
+        if resp.clicked() {
+            event = Some(WorkbenchViewControlEvent::NewTab);
+        }
+        cursor_right = rect.min.x;
     }
 
-    if snap.show_md_modes && snap.show_outline_btn {
+    if snap.show_md_modes && has_trailing {
         let sep_x = snap_to_pixel(cursor_right - 5.5, ui.ctx().pixels_per_point());
         ui.painter().line_segment([Pos2::new(sep_x, center_y - 5.5), Pos2::new(sep_x, center_y + 5.5)], Stroke::new(1.0, palette.card_divider));
         cursor_right -= 11.0;
     }
 
-    // 2. Fixed Markdown 3-mode compact icon capsule (`Source | Split | Live`, always present in Source too).
+    // 2. Fixed Markdown mode capsule: 2-state (`Source | Live`) in Minimal, 3-state (`Source | Split | Live`) otherwise.
     if snap.show_md_modes {
-        let seg_w = 84.0;
-        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - seg_w * 0.5, center_y), Vec2::new(seg_w, ctrl_h));
-        if let Some(next_mode) = show_mode_icon_capsule(ui, seg_rect, snap.md_mode, palette) {
+        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - mode_w * 0.5, center_y), Vec2::new(mode_w, ctrl_h));
+        if let Some(next_mode) = show_mode_icon_capsule(ui, seg_rect, snap.md_mode, snap.is_minimal, palette) {
             event = Some(WorkbenchViewControlEvent::SetMarkdownMode(next_mode));
         }
         cursor_right = seg_rect.min.x - 6.0;
@@ -631,7 +651,7 @@ pub fn show_titlebar_workbench_controls(
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        paint_tool_button_bg(ui.painter(), rect, snap.focus_mode, resp.hovered(), ToolbarColorScheme::Monochrome, palette);
+        paint_header_floating_icon_btn_bg(ui.painter(), rect, snap.focus_mode, resp.hovered(), palette);
         let color = if snap.focus_mode {
             palette.accent_text
         } else if resp.hovered() {
@@ -864,19 +884,55 @@ fn resolve_icon_color(group: ToolGroup, active: bool, hovered: bool, scheme: Too
     }
 }
 
-/// Sleek, icon-only 3-state Markdown view mode capsule (`Source | Split | Live`) for the TitleBar.
-fn show_mode_icon_capsule(ui: &mut Ui, rect: Rect, active_mode: MarkdownViewMode, palette: &EditorPalette) -> Option<MarkdownViewMode> {
+fn paint_header_floating_icon_btn_bg(painter: &egui::Painter, rect: Rect, active: bool, hovered: bool, palette: &EditorPalette) {
+    let shadow_col = Color32::from_black_alpha(if palette.is_dark { 28 } else { 9 });
+    paint_smooth_rounded_rect(painter, rect.translate(Vec2::new(0.0, 1.0)), UiRadius::CONTROL, shadow_col, Stroke::NONE);
+    if active {
+        let stroke = Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(
+                palette.accent_solid.r(),
+                palette.accent_solid.g(),
+                palette.accent_solid.b(),
+                if palette.is_dark { 96 } else { 78 },
+            ),
+        );
+        paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, palette.accent_soft, stroke);
+    } else if hovered {
+        paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, palette.card_row_hover_bg, Stroke::new(1.0, palette.control_border));
+    } else {
+        paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, palette.card_bg, Stroke::new(1.0, palette.card_border));
+    }
+}
+
+/// Sleek icon-only Markdown view mode floating white island capsule (`Source | Live` in Minimal,
+/// `Source | Split | Live` in Standard/Workspace).
+fn show_mode_icon_capsule(
+    ui: &mut Ui,
+    rect: Rect,
+    active_mode: MarkdownViewMode,
+    is_minimal: bool,
+    palette: &EditorPalette,
+) -> Option<MarkdownViewMode> {
     let mut picked = None;
-    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.gutter_bg, Stroke::new(1.0, palette.card_divider));
+    let shadow_col = Color32::from_black_alpha(if palette.is_dark { 30 } else { 10 });
+    paint_smooth_rounded_rect(ui.painter(), rect.translate(Vec2::new(0.0, 1.0)), UiRadius::CONTROL, shadow_col, Stroke::NONE);
+    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.card_bg, Stroke::new(1.0, palette.card_border));
     let inner = rect.shrink(2.0);
-    let modes = [
+    let modes_min: [(MarkdownViewMode, ToolIcon, &str, Option<&str>); 2] = [
+        (MarkdownViewMode::Source, ToolIcon::ModeSource, tr("Source Mode"), None),
+        (MarkdownViewMode::Live, ToolIcon::ModeLive, tr("Live WYSIWYG"), Some("Ctrl+Shift+V")),
+    ];
+    let modes_full: [(MarkdownViewMode, ToolIcon, &str, Option<&str>); 3] = [
         (MarkdownViewMode::Source, ToolIcon::ModeSource, tr("Source Mode"), None),
         (MarkdownViewMode::Split, ToolIcon::ModeSplit, tr("Split Preview"), Some("Ctrl+Shift+V")),
         (MarkdownViewMode::Live, ToolIcon::ModeLive, tr("Live WYSIWYG"), None),
     ];
+    let slice: &[(MarkdownViewMode, ToolIcon, &str, Option<&str>)] = if is_minimal { &modes_min } else { &modes_full };
+    let count = slice.len() as f32;
     let seg_gap = 2.0;
-    let seg_w = (inner.width() - seg_gap * 2.0) / 3.0;
-    for (idx, (mode, icon, tip, shortcut)) in modes.into_iter().enumerate() {
+    let seg_w = (inner.width() - seg_gap * (count - 1.0)) / count;
+    for (idx, &(mode, icon, tip, shortcut)) in slice.iter().enumerate() {
         let seg_rect = Rect::from_min_size(Pos2::new(inner.min.x + idx as f32 * (seg_w + seg_gap), inner.min.y), Vec2::new(seg_w, inner.height()));
         let is_active = active_mode == mode;
         let resp = ui.interact(seg_rect, ui.make_persistent_id(("titlebar_md_mode", idx)), Sense::click());
@@ -885,18 +941,18 @@ fn show_mode_icon_capsule(ui: &mut Ui, rect: Rect, active_mode: MarkdownViewMode
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if is_active {
-            paint_smooth_rounded_rect(ui.painter(), seg_rect, UiRadius::SM, palette.card_bg, Stroke::new(1.0, palette.card_border));
+            paint_smooth_rounded_rect(ui.painter(), seg_rect, UiRadius::SM, palette.accent_solid, Stroke::NONE);
         } else if resp.hovered() {
             paint_smooth_rounded_rect(ui.painter(), seg_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
         }
         let color = if is_active {
-            palette.accent_text
+            palette.accent_on_solid
         } else if resp.hovered() {
             palette.text_normal
         } else {
             palette.text_muted
         };
-        paint_tool_icon(ui.ctx(), ui.painter(), seg_rect.center(), 14.0, icon, color);
+        paint_tool_icon(ui.ctx(), ui.painter(), seg_rect.center(), 13.5, icon, color);
         show_codex_tooltip_placed(ui, &resp, tip, shortcut, TooltipPlacement::Below, palette);
         if resp.clicked() {
             picked = Some(mode);

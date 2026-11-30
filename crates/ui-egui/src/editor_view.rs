@@ -17,7 +17,7 @@ use textcraft_engine::DocumentId;
 use textcraft_search::MatchSpan;
 use textcraft_syntax::{HighlightRole, HighlightSpan, LOG_LANGUAGE_NAME, LineHighlighter, highlight_log_line, is_language_ready};
 
-use crate::context_menus::{EditorContextAction, show_editor_context_menu};
+use crate::context_menus::{EditorContextAction, EditorContextOpts, show_editor_context_menu};
 use crate::display::{RefreshRateMode, hairline_stroke_width, request_adaptive_repaint, smooth_damp_step, snap_to_pixel, snap_to_pixel_center};
 use crate::palette::EditorPalette;
 
@@ -538,6 +538,8 @@ pub struct EditorViewState {
     smooth_scroll_target: Option<f32>,
     /// Last observed vertical scroll offset for smooth jump interpolation.
     last_scroll_y: f32,
+    /// Zero-based buffer line currently at the top of the editor viewport (used for Markdown Split sync scroll).
+    pub top_visible_line: usize,
     /// Cached syntax highlighting spans for up to 16 open documents.
     pub syntax_cache: SyntaxCache,
     /// Cached shaped text galleys & fold flags for visible viewport lines.
@@ -767,6 +769,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
 
         let (visible_first, first_row_y_rel, visible_last, visible_rows) =
             compute_visible_row_window(frame.config.word_wrap, &state.wrap_index, viewport, row_height, display_row_count);
+        state.top_visible_line = projected.as_ref().and_then(|p| p.get(visible_first)).map_or(visible_first, |p| p.line_idx);
 
         let max_buf_line = projected.as_ref().and_then(|p| p.get(visible_last)).map_or(visible_last, |p| p.line_idx);
         let is_log_syntax = frame.syntax_name == LOG_LANGUAGE_NAME;
@@ -930,7 +933,7 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             paint_opaque_gutter(ui, &painter, &geometry, &rows, primary_pos.line, &font_id, frame);
         }
         if frame.config.show_overview_marks && total_buffer_lines > 1 {
-            paint_overview_marks(ui, frame, total_buffer_lines, primary_pos.line);
+            paint_overview_marks(ui, frame, total_buffer_lines, visible_rows, primary_pos.line);
         }
 
         handle_pointer_input(ui, &response, &geometry, frame, &rows, state, &mut actions);
@@ -995,8 +998,13 @@ fn paint_opaque_gutter(
 }
 
 fn handle_editor_context_menu(ui: &mut Ui, response: &egui::Response, frame: &EditorFrame<'_>, actions: &mut Vec<EditorAction>) -> bool {
-    let has_selection = frame.buffer.selections().as_slice().iter().any(|s| !s.is_empty());
-    let Some(ctx_action) = show_editor_context_menu(ui, response, has_selection, frame.read_only, frame.config.word_wrap, frame.palette) else {
+    let opts = EditorContextOpts {
+        has_selection: frame.buffer.selections().as_slice().iter().any(|s| !s.is_empty()),
+        read_only: frame.read_only,
+        word_wrap: frame.config.word_wrap,
+        is_markdown: frame.syntax_name.eq_ignore_ascii_case("markdown"),
+    };
+    let Some(ctx_action) = show_editor_context_menu(ui, response, opts, frame.palette) else {
         return false;
     };
     match ctx_action {
@@ -1335,15 +1343,20 @@ fn paint_word_occurrences(
 
 /// Paints a sleek 5px overview marker lane along the far-right viewport edge showing bookmarks,
 /// search matches, and the active caret line for instant spatial orientation in long files.
-fn paint_overview_marks(ui: &Ui, frame: &EditorFrame<'_>, total_lines: usize, active_line: usize) {
+fn paint_overview_marks(ui: &Ui, frame: &EditorFrame<'_>, total_lines: usize, visible_rows: usize, active_line: usize) {
     let clip = ui.clip_rect();
     if clip.height() < 48.0 || clip.width() < 80.0 {
         return;
     }
-    let lane_w = 5.0;
-    let lane_x = clip.max.x - lane_w - 2.0;
-    let top_y = clip.min.y + 4.0;
-    let span_h = (clip.height() - 8.0).max(1.0);
+    let has_marks = !frame.search_matches.is_empty() || !frame.bookmarks.is_empty();
+    let overflows_vertically = total_lines > visible_rows;
+    if !has_marks && !overflows_vertically {
+        return;
+    }
+    let lane_w = 4.0;
+    let lane_x = clip.max.x - lane_w - 5.0;
+    let top_y = clip.min.y + 12.0;
+    let span_h = (clip.height() - 24.0).max(1.0);
     let denom = (total_lines.saturating_sub(1)).max(1) as f32;
     let painter = ui.painter_at(clip);
 
@@ -1373,9 +1386,17 @@ fn paint_overview_marks(ui: &Ui, frame: &EditorFrame<'_>, total_lines: usize, ac
         painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x, y.round()), Vec2::new(lane_w, 3.0)), 1.0, frame.palette.accent_solid);
     }
 
-    // Active caret line indicator.
-    let caret_y = top_y + (active_line.min(total_lines.saturating_sub(1)) as f32 / denom) * span_h;
-    painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x - 1.0, caret_y.round()), Vec2::new(lane_w + 1.0, 2.0)), 1.0, frame.palette.text_muted);
+    // Active caret line indicator (only for scrollable documents so short files stay spotless).
+    if overflows_vertically {
+        let caret_y = top_y + (active_line.min(total_lines.saturating_sub(1)) as f32 / denom) * span_h;
+        let caret_mark = Color32::from_rgba_unmultiplied(
+            frame.palette.accent_solid.r(),
+            frame.palette.accent_solid.g(),
+            frame.palette.accent_solid.b(),
+            if frame.palette.is_dark { 120 } else { 110 },
+        );
+        painter.rect_filled(Rect::from_min_size(Pos2::new(lane_x - 1.0, caret_y.round()), Vec2::new(lane_w + 1.0, 2.0)), 1.0, caret_mark);
+    }
 }
 
 fn build_rainbow_csv_layout_job(

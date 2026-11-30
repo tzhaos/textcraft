@@ -58,6 +58,8 @@ pub enum NotificationActionId {
     UpdateRetryDownload,
     /// Open the persistent self-update diagnostic log right inside a TextCraft tab.
     OpenUpdateLog(PathBuf),
+    /// Open formatted Markdown release notes right inside a read-only TextCraft Live tab.
+    OpenReleaseNotes { version: String, notes: String, html_url: String },
     /// Open an external HTTPS URL in the user's browser.
     OpenUrl(String),
     /// Reveal a file or folder in Windows Explorer.

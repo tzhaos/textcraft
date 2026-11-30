@@ -69,7 +69,7 @@ use textcraft_search::DirectorySearchUpdate;
 use textcraft_syntax::warm_up_background;
 use web_time::Instant;
 
-use crate::app_workspace::{handle_find_replace_event, jump_to_line, show_status_slot, show_title_bar_slot, workbench_body};
+use crate::app_workspace::{handle_find_replace_event, jump_to_line, show_title_bar_slot, workbench_body};
 use crate::command_palette::{CommandPaletteState, show_command_palette};
 use crate::context_menus::reveal_in_file_explorer;
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
@@ -98,7 +98,7 @@ use crate::storage::{
     default_file_state_path, default_macro_path, default_session_path, default_settings_path, load_persisted_settings,
     load_persisted_settings_with_recovery, record_recent_file,
 };
-use crate::updater::AppUpdater;
+use crate::updater::{AppUpdater, UpdatePrefs};
 use crate::watcher::FileWatcher;
 use crate::workers::BackgroundWorkers;
 use crate::workspace_tree::WorkspaceTreeState;
@@ -436,6 +436,12 @@ impl TextCraftApp {
             None
         };
         let md_split_ratio = f32::from(prefs.md_split_ratio_permille.clamp(220, 780)) / 1000.0;
+        let mut updater = AppUpdater::new(disable_auto_update);
+        updater.set_prefs(UpdatePrefs {
+            max_threads: usize::from(prefs.update_download_threads),
+            include_prereleases: prefs.update_include_prereleases,
+            mirror_prefix: prefs.update_mirror_prefix.clone(),
+        });
         Self {
             env,
             suite_theme,
@@ -481,7 +487,7 @@ impl TextCraftApp {
             shell_feedback: None,
             notifications,
             workers: BackgroundWorkers::default(),
-            updater: AppUpdater::new(disable_auto_update),
+            updater,
             live_filter: LiveFilterState::default(),
             outline: None,
             markdown: None,
@@ -493,6 +499,31 @@ impl TextCraftApp {
             dock_runtime: DockRuntimeState::default(),
             frame_init: FrameInitCache::default(),
         }
+    }
+
+    pub(crate) fn sync_updater_prefs(&mut self) {
+        self.updater.set_prefs(UpdatePrefs {
+            max_threads: usize::from(self.prefs.update_download_threads),
+            include_prereleases: self.prefs.update_include_prereleases,
+            mirror_prefix: self.prefs.update_mirror_prefix.clone(),
+        });
+    }
+
+    pub(crate) fn open_release_notes_tab(&mut self, version: &str, notes: &str, html_url: &str) {
+        let title = format!("TextCraft {version} — Release Notes.md");
+        if let Some(existing_id) = self.engine.documents().iter().find(|d| d.path.is_none() && d.title == title).map(|d| d.id) {
+            self.split.open_doc_in_active_pane(existing_id, true);
+            self.sync_engine_to_doc(existing_id);
+            let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            md.set_mode_for(existing_id, MarkdownViewMode::Live);
+            return;
+        }
+        let body = format!("# TextCraft {version}\n\n[{link_label}]({html_url})\n\n---\n\n{notes}\n", link_label = tr("Open Releases"));
+        let doc_id = self.engine.open_virtual_document(title, &body, "Markdown", true);
+        self.split.open_doc_in_active_pane(doc_id, true);
+        self.sync_engine_to_doc(doc_id);
+        let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+        md.set_mode_for(doc_id, MarkdownViewMode::Live);
     }
 
     pub(crate) fn is_dock_panel_visible(&self, panel: DockPanelId) -> bool {
@@ -516,7 +547,8 @@ impl TextCraftApp {
         let Some(doc) = self.engine.active_document() else {
             return MarkdownViewMode::Source;
         };
-        self.markdown.as_deref().map_or(MarkdownViewMode::Source, |m| m.mode_for(doc.id))
+        let mode = self.markdown.as_deref().map_or(MarkdownViewMode::Source, |m| m.mode_for(doc.id));
+        if self.prefs.workbench_tier == WorkbenchTier::Minimal && mode == MarkdownViewMode::Split { MarkdownViewMode::Live } else { mode }
     }
 
     pub(crate) fn active_has_markdown_controls(&self) -> bool {
@@ -717,6 +749,13 @@ impl TextCraftApp {
         }
     }
 
+    /// Pins or unpins the active document tab for automated visual QA.
+    pub fn set_active_tab_pinned_for_automation(&mut self, pinned: bool) {
+        if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
+            self.split.set_pinned(doc_id, pinned);
+        }
+    }
+
     /// Switches the progressive on-demand workbench tier, lazily allocating or dropping subsystems.
     pub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {
         self.prefs.workbench_tier = tier;
@@ -725,6 +764,9 @@ impl TextCraftApp {
             WorkbenchTier::Minimal => {
                 self.workspace_tree = None;
                 self.outline = None;
+                if let Some(md) = self.markdown.as_mut() {
+                    md.demote_splits_to_live();
+                }
                 if self.split.is_split()
                     && let Some(active_id) = self.engine.active_document().map(|d| d.id)
                 {
@@ -1008,13 +1050,59 @@ impl ShellApp for TextCraftApp {
         let window_title = self.window_title();
         let status_visible = self.prefs.show_status_bar;
 
-        let _ = AppShell::new(WindowKey::main())
+        let shell_out = AppShell::new(WindowKey::main())
             .window_title(window_title)
             .title_bar(|_| None, show_title_bar_slot)
-            .status(status_visible, |_| None, show_status_slot)
             .body_label("TextCraft Editor")
             .body(workbench_body)
             .show(ui, self);
+
+        // Paint ONE continuous Search-Studio 12px rounded perimeter around the unified master sheet
+        // (top Tab Bar + below-tabs Menu Bar + flush extended sidebars/editor + integrated footer)
+        // and clean up AppShell's legacy TitleBar divider seam on the outer stage margins.
+        let body_rect = shell_out.regions.body;
+        if body_rect.is_positive() {
+            let stage_palette = EditorPalette::resolve_from_env(&self.env, &ctx);
+            let screen = ctx.content_rect();
+            let sheet_rect = egui::Rect::from_min_max(
+                egui::Pos2::new(screen.min.x + app_workspace::SHEET_MARGIN_X, screen.min.y + app_workspace::SHEET_MARGIN_TOP),
+                egui::Pos2::new(
+                    (screen.max.x - app_workspace::SHEET_MARGIN_X).max(screen.min.x + app_workspace::SHEET_MARGIN_X),
+                    (screen.max.y - app_workspace::SHEET_MARGIN_BOTTOM).max(screen.min.y + app_workspace::SHEET_MARGIN_TOP),
+                ),
+            );
+            let seam_painter = ui.painter_at(screen);
+            let left_margin = egui::Rect::from_min_max(
+                egui::Pos2::new(screen.min.x, body_rect.min.y - 1.5),
+                egui::Pos2::new(sheet_rect.min.x, body_rect.min.y + 1.5),
+            );
+            let right_margin = egui::Rect::from_min_max(
+                egui::Pos2::new(sheet_rect.max.x, body_rect.min.y - 1.5),
+                egui::Pos2::new(screen.max.x, body_rect.min.y + 1.5),
+            );
+            seam_painter.rect_filled(left_margin, 0.0, stage_palette.stage_bg);
+            seam_painter.rect_filled(right_margin, 0.0, stage_palette.stage_bg);
+            // Crisp 1px internal hairline between Row 1 (Tab Bar) and Row 2 (Menu Bar).
+            seam_painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::Pos2::new(sheet_rect.min.x + 1.0, body_rect.min.y - 1.0),
+                    egui::Pos2::new(sheet_rect.max.x - 1.0, body_rect.min.y + 1.0),
+                ),
+                0.0,
+                stage_palette.island_header_bg,
+            );
+            seam_painter.line_segment(
+                [egui::Pos2::new(sheet_rect.min.x + 1.0, body_rect.min.y), egui::Pos2::new(sheet_rect.max.x - 1.0, body_rect.min.y)],
+                egui::Stroke::new(1.0, stage_palette.card_divider),
+            );
+            crate::ui_kit::paint_smooth_rounded_rect(
+                &seam_painter,
+                sheet_rect,
+                crate::ui_kit::UiRadius::CARD,
+                egui::Color32::TRANSPARENT,
+                egui::Stroke::new(1.0, stage_palette.card_border),
+            );
+        }
 
         let palette = EditorPalette::resolve_from_ui(ui);
         if self.find_replace.open {
@@ -1086,7 +1174,11 @@ impl ShellApp for TextCraftApp {
         let can_save_all_dirty = has_dirty_docs && self.engine.documents().iter().filter(|d| d.is_dirty()).all(|d| d.path.is_some());
         self.updater.tick(&ctx, has_dirty_docs, &mut self.notifications);
 
-        let status_bar_h = if status_visible { 32.0 } else { 0.0 };
+        let status_bar_h = if status_visible {
+            app_workspace::INTEGRATED_STATUS_HEIGHT + app_workspace::SHEET_MARGIN_BOTTOM
+        } else {
+            app_workspace::SHEET_MARGIN_BOTTOM
+        };
         let screen = ctx.content_rect();
         let fallback_anchor =
             egui::Rect::from_min_size(egui::Pos2::new(screen.max.x - 36.0, screen.max.y - status_bar_h), egui::Vec2::new(26.0, 24.0));
@@ -1106,6 +1198,9 @@ impl ShellApp for TextCraftApp {
                     } else if let Some(parent) = path.parent() {
                         reveal_in_file_explorer(parent);
                     }
+                }
+                NotificationActionId::OpenReleaseNotes { version, notes, html_url } => {
+                    self.open_release_notes_tab(version, notes, html_url);
                 }
                 NotificationActionId::CancelBackgroundTask => self.workers.cancel_open(),
                 _ => {

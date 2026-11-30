@@ -50,7 +50,9 @@ fn main() -> ExitCode {
         }
     };
 
-    // 2. Light theme (Pro Light) with Find & Replace bar open + CJK sample tab.
+    // 2. Light theme (Pro Light) with Find & Replace bar open + CJK sample tab + pinned first tab.
+    driver.execute_command(Command::SwitchTab { index: 0 });
+    driver.app_mut().set_active_tab_pinned_for_automation(true);
     driver.execute_command(Command::NewTab);
     driver.execute_command(Command::InsertText {
         char_idx: 0,
@@ -182,9 +184,9 @@ fn main() -> ExitCode {
         }
     };
 
-    // 11. Popup regression check: open TitleBar `文件` dropdown menu and hover a row to verify unified accent hover.
-    driver.click_at(34.0, 17.0);
-    let _ = driver.hover_at(90.0, 62.0);
+    // 11. Popup regression check: open below-tabs `文件` dropdown menu and hover a row to verify unified accent hover.
+    driver.click_at(34.0, 52.0);
+    let _ = driver.hover_at(90.0, 96.0);
     let menu_popup_report = match driver.capture_png(&out_dir.join("11_menu_popup_zh_light.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -197,7 +199,7 @@ fn main() -> ExitCode {
     driver.press_key(egui::Key::Escape, egui::Modifiers::NONE);
     driver.execute_command(Command::SwitchTab { index: 0 });
     driver.execute_command(Command::SetReadOnly { read_only: false });
-    let _ = driver.hover_at(1035.0, 784.0);
+    let _ = driver.hover_at(1035.0, 776.0);
     let status_hover_report = match driver.capture_png(&out_dir.join("12_status_bar_hover_zh_light.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -274,7 +276,7 @@ fn main() -> ExitCode {
         notifs.set_drawer_open(true);
     }
     driver.settle(2);
-    let _ = driver.hover_at(1258.0, 784.0);
+    let _ = driver.hover_at(1250.0, 776.0);
     driver.settle(2);
     let notif_drawer_report = match driver.capture_png(&out_dir.join("16_compare_and_notif_center_zh.png")) {
         Ok(r) => r,
@@ -381,6 +383,17 @@ fn capture_readme_github_qa(out_dir: &std::path::Path) -> Result<(), String> {
     driver.app_mut().scroll_markdown_to_line_for_automation(35);
     driver.settle(3);
     driver.capture_png(&out_dir.join("19_readme_github_tour_grid.png")).map_err(|e| e.to_string())?;
+
+    // Minimal mode: single-tab bar collapsed into TitleBar, 2-mode (`Source | Live`) capsule,
+    // zero floating toolbar, breathing-room status bar, and hybrid right-click syntax toolbox.
+    driver.app_mut().set_workbench_tier_for_automation(WorkbenchTier::Minimal);
+    driver.app_mut().scroll_markdown_to_line_for_automation(0);
+    driver.settle(3);
+    driver.capture_png(&out_dir.join("20_minimal_live_zh_light.png")).map_err(|e| e.to_string())?;
+
+    driver.right_click_at(720.0, 340.0);
+    driver.settle(2);
+    driver.capture_png(&out_dir.join("21_minimal_live_context_toolbox_zh_light.png")).map_err(|e| e.to_string())?;
     Ok(())
 }
 

@@ -243,7 +243,8 @@ pub(super) fn compass_badge_rect(edge: DockEdge, total_rect: Rect) -> Rect {
     Rect::from_center_size(center, Vec2::splat(36.0))
 }
 
-/// Computes exact screen rectangles for all 4 edge rails, expanded docked panels, and the center editor area.
+/// Computes exact flush screen rectangles for all 4 edge rails, expanded docked panels, and the center editor area
+/// inside the unified rounded sheet. In Minimal mode (`rails_visible == false`), every rail and sidebar disappears cleanly.
 #[must_use]
 pub fn compute_dock_rects(total_rect: Rect, layout: &DockLayoutConfig, rails_visible: bool) -> DockWorkspaceRects {
     if !rails_visible {
@@ -281,7 +282,6 @@ pub fn compute_dock_rects(total_rect: Rect, layout: &DockLayoutConfig, rails_vis
         max_x = r.min.x;
         r
     });
-
     let top_bar = (!top_ids.is_empty()).then(|| {
         let r = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, (min_y + HORIZ_RAIL_HEIGHT).min(max_y)));
         min_y = r.max.y;

@@ -1,7 +1,7 @@
 //! Persistence, file watching, native dialogs, single-instance IPC, search matching,
 //! and background worker polling for [`TextCraftApp`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -16,7 +16,8 @@ use textcraft_search::{
 use web_time::Instant;
 
 use crate::diagnostics::LogCategory;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_fmt};
+use crate::markdown::MarkdownWorkbench;
 use crate::panels::apply_preserve_case;
 use crate::storage::{ExternalChangePolicy, PersistedSettings, WorkbenchTier, record_recent_file};
 use crate::workers::ASYNC_OPEN_THRESHOLD_BYTES;
@@ -596,8 +597,159 @@ impl TextCraftApp {
 
     pub(crate) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        for path in dropped {
-            self.open_file_smart(ctx, path);
+        if dropped.is_empty() {
+            return;
         }
+        let active_md_info = self
+            .engine
+            .active_document()
+            .filter(|d| !d.read_only && MarkdownWorkbench::is_markdown_doc(d))
+            .map(|d| (d.path.clone(), d.buffer.line_ending().as_str().to_owned()));
+
+        let mut inserted_snippets = Vec::new();
+        for path in dropped {
+            if let Some((doc_path, _)) = &active_md_info
+                && is_markdown_image_path(&path)
+                && path.is_file()
+            {
+                match prepare_markdown_image_reference(&path, doc_path.as_deref()) {
+                    Ok((alt, target)) => inserted_snippets.push(format!("![{alt}]({target})")),
+                    Err(err) => {
+                        let _ = self.notifications.push_error(tr("Could not insert image"), err);
+                    }
+                }
+            } else {
+                self.open_file_smart(ctx, path);
+            }
+        }
+
+        if !inserted_snippets.is_empty()
+            && let Some((_, eol)) = active_md_info
+        {
+            let count_s = inserted_snippets.len().to_string();
+            let combined = inserted_snippets.join(&eol);
+            self.run_command(Command::EditSelections { text: combined });
+            self.status_note = tr_fmt("Inserted {count} image(s)", &[("count", &count_s)]);
+        }
+    }
+}
+
+/// Returns `true` when `path` has a common raster/vector image extension supported in Markdown.
+fn is_markdown_image_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg")
+}
+
+/// Resolves a dropped local image into `(alt_text, markdown_path)` for a Markdown document.
+///
+/// - If `doc_path` is saved on disk and `src` already lives inside `<doc_dir>`, returns a clean
+///   relative path with forward slashes without duplicating the file.
+/// - If `doc_path` is saved on disk and `src` is external, copies `src` into `<doc_dir>/assets/`
+///   using a collision-free filename and returns `assets/<name>`.
+/// - If `doc_path` is unsaved (`None`), returns a normalized path directly to `src`.
+fn prepare_markdown_image_reference(src: &Path, doc_path: Option<&Path>) -> Result<(String, String), String> {
+    let raw_stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let alt: String = raw_stem.chars().map(|c| if matches!(c, '[' | ']' | '\r' | '\n') { ' ' } else { c }).collect();
+    let alt = if alt.trim().is_empty() { "image".to_owned() } else { alt.trim().to_owned() };
+
+    let Some(doc_dir) = doc_path.and_then(Path::parent) else {
+        return Ok((alt, format_markdown_path(src)));
+    };
+
+    let src_canon = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    let dir_canon = std::fs::canonicalize(doc_dir).unwrap_or_else(|_| doc_dir.to_path_buf());
+    if let Ok(rel) = src_canon.strip_prefix(&dir_canon) {
+        return Ok((alt, format_markdown_path(rel)));
+    }
+
+    let assets_dir = doc_dir.join("assets");
+    std::fs::create_dir_all(&assets_dir).map_err(|e| format!("Failed to create assets directory ({e})."))?;
+    let dest = unique_asset_path(&assets_dir, src);
+    std::fs::copy(src, &dest).map_err(|e| format!("Failed to copy image into assets/ ({e})."))?;
+    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("image.png");
+    Ok((alt, format!("assets/{}", encode_md_path_spaces(file_name))))
+}
+
+fn unique_asset_path(assets_dir: &Path, src: &Path) -> PathBuf {
+    let stem = src.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("image");
+    let ext = src.extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty());
+    let candidate_name = |suffix: Option<usize>| match (suffix, ext) {
+        (None, Some(e)) => format!("{stem}.{e}"),
+        (None, None) => stem.to_owned(),
+        (Some(n), Some(e)) => format!("{stem}-{n}.{e}"),
+        (Some(n), None) => format!("{stem}-{n}"),
+    };
+    let first = assets_dir.join(candidate_name(None));
+    if !first.exists() {
+        return first;
+    }
+    for n in 1..10_000usize {
+        let next = assets_dir.join(candidate_name(Some(n)));
+        if !next.exists() {
+            return next;
+        }
+    }
+    first
+}
+
+fn format_markdown_path(path: &Path) -> String {
+    let slash = path.to_string_lossy().replace('\\', "/");
+    encode_md_path_spaces(&slash)
+}
+
+fn encode_md_path_spaces(raw: &str) -> String {
+    raw.replace(' ', "%20")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{is_markdown_image_path, prepare_markdown_image_reference};
+
+    #[test]
+    fn recognizes_markdown_image_extensions_case_insensitively() {
+        assert!(is_markdown_image_path(Path::new("shot.PNG")));
+        assert!(is_markdown_image_path(Path::new("dir/photo.jpeg")));
+        assert!(is_markdown_image_path(Path::new("diagram.svg")));
+        assert!(is_markdown_image_path(Path::new("hero.webp")));
+        assert!(!is_markdown_image_path(Path::new("notes.md")));
+        assert!(!is_markdown_image_path(Path::new("archive.zip")));
+    }
+
+    #[test]
+    fn copies_external_image_into_assets_with_collision_avoidance_and_keeps_internal_relative() {
+        let root = std::env::temp_dir().join(format!("textcraft_md_img_drop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let doc_dir = root.join("doc_root");
+        let ext_dir = root.join("external");
+        let internal_dir = doc_dir.join("images");
+        std::fs::create_dir_all(&internal_dir).expect("internal dir");
+        std::fs::create_dir_all(&ext_dir).expect("external dir");
+
+        let doc_path = doc_dir.join("notes.md");
+        std::fs::write(&doc_path, "# Notes\n").expect("write doc");
+
+        let ext_img = ext_dir.join("my screen.png");
+        std::fs::write(&ext_img, b"fake-png-bytes").expect("write ext img");
+
+        let (alt1, rel1) = prepare_markdown_image_reference(&ext_img, Some(&doc_path)).expect("copy 1");
+        assert_eq!(alt1, "my screen");
+        assert_eq!(rel1, "assets/my%20screen.png");
+        assert!(doc_dir.join("assets").join("my screen.png").is_file());
+
+        let (_, rel2) = prepare_markdown_image_reference(&ext_img, Some(&doc_path)).expect("copy 2");
+        assert_eq!(rel2, "assets/my%20screen-1.png");
+        assert!(doc_dir.join("assets").join("my screen-1.png").is_file());
+
+        let internal_img = internal_dir.join("arch.svg");
+        std::fs::write(&internal_img, b"<svg/>").expect("write internal img");
+        let (alt_in, rel_in) = prepare_markdown_image_reference(&internal_img, Some(&doc_path)).expect("internal rel");
+        assert_eq!(alt_in, "arch");
+        assert_eq!(rel_in, "images/arch.svg");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

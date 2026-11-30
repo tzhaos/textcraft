@@ -807,3 +807,15 @@
 	No bookmarks in this document. Press Ctrl+F2 to add one.	当前文档暂无书签，按 Ctrl+F2 可在光标行添加书签。
 	(blank line)	（空行）
 	Search in folder…	在文件夹中搜索…
+	Download Concurrency	下载并发线程
+	Parallel HTTP Range connections used when downloading release packages.	下载更新安装包时使用的并行 HTTP 分片连接数。
+	Include Pre-release Builds	包含抢先体验 / 预发布版本
+	Offer release candidates and pre-release versions alongside stable GitHub Releases.	除正式稳定版外，同时检测 GitHub Releases 中的候选版与预发布版本。
+	Download Mirror (HTTPS)	下载加速镜像 (HTTPS)
+	Optional HTTPS prefix prepended to GitHub download URLs. SHA-256 verification and automatic direct fallback always remain enforced.	可选的 HTTPS 镜像前缀，将拼接在 GitHub 下载链接前。始终强制执行官方 SHA-256 校验，镜像失败时自动回退直连。
+	Could not insert image	无法插入图片
+	Inserted {count} image(s)	已插入 {count} 张图片
+	Heading	标题
+	Insert Block	插入块
+	Pin Tab	置顶标签页
+	Unpin Tab	取消置顶

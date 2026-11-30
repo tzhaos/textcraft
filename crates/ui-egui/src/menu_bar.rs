@@ -11,9 +11,11 @@ use crate::context_menus::close_context_menu;
 use crate::dropdown::close_active_dropdown;
 use crate::editor_view::EditorConfig;
 use crate::i18n::tr;
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::split::SplitDirection;
 use crate::storage::{MarkdownStylePreset, WorkbenchTier};
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{
     UiRadius, UiType, clean_menu_label, compute_rect_popup_pos, compute_submenu_pos, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect,
     update_temp_state,
@@ -194,8 +196,18 @@ pub struct MenuBarSnapshot<'a> {
     pub workbench_tier: WorkbenchTier,
 }
 
+/// One compact vector icon button inside a horizontal [`MenuRow::IconStrip`].
+pub struct MenuIconButton<T> {
+    pub icon: LucideIcon,
+    pub tooltip: &'static str,
+    pub enabled: bool,
+    pub value: T,
+}
+
 /// One row inside a unified top-bar dropdown menu or nested submenu.
 pub enum MenuRow<T> {
+    /// Compact horizontal row of vector icon buttons (used at the top of hybrid context menus).
+    IconStrip(Vec<MenuIconButton<T>>),
     /// Clickable menu item with optional shortcut hint, checkmark, and enabled state.
     Action { label: String, shortcut: &'static str, checked: bool, enabled: bool, value: T },
     /// Nested submenu row with hover-triggered child popup card.
@@ -499,8 +511,19 @@ fn build_view_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>>
             enabled: snap.workbench_tier != WorkbenchTier::Minimal,
             value: MenuAction::ToggleOutline,
         },
-        MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
-        MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
+        MenuRow::Action {
+            label: clean_menu_label(tr("Markdown Live Preview")),
+            shortcut: if snap.workbench_tier == WorkbenchTier::Minimal { "" } else { "Ctrl+Shift+V" },
+            checked: snap.markdown_preview_open,
+            enabled: snap.workbench_tier != WorkbenchTier::Minimal,
+            value: MenuAction::ToggleMarkdownPreview,
+        },
+        MenuRow::check(
+            tr("Markdown Live WYSIWYG"),
+            if snap.workbench_tier == WorkbenchTier::Minimal { "Ctrl+Shift+V" } else { "" },
+            snap.markdown_live_open,
+            MenuAction::ToggleMarkdownLive,
+        ),
         MenuRow::submenu(
             tr("Markdown Style"),
             true,
@@ -740,10 +763,13 @@ pub(crate) fn menu_scroll_cap(viewport_height: f32) -> f32 {
     (viewport_height - 32.0).clamp(240.0, 640.0)
 }
 
+const ICON_STRIP_HEIGHT: f32 = 34.0;
+
 pub(crate) fn estimate_menu_height<T>(items: &[MenuRow<T>], viewport_height: f32) -> f32 {
     let raw: f32 = items
         .iter()
         .map(|row| match row {
+            MenuRow::IconStrip(_) => ICON_STRIP_HEIGHT + 1.0,
             MenuRow::Action { .. } | MenuRow::Submenu { .. } => ROW_HEIGHT + 1.0,
             MenuRow::Heading(_) => HEADING_HEIGHT + 1.0,
             MenuRow::Divider => DIVIDER_HEIGHT + 1.0,
@@ -759,6 +785,9 @@ pub(crate) fn estimate_menu_width<T>(ctx: &egui::Context, items: &[MenuRow<T>]) 
     ctx.fonts_mut(|fonts| {
         for item in items {
             match item {
+                MenuRow::IconStrip(btns) => {
+                    max_w = max_w.max(btns.len() as f32 * 34.0 + 18.0);
+                }
                 MenuRow::Action { label, shortcut, .. } => {
                     let lw = fonts.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size().x;
                     let sw = if shortcut.is_empty() {
@@ -809,6 +838,7 @@ pub(crate) fn show_menu_card_inner<T: Clone>(
         .items
         .iter()
         .map(|row| match row {
+            MenuRow::IconStrip(_) => ICON_STRIP_HEIGHT + 1.0,
             MenuRow::Action { .. } | MenuRow::Submenu { .. } => ROW_HEIGHT + 1.0,
             MenuRow::Heading(_) => HEADING_HEIGHT + 1.0,
             MenuRow::Divider => DIVIDER_HEIGHT + 1.0,
@@ -858,6 +888,9 @@ fn render_menu_card_rows<T: Clone>(
     let row_w = (ui.available_width() - gutter).max(140.0);
     for (row_idx, item) in p.items.iter().enumerate() {
         match item {
+            MenuRow::IconStrip(btns) => {
+                render_menu_icon_strip(ui, row_idx, row_w, btns, palette, chosen, hovered_submenu);
+            }
             MenuRow::Heading(title) => {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, HEADING_HEIGHT), Sense::hover());
                 ui.painter().text(
@@ -929,6 +962,53 @@ fn render_menu_card_rows<T: Clone>(
                 let chev_ink = if highlighted { palette.text_normal } else { palette.text_muted };
                 paint_right_chevron(ui.painter(), Pos2::new(rect.max.x - 14.0, rect.center().y), chev_ink);
             }
+        }
+    }
+}
+
+fn render_menu_icon_strip<T: Clone>(
+    ui: &mut Ui,
+    row_idx: usize,
+    row_w: f32,
+    btns: &[MenuIconButton<T>],
+    palette: &EditorPalette,
+    chosen: &mut Option<T>,
+    hovered_submenu: &mut Option<Option<(usize, Rect)>>,
+) {
+    let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, ICON_STRIP_HEIGHT), Sense::hover());
+    if btns.is_empty() {
+        return;
+    }
+    let count = btns.len() as f32;
+    let inner = strip_rect.shrink2(Vec2::new(4.0, 2.0));
+    let cell_w = (inner.width() / count).max(24.0);
+    let btn_w = (cell_w - 3.0).clamp(24.0, 34.0);
+    let btn_h = (inner.height() - 2.0).clamp(24.0, 30.0);
+
+    for (idx, btn) in btns.iter().enumerate() {
+        let cx = inner.min.x + cell_w * (idx as f32 + 0.5);
+        let btn_rect = Rect::from_center_size(Pos2::new(cx, inner.center().y), Vec2::new(btn_w, btn_h));
+        let sense = if btn.enabled { Sense::click() } else { Sense::hover() };
+        let resp = ui.interact(btn_rect, ui.make_persistent_id(("menu_icon_strip", row_idx, idx)), sense);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, btn.enabled, btn.tooltip));
+        if resp.hovered() {
+            *hovered_submenu = Some(None);
+            if btn.enabled {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                paint_smooth_rounded_rect(ui.painter(), btn_rect, UiRadius::SM, palette.menu_hover_bg, Stroke::NONE);
+            }
+        }
+        let ink = if !btn.enabled {
+            Color32::from_rgba_unmultiplied(palette.text_muted.r(), palette.text_muted.g(), palette.text_muted.b(), 110)
+        } else if resp.hovered() {
+            palette.accent_text
+        } else {
+            palette.text_normal
+        };
+        paint_lucide_icon(ui.ctx(), ui.painter(), btn_rect.center(), 15.0, btn.icon, ink);
+        show_codex_tooltip_placed(ui, &resp, btn.tooltip, None, TooltipPlacement::Above, palette);
+        if btn.enabled && resp.clicked() {
+            *chosen = Some(btn.value.clone());
         }
     }
 }

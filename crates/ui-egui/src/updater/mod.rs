@@ -14,11 +14,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
+use craft_update::http::Fetched;
 use craft_update::install::check_download_link;
 use craft_update::pins::{Choice, Pins};
 use craft_update::platform::pick_asset;
-use craft_update::release::{Asset, parse_sha256sums, valid_file_name};
+use craft_update::release::{Asset, parse_github_release_list, parse_sha256sums, valid_file_name};
 use craft_update::self_update;
+use craft_update::version;
 use craft_update::{App, CheckError, Http, Paths, Platform, Release, check_for_update};
 use egui::Context;
 
@@ -111,9 +113,24 @@ enum UpdaterState {
     Failed { release: Option<Release>, can_retry_download: bool },
 }
 
+/// Runtime preferences controlling update checks and multi-threaded downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePrefs {
+    pub max_threads: usize,
+    pub include_prereleases: bool,
+    pub mirror_prefix: String,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self { max_threads: 6, include_prereleases: false, mirror_prefix: String::new() }
+    }
+}
+
 /// Owns background update checks, multi-threaded resumable downloads, and staged Windows updates.
 pub struct AppUpdater {
     state: UpdaterState,
+    prefs: UpdatePrefs,
     disable_auto_check: bool,
     startup_check_started: bool,
     startup_notice_checked: bool,
@@ -124,7 +141,18 @@ impl AppUpdater {
     /// automation drivers, or launcher-managed instances (`TEXTCRAFT_MANAGED_BY`).
     #[must_use]
     pub fn new(disable_auto_check: bool) -> Self {
-        Self { state: UpdaterState::Idle, disable_auto_check, startup_check_started: false, startup_notice_checked: false }
+        Self {
+            state: UpdaterState::Idle,
+            prefs: UpdatePrefs::default(),
+            disable_auto_check,
+            startup_check_started: false,
+            startup_notice_checked: false,
+        }
+    }
+
+    /// Updates live download concurrency, pre-release channel, and optional HTTPS mirror settings.
+    pub fn set_prefs(&mut self, prefs: UpdatePrefs) {
+        self.prefs = UpdatePrefs { max_threads: prefs.max_threads.clamp(1, 8), ..prefs };
     }
 
     /// Starts a user-requested update check and surfaces live progress in [`NotificationCenter`].
@@ -182,6 +210,7 @@ impl AppUpdater {
         let (tx, rx) = mpsc::channel();
         let worker_ctx = ctx.clone();
         let worker_release = release.clone();
+        let worker_prefs = self.prefs.clone();
         let planned_dest = Paths::for_app(&TEXTCRAFT_APP).ok().and_then(|paths| {
             let platform = Platform::current()?;
             let (asset, _) = pick_asset(&release, &[TEXTCRAFT_APP.id], platform, &[target.kind.package_kind()])?;
@@ -189,7 +218,7 @@ impl AppUpdater {
         });
 
         let _ = thread::Builder::new().name(String::from("textcraft-update-download")).spawn(move || {
-            let outcome = run_download_and_stage(&worker_release, &target, &worker_stop, &tx, &worker_ctx);
+            let outcome = run_download_and_stage(&worker_release, &target, &worker_prefs, &worker_stop, &tx, &worker_ctx);
             match outcome {
                 Ok(staged) => {
                     let _ = tx.send(DownloadWorkerMsg::Ready(staged));
@@ -336,8 +365,9 @@ impl AppUpdater {
     fn spawn_check(&mut self, ctx: &Context, interactive: bool) {
         let (tx, rx) = mpsc::channel();
         let worker_ctx = ctx.clone();
+        let include_prereleases = self.prefs.include_prereleases;
         let _ = thread::Builder::new().name(String::from("textcraft-update-check")).spawn(move || {
-            let msg = run_check_blocking();
+            let msg = run_check_blocking(include_prereleases);
             let _ = tx.send(msg);
             worker_ctx.request_repaint();
         });
@@ -384,13 +414,18 @@ impl AppUpdater {
             CheckWorkerMsg::Found { release, can_self_update } => {
                 let ver = display_release_version(&release);
                 let url = release.html_url.clone();
-                let actions = if can_self_update {
-                    vec![
-                        NotificationAction::primary(tr("Download & Update"), NotificationActionId::UpdateStartDownload),
-                        NotificationAction::secondary(tr("Release Notes"), NotificationActionId::OpenUrl(url)),
-                    ]
+                let notes_action = if release.notes.trim().is_empty() {
+                    NotificationAction::secondary(tr("Release Notes"), NotificationActionId::OpenUrl(url.clone()))
                 } else {
-                    vec![NotificationAction::primary(tr("Download on GitHub"), NotificationActionId::OpenUrl(url))]
+                    NotificationAction::secondary(
+                        tr("Release Notes"),
+                        NotificationActionId::OpenReleaseNotes { version: ver.clone(), notes: release.notes.clone(), html_url: url.clone() },
+                    )
+                };
+                let actions = if can_self_update {
+                    vec![NotificationAction::primary(tr("Download & Update"), NotificationActionId::UpdateStartDownload), notes_action]
+                } else {
+                    vec![NotificationAction::primary(tr("Download on GitHub"), NotificationActionId::OpenUrl(url)), notes_action]
                 };
                 notifications.upsert(
                     NotificationSpec::new(
@@ -547,7 +582,7 @@ impl AppUpdater {
     }
 }
 
-fn run_check_blocking() -> CheckWorkerMsg {
+fn run_check_blocking(include_prereleases: bool) -> CheckWorkerMsg {
     let choice = Pins::load_default().choice(TEXTCRAFT_APP.id);
     if !matches!(choice, Choice::Stable) {
         return CheckWorkerMsg::Managed(choice);
@@ -556,7 +591,12 @@ fn run_check_blocking() -> CheckWorkerMsg {
         Ok(client) => client,
         Err(err) => return CheckWorkerMsg::Failed(err),
     };
-    match check_for_update(&TEXTCRAFT_APP, &http, CURRENT_VERSION) {
+    let check_res = if include_prereleases {
+        check_including_prereleases(&TEXTCRAFT_APP, &http, CURRENT_VERSION)
+    } else {
+        check_for_update(&TEXTCRAFT_APP, &http, CURRENT_VERSION)
+    };
+    match check_res {
         Ok(Some(release)) => {
             let can_self_update = detect_current_install(&TEXTCRAFT_APP).is_some_and(|target| {
                 Platform::current().and_then(|plat| pick_asset(&release, &[TEXTCRAFT_APP.id], plat, &[target.kind.package_kind()])).is_some()
@@ -569,9 +609,47 @@ fn run_check_blocking() -> CheckWorkerMsg {
     }
 }
 
+fn check_including_prereleases(app: &App, http: &Http, current: &str) -> Result<Option<Release>, CheckError> {
+    let Some(running) = version::parse(current) else {
+        return Ok(None);
+    };
+    let url = format!("https://api.github.com/repos/{}/releases?per_page=20", app.repo);
+    match http.get_api(&url, None) {
+        Ok(Fetched::Body { text, .. }) => {
+            let best = parse_github_release_list(&text, app.repo, true).map_err(CheckError::Failed)?;
+            let Some(release) = best else {
+                return Ok(None);
+            };
+            let is_newer = release.version.as_ref().is_some_and(|latest| version::offers_update(latest, &running));
+            Ok(is_newer.then_some(release))
+        }
+        Ok(Fetched::NotModified | Fetched::NotFound) => Ok(None),
+        Ok(Fetched::RateLimited { .. }) => Err(CheckError::RateLimited),
+        Err(err) => Err(CheckError::Failed(err)),
+    }
+}
+
+fn build_mirrored_url(prefix: &str, original_url: &str) -> Option<String> {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() || !trimmed.starts_with("https://") {
+        return None;
+    }
+    let without_trailing = trimmed.trim_end_matches('/');
+    let host_and_path = without_trailing.strip_prefix("https://")?;
+    if host_and_path.is_empty() || host_and_path.starts_with('/') {
+        return None;
+    }
+    let all_safe = without_trailing.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'|' | b'<' | b'>' | b'"' | b'\'' | b'\\' | b'`'));
+    if !all_safe {
+        return None;
+    }
+    Some(format!("{without_trailing}/{original_url}"))
+}
+
 fn run_download_and_stage(
     release: &Release,
     target: &InstallTarget,
+    prefs: &UpdatePrefs,
     stop: &DownloadStop,
     tx: &mpsc::Sender<DownloadWorkerMsg>,
     ctx: &Context,
@@ -588,17 +666,38 @@ fn run_download_and_stage(
     check_download_link(&TEXTCRAFT_APP, release, &asset).map_err(DownloadError::Failed)?;
     preflight_check(target, &paths).map_err(DownloadError::Failed)?;
 
+    // Always resolve SHA-256 directly from official GitHub metadata so a mirror can never forge a checksum.
     let http = Http::new(&format!("{}/Update", TEXTCRAFT_APP.name)).map_err(DownloadError::Failed)?;
     let expected_sha = resolve_asset_sha256(release, &asset, &http).map_err(DownloadError::Failed)?;
 
     let dest = paths.downloads().join(&asset.name);
-    let downloader = ChunkedDownloader::new(&format!("{}/Update", TEXTCRAFT_APP.name), DownloadConfig::default());
-    let req = DownloadRequest { url: &asset.url, dest: &dest, expected_size: asset.size, expected_sha256: &expected_sha };
+    let cfg = DownloadConfig { max_threads: prefs.max_threads.clamp(1, 6), ..DownloadConfig::default() };
+    let downloader = ChunkedDownloader::new(&format!("{}/Update", TEXTCRAFT_APP.name), cfg);
 
-    let outcome = downloader.download_verified(&req, stop, &mut |phase| {
-        let _ = tx.send(DownloadWorkerMsg::Phase(phase));
-        ctx.request_repaint();
-    })?;
+    let outcome = if let Some(mirrored_url) = build_mirrored_url(&prefs.mirror_prefix, &asset.url) {
+        let mirror_req = DownloadRequest { url: &mirrored_url, dest: &dest, expected_size: asset.size, expected_sha256: &expected_sha };
+        match downloader.download_verified(&mirror_req, stop, &mut |phase| {
+            let _ = tx.send(DownloadWorkerMsg::Phase(phase));
+            ctx.request_repaint();
+        }) {
+            Ok(done) => done,
+            Err(err @ (DownloadError::Paused { .. } | DownloadError::Cancelled)) => return Err(err),
+            Err(DownloadError::Failed(_)) => {
+                // Automatic direct fallback to official GitHub URL when mirror is unreachable or fails.
+                let direct_req = DownloadRequest { url: &asset.url, dest: &dest, expected_size: asset.size, expected_sha256: &expected_sha };
+                downloader.download_verified(&direct_req, stop, &mut |phase| {
+                    let _ = tx.send(DownloadWorkerMsg::Phase(phase));
+                    ctx.request_repaint();
+                })?
+            }
+        }
+    } else {
+        let req = DownloadRequest { url: &asset.url, dest: &dest, expected_size: asset.size, expected_sha256: &expected_sha };
+        downloader.download_verified(&req, stop, &mut |phase| {
+            let _ = tx.send(DownloadWorkerMsg::Phase(phase));
+            ctx.request_repaint();
+        })?
+    };
 
     stage_update(target, &paths, &outcome.path, &expected_sha, &release.version_label(), CURRENT_VERSION).map_err(DownloadError::Failed)
 }
@@ -697,7 +796,7 @@ fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TEXTCRAFT_APP, format_bytes, format_eta};
+    use super::{TEXTCRAFT_APP, build_mirrored_url, format_bytes, format_eta};
 
     #[test]
     fn textcraft_app_identity_matches_official_craft_update_conventions() {
@@ -715,5 +814,22 @@ mod tests {
         assert_eq!(format_bytes(5 * 1024 * 1024 + 256 * 1024), "5.2 MB");
         assert_eq!(format_eta(12), "~12s");
         assert_eq!(format_eta(95), "~1m 35s");
+    }
+
+    #[test]
+    fn mirror_url_builder_validates_https_and_rejects_unsafe_prefixes() {
+        let gh = "https://github.com/tzhaos/textcraft/releases/download/v1.8.0/textcraft.zip";
+        assert_eq!(
+            build_mirrored_url("https://mirror.example.com", gh).as_deref(),
+            Some("https://mirror.example.com/https://github.com/tzhaos/textcraft/releases/download/v1.8.0/textcraft.zip")
+        );
+        assert_eq!(
+            build_mirrored_url("https://mirror.example.com/", gh).as_deref(),
+            Some("https://mirror.example.com/https://github.com/tzhaos/textcraft/releases/download/v1.8.0/textcraft.zip")
+        );
+        assert_eq!(build_mirrored_url("", gh), None);
+        assert_eq!(build_mirrored_url("http://insecure.example.com/", gh), None);
+        assert_eq!(build_mirrored_url("https://bad host/", gh), None);
+        assert_eq!(build_mirrored_url("https://bad.example/|calc", gh), None);
     }
 }
