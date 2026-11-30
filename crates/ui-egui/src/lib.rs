@@ -705,6 +705,18 @@ impl TextCraftApp {
         self.prefs.toolbar = cfg;
     }
 
+    /// Selects the active [`MarkdownStylePreset`] during headless screenshot automation.
+    pub fn set_markdown_style_for_automation(&mut self, style: crate::storage::MarkdownStylePreset) {
+        self.prefs.markdown_style = style;
+    }
+
+    /// Requests the active Markdown Split/Live view to scroll to `target_line` during automation.
+    pub fn scroll_markdown_to_line_for_automation(&mut self, target_line: usize) {
+        if let Some(md) = self.markdown.as_mut() {
+            md.scroll_to_line(target_line);
+        }
+    }
+
     /// Switches the progressive on-demand workbench tier, lazily allocating or dropping subsystems.
     pub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {
         self.prefs.workbench_tier = tier;
@@ -1088,6 +1100,13 @@ impl ShellApp for TextCraftApp {
             match &action {
                 NotificationActionId::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url.clone())),
                 NotificationActionId::RevealPath(path) => reveal_in_file_explorer(path),
+                NotificationActionId::OpenUpdateLog(path) => {
+                    if path.is_file() {
+                        self.open_file_smart(&ctx, path.clone());
+                    } else if let Some(parent) = path.parent() {
+                        reveal_in_file_explorer(parent);
+                    }
+                }
                 NotificationActionId::CancelBackgroundTask => self.workers.cancel_open(),
                 _ => {
                     let outcome = self.updater.handle_action(&ctx, &action, has_dirty_docs, can_save_all_dirty, &mut self.notifications);

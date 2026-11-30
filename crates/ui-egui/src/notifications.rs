@@ -44,7 +44,11 @@ pub enum NotificationTone {
 pub enum NotificationActionId {
     /// Begin downloading the discovered TextCraft release.
     UpdateStartDownload,
-    /// Cancel an active update download.
+    /// Pause an active multi-threaded update download while keeping partial chunks on disk.
+    UpdatePauseDownload,
+    /// Resume a paused update download from its saved chunk checkpoints.
+    UpdateResumeDownload,
+    /// Cancel an active or paused update download and discard partial files.
     UpdateCancelDownload,
     /// Save unsaved work if needed and restart TextCraft to finish installing a staged update.
     UpdateRestartNow,
@@ -52,6 +56,8 @@ pub enum NotificationActionId {
     UpdateRetryCheck,
     /// Retry downloading the previously discovered release.
     UpdateRetryDownload,
+    /// Open the persistent self-update diagnostic log right inside a TextCraft tab.
+    OpenUpdateLog(PathBuf),
     /// Open an external HTTPS URL in the user's browser.
     OpenUrl(String),
     /// Reveal a file or folder in Windows Explorer.

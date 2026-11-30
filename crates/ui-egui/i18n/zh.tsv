@@ -560,8 +560,14 @@
 	Previous update could not be installed	上一次更新安装失败
 	Connection interrupted, resuming… ({done})	连接中断，正在断点续传…（已下载 {done}）
 	Verifying SHA-256 checksum…	正在校验 SHA-256 完整性…
-	Preparing installer…	正在准备安装程序…
-	Cleaning up temporary files…	正在清理临时文件…
+	Pause	暂停
+	Resume	继续下载
+	View Log	查看日志
+	Update download paused	更新下载已暂停
+	Progress saved on disk. Resume anytime.	进度已保存到本地，可随时断点续传。
+	Paused at {done} / {total} ({pct}%)	已暂停：{done} / {total}（{pct}%）
+	Paused at {done}	已暂停：{done}
+	{threads} threads	{threads} 线程
 	Mark	标记
 	In Files	多文件
 	Find what…	输入查找内容…

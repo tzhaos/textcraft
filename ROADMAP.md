@@ -91,7 +91,22 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 - [x] **Customizable 27-Icon Pure-Rust Vector Toolbar (`Settings -> Toolbar`)**: floating top/bottom pill or docked strip, 3 sizes, 3 color schemes (`Monochrome` / `Accent Tinted` / `Semantic Color`), `Hn▾` & `Alert▾` popups, and 6 granular feature-group toggles
 - [x] **Read-Only Tab Micro-Lock**: removed the bottom-left status-bar Read-Only chip in favor of a subtle 10px vector lock icon directly on read-only tabs
 
+## v1.6 — Visual Studio 4-Edge Docking, Lucide Icons & Antigravity Markdown (Complete)
+- [x] **4-Edge Visual Studio Dock System (`dock/`)**: Docked, Auto-Hide flyout, and Floating panels on Left/Right/Top/Bottom edges with drag-to-move & reorder
+- [x] **Unified Lucide Vector Iconography (`icons.rs`)**: 57 DPI-adaptive 24×24 SVG icons rasterized via `resvg` + `tiny-skia`
+- [x] **`pulldown-cmark` + Clice Derived Render Cache**: `Antigravity` / `GitHub` / `MinimalProse` styles, viewport culling, async PNG/JPEG/WebP/GIF/SVG decoding, and `nucleo-matcher` fuzzy matching
+
+## v1.7 — Multi-Threaded Resumable Updater, Transactional Installer & GitHub Markdown Parity (Complete)
+- [x] **Multi-Threaded Resumable HTTPS Downloader**: 4–6 parallel HTTP Range streams, `.chunks.json` Pause/Resume checkpoints, live speed/ETA/threads telemetry, SHA-256 self-healing, and local verified cache reuse
+- [x] **Crash-Safe Transactional Windows Installer**: kernel-lock parent exit sync, Zip-slip/PE checks, automatic backup & rollback (plus permanent recovery fallback), MSI `1618` auto-retry, and persistent `self-update.log`
+- [x] **GitHub `README.md` Rendering Parity & UI Polish**: offline shields.io badges, HTML `<table>` image/caption grids, true `f32` page centering, borderless images, `#anchor` navigation, crisp 1px module seams, and popup-aware tooltip suppression
+
 ---
+
+## Next Planned Milestones (v1.8+)
+- **v1.8 — Update Experience & Engineering Observability**: Release Notes in-app preview drawer (rendered natively by TextCraft's Markdown engine!), configurable download concurrency / mirror / prerelease channel in `Settings -> System & Updates`, and Windows SmartScreen / code-signing readiness.
+- **v1.9 — Markdown & Document Power Tools**: Export Markdown to styled PDF/HTML, drag-and-drop / clipboard paste local image insertion in Live WYSIWYG, Mermaid / diagram & footnote enhancements, and synchronized scroll between Source and Split Preview.
+- **v2.0 — Large-Workspace & Editing Ergonomics**: Background Git gutter diff indicators & file-tree status badges (pure-Rust, zero external `git` spawn required for basic status), editor minimap / sticky scroll headers, and multi-file refactoring / project-wide Search & Replace preview.
 
 ## Crafts Ecosystem (Post-1.5 Shared Core Reuse)
 - **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) reusing TextCraft's `encoding`/`search`/`markdown` core alongside `craft-pdf`.

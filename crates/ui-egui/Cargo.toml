@@ -40,6 +40,7 @@ rfd = { workspace = true }
 ropey = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 textcraft-buffer = { workspace = true }
 textcraft-encoding = { workspace = true }
 textcraft-engine = { workspace = true }
@@ -47,8 +48,12 @@ textcraft-search = { workspace = true }
 textcraft-syntax = { workspace = true }
 tiny-skia = { workspace = true }
 toml = { workspace = true }
+ureq = { workspace = true }
 web-time = { workspace = true }
 winit = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+zip = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

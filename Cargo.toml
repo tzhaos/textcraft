@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/textcraft", "apps/textcraft-cli", "xtask"]
 
 [workspace.package]
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -70,14 +70,17 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 similar = "3.2"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
 thiserror = "2"
 tiny-skia = "0.12"
 toml = "1.1"
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
 web-time = "1.1"
 winit = { version = "0.30", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [patch.crates-io]
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }

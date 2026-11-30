@@ -301,7 +301,9 @@ fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, 
         ui.painter().galley(pos, galley, palette.accent_text);
     }
 
-    show_codex_tooltip_placed(ui, &resp, tr("Notifications"), None, TooltipPlacement::Above, palette);
+    if !snap.notification_drawer_open {
+        show_codex_tooltip_placed(ui, &resp, tr("Notifications"), None, TooltipPlacement::Above, palette);
+    }
     resp.clicked()
 }
 
@@ -568,7 +570,9 @@ fn show_workbench_tier_pill(
     let text_color = if is_open || resp.hovered() { palette.text_normal } else { palette.text_muted };
     let text_pos = egui::Pos2::new(rect.min.x + 20.0, center_y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, text_color);
-    show_codex_tooltip_placed(ui, &resp, tr("Switch Workbench Mode"), None, TooltipPlacement::Above, palette);
+    if !is_open {
+        show_codex_tooltip_placed(ui, &resp, tr("Switch Workbench Mode"), None, TooltipPlacement::Above, palette);
+    }
 
     if resp.clicked() {
         toggle_dropdown(ui.ctx(), id_salt);

@@ -10,7 +10,7 @@ pub mod renderer;
 use std::collections::HashMap;
 use std::path::Path;
 
-use egui::{Align2, CursorIcon, FontId, Frame, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
+use egui::{Align, Align2, CursorIcon, FontId, Key, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
 use textcraft_engine::{Document, DocumentId};
 use web_time::Instant;
 
@@ -24,7 +24,7 @@ use self::live_edit::{
     ActiveLiveEdit, InlineEditOutcome, LiveBlockMode, LiveCursorPos, LiveItem, build_edit_from_raw, char_slice, clamped_char_range,
     collect_live_items, extract_line_range_text, open_edit_for_node, serialize_live_edit, show_active_live_block, strip_leading_block_prefix,
 };
-use self::parser::{MarkdownStats, MdBlockKind, MdNode, compute_markdown_stats, parse_markdown};
+use self::parser::{HtmlAlign, MarkdownStats, MdBlockKind, MdNode, compute_markdown_stats, parse_markdown};
 use self::renderer::{BlockRenderCtx, MarkdownImageCache, MarkdownRenderCache, RenderCacheKey, RenderEvent, render_md_node};
 
 const MAX_MARKDOWN_PARSE_BYTES: usize = 384 * 1024;
@@ -80,6 +80,7 @@ pub struct MarkdownWorkbench {
     render_cache: MarkdownRenderCache,
     copied_block: Option<(usize, Instant)>,
     live_edit: Option<ActiveLiveEdit>,
+    pending_scroll_line: Option<usize>,
 }
 
 fn collect_headings_recursive(nodes: &[MdNode], out: &mut Vec<(usize, u8, String)>) {
@@ -87,6 +88,13 @@ fn collect_headings_recursive(nodes: &[MdNode], out: &mut Vec<(usize, u8, String
         match &node.kind {
             MdBlockKind::Heading { level, text } => out.push((node.start_line, *level, text.clone())),
             MdBlockKind::Details { children, .. } | MdBlockKind::Aligned { children, .. } => collect_headings_recursive(children, out),
+            MdBlockKind::HtmlGrid(rows) => {
+                for row in rows {
+                    for cell in row {
+                        collect_headings_recursive(&cell.children, out);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -151,9 +159,15 @@ impl MarkdownWorkbench {
         }
     }
 
+    /// Requests the Split Preview scroll area to scroll directly to `target_line` on the next frame.
+    pub fn scroll_to_line(&mut self, target_line: usize) {
+        self.pending_scroll_line = Some(target_line);
+    }
+
     /// Focuses and scrolls to the block or blank line containing `target_line` in Live WYSIWYG mode
     /// (used when clicking a heading in the Outline sidebar).
     pub fn focus_line(&mut self, doc: &Document, target_line: usize) {
+        self.pending_scroll_line = Some(target_line);
         if let Some(node) = self
             .nodes
             .iter()
@@ -342,50 +356,67 @@ impl MarkdownWorkbench {
         ui.painter().rect_filled(rect, 0.0, palette.editor_bg);
         let base_dir = doc.path.as_deref().and_then(Path::parent);
         let mut raw_events = Vec::new();
-        let content_w = (rect.width() - 48.0).clamp(180.0, 760.0);
+        let content_w = (rect.width() - 48.0).clamp(180.0, 820.0).floor();
         let cache_key = RenderCacheKey::for_frame(ui.ctx(), doc.id, doc.buffer.revision(), style, base_font_size, content_w, palette);
         self.render_cache.sync(cache_key, self.nodes.len());
+        let scroll_target = self.pending_scroll_line.take();
 
         ScrollArea::vertical().id_salt(("textcraft_md_split_preview", doc.id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             let vis_clip = ui.clip_rect();
             let vis_top = vis_clip.min.y - 240.0;
             let vis_bot = vis_clip.max.y + 240.0;
-            let side_pad = (((rect.width() - content_w) * 0.5).max(18.0)) as i8;
-            Frame::NONE.inner_margin(Margin::symmetric(side_pad, 18)).show(ui, |ui| {
-                ui.set_max_width(content_w);
-                if self.nodes.is_empty() {
-                    ui.label(RichText::new(tr("Nothing to preview yet.")).size(base_font_size).color(palette.text_muted));
-                    return;
-                }
-                let copied = self.copied_block;
-                let mut rctx = BlockRenderCtx {
-                    palette,
-                    content_w,
-                    base_font_size,
-                    style,
-                    base_dir,
-                    images: &mut self.images,
-                    cache: &mut self.render_cache,
-                    copied_block: copied,
-                    click_to_edit: false,
-                    dimmed: false,
-                };
-                for (idx, node) in self.nodes.iter().enumerate() {
-                    let y0 = ui.cursor().min.y;
-                    if let Some(known_h) = rctx.cache.block_height(idx)
-                        && (y0 + known_h < vis_top || y0 > vis_bot)
-                    {
-                        let _ = ui.allocate_exact_size(Vec2::new(content_w, known_h), Sense::hover());
-                        continue;
+            let left_pad = ((ui.available_width() - content_w) * 0.5).max(18.0).floor();
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(left_pad);
+                ui.vertical(|ui| {
+                    ui.set_min_width(content_w);
+                    ui.set_max_width(content_w);
+                    if self.nodes.is_empty() {
+                        ui.label(RichText::new(tr("Nothing to preview yet.")).size(base_font_size).color(palette.text_muted));
+                        return;
                     }
-                    render_md_node(ui, idx, node, &mut rctx, &mut raw_events);
-                    let measured = (ui.cursor().min.y - y0).max(0.0);
-                    if measured > 0.0 {
-                        rctx.cache.set_block_height(idx, measured);
+                    let copied = self.copied_block;
+                    let mut rctx = BlockRenderCtx {
+                        palette,
+                        content_w,
+                        base_font_size,
+                        style,
+                        text_align: HtmlAlign::Left,
+                        base_dir,
+                        images: &mut self.images,
+                        cache: &mut self.render_cache,
+                        copied_block: copied,
+                        click_to_edit: false,
+                        dimmed: false,
+                    };
+                    let mut scrolled = false;
+                    for (idx, node) in self.nodes.iter().enumerate() {
+                        let y0 = ui.cursor().min.y;
+                        let is_scroll_hit = !scrolled && scroll_target.is_some_and(|t| node.end_line >= t);
+                        if !is_scroll_hit
+                            && let Some(known_h) = rctx.cache.block_height(idx)
+                            && (y0 + known_h < vis_top || y0 > vis_bot)
+                        {
+                            let _ = ui.allocate_exact_size(Vec2::new(content_w, known_h), Sense::hover());
+                            continue;
+                        }
+                        render_md_node(ui, idx, node, &mut rctx, &mut raw_events);
+                        let measured = (ui.cursor().min.y - y0).max(0.0);
+                        if measured > 0.0 {
+                            rctx.cache.set_block_height(idx, measured);
+                        }
+                        if is_scroll_hit {
+                            let target_rect = Rect::from_min_size(Pos2::new(ui.cursor().min.x, y0), Vec2::new(content_w, measured.max(24.0)));
+                            ui.scroll_to_rect_animation(target_rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                            scrolled = true;
+                        }
                     }
-                }
+                });
             });
+            ui.add_space(24.0);
         });
 
         self.convert_render_events(ui.ctx(), raw_events)
@@ -424,14 +455,13 @@ impl MarkdownWorkbench {
 
         let base_dir = doc.path.as_deref().and_then(Path::parent);
         let side_reserve = if matches!(toolbar_dock, Some(ToolbarPosition::FloatingLeft | ToolbarPosition::FloatingRight)) { 128.0 } else { 72.0 };
-        let content_w = (rect.width() - side_reserve).clamp(260.0, 780.0);
-        let side_pad = ((rect.width() - content_w) * 0.5).clamp(28.0, 124.0) as i8;
-        let inner_margin = match toolbar_dock {
-            Some(ToolbarPosition::FloatingTop) => Margin { left: side_pad, right: side_pad, top: 66, bottom: 26 },
-            Some(ToolbarPosition::FloatingBottom) => Margin { left: side_pad, right: side_pad, top: 26, bottom: 64 },
-            Some(ToolbarPosition::FloatingLeft) => Margin { left: side_pad.max(64), right: side_pad, top: 26, bottom: 26 },
-            Some(ToolbarPosition::FloatingRight) => Margin { left: side_pad, right: side_pad.max(68), top: 26, bottom: 26 },
-            None => Margin::symmetric(side_pad, 26),
+        let content_w = (rect.width() - side_reserve).clamp(260.0, 820.0).floor();
+        let (top_pad, bottom_pad, min_left_pad, min_right_pad) = match toolbar_dock {
+            Some(ToolbarPosition::FloatingTop) => (66.0_f32, 26.0_f32, 28.0_f32, 28.0_f32),
+            Some(ToolbarPosition::FloatingBottom) => (26.0, 64.0, 28.0, 28.0),
+            Some(ToolbarPosition::FloatingLeft) => (26.0, 26.0, 64.0, 28.0),
+            Some(ToolbarPosition::FloatingRight) => (26.0, 26.0, 28.0, 68.0),
+            None => (26.0, 26.0, 28.0, 28.0),
         };
         let mut raw_events = Vec::new();
         let mut out_events = Vec::new();
@@ -442,139 +472,164 @@ impl MarkdownWorkbench {
         let escape_pressed = self.live_edit.is_some() && ui.ctx().input(|i| i.key_pressed(Key::Escape));
         let cache_key = RenderCacheKey::for_frame(ui.ctx(), doc.id, doc.buffer.revision(), style, base_font_size, content_w, palette);
         self.render_cache.sync(cache_key, self.nodes.len());
+        let scroll_target = self.pending_scroll_line.take();
 
         ScrollArea::vertical().id_salt(("textcraft_md_live_wysiwyg", doc.id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             let vis_clip = ui.clip_rect();
             let vis_top = vis_clip.min.y - 240.0;
             let vis_bot = vis_clip.max.y + 240.0;
-            Frame::NONE.inner_margin(inner_margin).show(ui, |ui| {
-                ui.set_max_width(content_w);
+            let avail_w = ui.available_width();
+            let max_left = (avail_w - content_w - min_right_pad).max(min_left_pad);
+            let left_pad = ((avail_w - content_w) * 0.5).clamp(min_left_pad, max_left).floor();
+            ui.add_space(top_pad);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(left_pad);
+                ui.vertical(|ui| {
+                    ui.set_min_width(content_w);
+                    ui.set_max_width(content_w);
 
-                let active_start = self.live_edit.as_ref().map(|e| e.start_line);
-                let has_active = active_start.is_some();
-                let copied = self.copied_block;
-                let total_lines = doc.buffer.len_lines().max(1);
-                let live_items = collect_live_items(&self.nodes, total_lines);
-                let blank_row_h = (base_font_size * 1.65).round().max(20.0);
-                let mut edit_rendered = false;
+                    let active_start = self.live_edit.as_ref().map(|e| e.start_line);
+                    let has_active = active_start.is_some();
+                    let copied = self.copied_block;
+                    let total_lines = doc.buffer.len_lines().max(1);
+                    let live_items = collect_live_items(&self.nodes, total_lines);
+                    let blank_row_h = (base_font_size * 1.65).round().max(20.0);
+                    let mut edit_rendered = false;
+                    let mut scrolled = false;
 
-                for item in live_items {
-                    let (item_start, item_end) = match item {
-                        LiveItem::Node(idx) => (self.nodes[idx].start_line, self.nodes[idx].end_line),
-                        LiveItem::BlankLine(line) => (line, line),
-                    };
+                    for item in live_items {
+                        let (item_start, item_end) = match item {
+                            LiveItem::Node(idx) => (self.nodes[idx].start_line, self.nodes[idx].end_line),
+                            LiveItem::BlankLine(line) => (line, line),
+                        };
 
-                    // Render any virtual blank active paragraph positioned before this item.
-                    if !edit_rendered
-                        && let Some(start) = active_start
-                        && start < item_start
-                        && let Some(edit) = self.live_edit.as_mut()
-                    {
-                        let (r, outcome) = show_active_live_block(ui, edit, content_w, base_font_size, palette);
-                        active_block_rect = Some(r);
-                        edit_outcome = outcome;
-                        edit_rendered = true;
-                    }
+                        // Render any virtual blank active paragraph positioned before this item.
+                        if !edit_rendered
+                            && let Some(start) = active_start
+                            && start < item_start
+                            && let Some(edit) = self.live_edit.as_mut()
+                        {
+                            let (r, outcome) = show_active_live_block(ui, edit, content_w, base_font_size, palette);
+                            active_block_rect = Some(r);
+                            edit_outcome = outcome;
+                            edit_rendered = true;
+                        }
 
-                    let matches_active = !edit_rendered && active_start.is_some_and(|s| s >= item_start && s <= item_end);
-                    if matches_active && let Some(edit) = self.live_edit.as_mut() {
-                        edit.start_line = item_start;
-                        edit.end_line = item_end;
-                        edit.is_virtual_blank = matches!(item, LiveItem::BlankLine(_));
-                        let (r, outcome) = show_active_live_block(ui, edit, content_w, base_font_size, palette);
-                        active_block_rect = Some(r);
-                        edit_outcome = outcome;
-                        edit_rendered = true;
-                    } else {
-                        match item {
-                            LiveItem::Node(idx) => {
-                                let node = &self.nodes[idx];
-                                let y0 = ui.cursor().min.y;
-                                if let Some(known_h) = self.render_cache.block_height(idx)
-                                    && (y0 + known_h < vis_top || y0 > vis_bot)
-                                {
-                                    let _ = ui.allocate_exact_size(Vec2::new(content_w, known_h), Sense::hover());
-                                } else {
-                                    let mut rctx = BlockRenderCtx {
-                                        palette,
-                                        content_w,
-                                        base_font_size,
-                                        style,
-                                        base_dir,
-                                        images: &mut self.images,
-                                        cache: &mut self.render_cache,
-                                        copied_block: copied,
-                                        click_to_edit: true,
-                                        dimmed: self.focus_mode && has_active,
-                                    };
-                                    render_md_node(ui, idx, node, &mut rctx, &mut raw_events);
-                                    let measured = (ui.cursor().min.y - y0).max(0.0);
-                                    if measured > 0.0 {
-                                        rctx.cache.set_block_height(idx, measured);
+                        let matches_active = !edit_rendered && active_start.is_some_and(|s| s >= item_start && s <= item_end);
+                        if matches_active && let Some(edit) = self.live_edit.as_mut() {
+                            edit.start_line = item_start;
+                            edit.end_line = item_end;
+                            edit.is_virtual_blank = matches!(item, LiveItem::BlankLine(_));
+                            let (r, outcome) = show_active_live_block(ui, edit, content_w, base_font_size, palette);
+                            if !scrolled && scroll_target.is_some_and(|t| item_end >= t) {
+                                ui.scroll_to_rect_animation(r, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                                scrolled = true;
+                            }
+                            active_block_rect = Some(r);
+                            edit_outcome = outcome;
+                            edit_rendered = true;
+                        } else {
+                            match item {
+                                LiveItem::Node(idx) => {
+                                    let node = &self.nodes[idx];
+                                    let y0 = ui.cursor().min.y;
+                                    let is_scroll_hit = !scrolled && scroll_target.is_some_and(|t| node.end_line >= t);
+                                    if !is_scroll_hit
+                                        && let Some(known_h) = self.render_cache.block_height(idx)
+                                        && (y0 + known_h < vis_top || y0 > vis_bot)
+                                    {
+                                        let _ = ui.allocate_exact_size(Vec2::new(content_w, known_h), Sense::hover());
+                                    } else {
+                                        let mut rctx = BlockRenderCtx {
+                                            palette,
+                                            content_w,
+                                            base_font_size,
+                                            style,
+                                            text_align: HtmlAlign::Left,
+                                            base_dir,
+                                            images: &mut self.images,
+                                            cache: &mut self.render_cache,
+                                            copied_block: copied,
+                                            click_to_edit: true,
+                                            dimmed: self.focus_mode && has_active,
+                                        };
+                                        render_md_node(ui, idx, node, &mut rctx, &mut raw_events);
+                                        let measured = (ui.cursor().min.y - y0).max(0.0);
+                                        if measured > 0.0 {
+                                            rctx.cache.set_block_height(idx, measured);
+                                        }
+                                        if is_scroll_hit {
+                                            let target_rect =
+                                                Rect::from_min_size(Pos2::new(ui.cursor().min.x, y0), Vec2::new(content_w, measured.max(24.0)));
+                                            ui.scroll_to_rect_animation(target_rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                                            scrolled = true;
+                                        }
                                     }
                                 }
-                            }
-                            LiveItem::BlankLine(line) => {
-                                let (blank_rect, blank_resp) = ui.allocate_exact_size(Vec2::new(content_w, blank_row_h), Sense::click());
-                                if blank_resp.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::Text);
-                                    let tint = egui::Color32::from_rgba_unmultiplied(
-                                        palette.accent_solid.r(),
-                                        palette.accent_solid.g(),
-                                        palette.accent_solid.b(),
-                                        if palette.is_dark { 12 } else { 7 },
-                                    );
-                                    ui.painter().rect_filled(blank_rect.expand2(Vec2::new(8.0, 0.0)), 4.0, tint);
-                                    let bar = Rect::from_min_max(
-                                        Pos2::new(blank_rect.min.x - 10.0, blank_rect.min.y + 3.0),
-                                        Pos2::new(blank_rect.min.x - 8.0, (blank_rect.max.y - 3.0).max(blank_rect.min.y + 8.0)),
-                                    );
-                                    ui.painter().rect_filled(
-                                        bar,
-                                        1.0,
-                                        egui::Color32::from_rgba_unmultiplied(
+                                LiveItem::BlankLine(line) => {
+                                    let (blank_rect, blank_resp) = ui.allocate_exact_size(Vec2::new(content_w, blank_row_h), Sense::click());
+                                    if blank_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::Text);
+                                        let tint = egui::Color32::from_rgba_unmultiplied(
                                             palette.accent_solid.r(),
                                             palette.accent_solid.g(),
                                             palette.accent_solid.b(),
-                                            96,
-                                        ),
-                                    );
-                                }
-                                if blank_resp.clicked() {
-                                    raw_events.push(RenderEvent::ActivateBlock { start_line: line, end_line: line, click_ratio_pct: 0 });
+                                            if palette.is_dark { 12 } else { 7 },
+                                        );
+                                        ui.painter().rect_filled(blank_rect.expand2(Vec2::new(8.0, 0.0)), 4.0, tint);
+                                        let bar = Rect::from_min_max(
+                                            Pos2::new(blank_rect.min.x - 10.0, blank_rect.min.y + 3.0),
+                                            Pos2::new(blank_rect.min.x - 8.0, (blank_rect.max.y - 3.0).max(blank_rect.min.y + 8.0)),
+                                        );
+                                        ui.painter().rect_filled(
+                                            bar,
+                                            1.0,
+                                            egui::Color32::from_rgba_unmultiplied(
+                                                palette.accent_solid.r(),
+                                                palette.accent_solid.g(),
+                                                palette.accent_solid.b(),
+                                                96,
+                                            ),
+                                        );
+                                    }
+                                    if blank_resp.clicked() {
+                                        raw_events.push(RenderEvent::ActivateBlock { start_line: line, end_line: line, click_ratio_pct: 0 });
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // Render active block at the end of document (empty doc or newly appended paragraph).
-                if !edit_rendered && let Some(edit) = self.live_edit.as_mut() {
-                    let (r, outcome) = show_active_live_block(ui, edit, content_w, base_font_size, palette);
-                    active_block_rect = Some(r);
-                    edit_outcome = outcome;
-                }
-
-                ui.add_space(24.0);
-                let tail_h = (rect.height() * 0.28).clamp(80.0, 220.0);
-                let (tail_rect, tail_resp) = ui.allocate_exact_size(Vec2::new(content_w, tail_h), Sense::click());
-                if tail_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::Text);
-                    if self.live_edit.is_none() {
-                        ui.painter().text(
-                            tail_rect.min + Vec2::new(2.0, 6.0),
-                            Align2::LEFT_TOP,
-                            tr("Click to continue writing…"),
-                            FontId::proportional((base_font_size - 1.0).max(11.5)),
-                            palette.gutter_text,
-                        );
+                    // Render active block at the end of document (empty doc or newly appended paragraph).
+                    if !edit_rendered && let Some(edit) = self.live_edit.as_mut() {
+                        let (r, outcome) = show_active_live_block(ui, edit, content_w, base_font_size, palette);
+                        active_block_rect = Some(r);
+                        edit_outcome = outcome;
                     }
-                }
-                if tail_resp.clicked() {
-                    tail_clicked = true;
-                }
+
+                    ui.add_space(24.0);
+                    let tail_h = (rect.height() * 0.28).clamp(80.0, 220.0);
+                    let (tail_rect, tail_resp) = ui.allocate_exact_size(Vec2::new(content_w, tail_h), Sense::click());
+                    if tail_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::Text);
+                        if self.live_edit.is_none() {
+                            ui.painter().text(
+                                tail_rect.min + Vec2::new(2.0, 6.0),
+                                Align2::LEFT_TOP,
+                                tr("Click to continue writing…"),
+                                FontId::proportional((base_font_size - 1.0).max(11.5)),
+                                palette.gutter_text,
+                            );
+                        }
+                    }
+                    if tail_resp.clicked() {
+                        tail_clicked = true;
+                    }
+                });
             });
+            ui.add_space(bottom_pad);
         });
 
         self.process_live_outcome(doc, edit_outcome, &mut out_events);

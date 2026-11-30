@@ -511,7 +511,10 @@ fn paint_toolbar_buttons(ui: &mut Ui, items: &[ToolSlot], p: &ToolbarButtonsPara
                 if has_chevron {
                     paint_mini_chevron(ui.painter(), Pos2::new(rect.max.x - 5.5, rect.center().y + 0.5), palette.text_muted);
                 }
-                show_codex_tooltip_placed(ui, &resp, tooltip, None, p.tooltip_place, palette);
+                let popup_is_open = (icon == ToolIcon::HeadingMenu && p.heading_open) || (icon == ToolIcon::AlertMenu && p.alert_open);
+                if !popup_is_open {
+                    show_codex_tooltip_placed(ui, &resp, tooltip, None, p.tooltip_place, palette);
+                }
                 if resp.clicked() {
                     if icon == ToolIcon::HeadingMenu {
                         let next = !p.heading_open;
@@ -548,7 +551,7 @@ fn paint_toolbar_buttons(ui: &mut Ui, items: &[ToolSlot], p: &ToolbarButtonsPara
 /// tab strip, toggling Outline, Workspace Tree, or Split Preview NEVER shifts any button's position.
 pub fn show_titlebar_workbench_controls(
     ui: &mut Ui,
-    bar_center_y: f32,
+    _bar_center_y: f32,
     snap: &WorkbenchViewControlsSnapshot,
     palette: &EditorPalette,
 ) -> Option<WorkbenchViewControlEvent> {
@@ -576,12 +579,13 @@ pub fn show_titlebar_workbench_controls(
     }
 
     let mut event = None;
-    let center_y = bar_center_y.round();
+    let center_y = bar_rect.center().y.round();
+    let ctrl_h = bar_rect.height().min(22.0);
     let mut cursor_right = bar_rect.max.x - 4.0;
 
     // 1. Far-right fixed slot: Document Outline sidebar toggle (never moves!).
     if snap.show_outline_btn {
-        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, 24.0));
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, ctrl_h));
         let resp = ui.interact(rect, ui.make_persistent_id("titlebar_outline_btn"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Document Outline")));
         if resp.hovered() {
@@ -595,7 +599,7 @@ pub fn show_titlebar_workbench_controls(
         } else {
             palette.text_muted
         };
-        paint_tool_icon(ui.ctx(), ui.painter(), rect.center(), 15.0, ToolIcon::OutlineDrawer, color);
+        paint_tool_icon(ui.ctx(), ui.painter(), rect.center(), 14.5, ToolIcon::OutlineDrawer, color);
         show_codex_tooltip_placed(ui, &resp, tr("Document Outline"), Some("Ctrl+Shift+O"), TooltipPlacement::Below, palette);
         if resp.clicked() {
             event = Some(WorkbenchViewControlEvent::ToggleOutline);
@@ -605,14 +609,14 @@ pub fn show_titlebar_workbench_controls(
 
     if snap.show_md_modes && snap.show_outline_btn {
         let sep_x = snap_to_pixel(cursor_right - 5.5, ui.ctx().pixels_per_point());
-        ui.painter().line_segment([Pos2::new(sep_x, center_y - 6.0), Pos2::new(sep_x, center_y + 6.0)], Stroke::new(1.0, palette.card_divider));
+        ui.painter().line_segment([Pos2::new(sep_x, center_y - 5.5), Pos2::new(sep_x, center_y + 5.5)], Stroke::new(1.0, palette.card_divider));
         cursor_right -= 11.0;
     }
 
     // 2. Fixed Markdown 3-mode compact icon capsule (`Source | Split | Live`, always present in Source too).
     if snap.show_md_modes {
         let seg_w = 84.0;
-        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - seg_w * 0.5, center_y), Vec2::new(seg_w, 24.0));
+        let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - seg_w * 0.5, center_y), Vec2::new(seg_w, ctrl_h));
         if let Some(next_mode) = show_mode_icon_capsule(ui, seg_rect, snap.md_mode, palette) {
             event = Some(WorkbenchViewControlEvent::SetMarkdownMode(next_mode));
         }
@@ -621,7 +625,7 @@ pub fn show_titlebar_workbench_controls(
 
     // 3. Optional Focus Mode icon button (sits to the left so toggling Live never shifts mode switcher or Outline).
     if show_focus {
-        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, 24.0));
+        let rect = Rect::from_center_size(Pos2::new(cursor_right - 13.0, center_y), Vec2::new(26.0, ctrl_h));
         let resp = ui.interact(rect, ui.make_persistent_id("titlebar_focus_btn"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Focus Mode")));
         if resp.hovered() {
@@ -635,7 +639,7 @@ pub fn show_titlebar_workbench_controls(
         } else {
             palette.text_muted
         };
-        paint_tool_icon(ui.ctx(), ui.painter(), rect.center(), 15.0, ToolIcon::FocusFrame, color);
+        paint_tool_icon(ui.ctx(), ui.painter(), rect.center(), 14.5, ToolIcon::FocusFrame, color);
         show_codex_tooltip_placed(ui, &resp, tr("Focus Mode"), None, TooltipPlacement::Below, palette);
         if resp.clicked() {
             event = Some(WorkbenchViewControlEvent::ToggleFocusMode);

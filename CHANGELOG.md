@@ -3,6 +3,28 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.7.0] - 2026-12-01
+
+### Added — Multi-Threaded Resumable Self-Updater, Atomic Windows Installer & GitHub Markdown Parity
+- **Multi-Threaded Resumable HTTPS Downloader (`updater/downloader.rs`)**:
+  - Probes HTTP Range support (`206 Partial Content`) and splits release packages into **4–6 parallel byte-range streams** (`>= 1 MiB` -> 4 threads, `>= 6 MiB` -> 6 threads) writing directly to disjoint file offsets with zero `unsafe` and zero full-file RAM buffering, with automatic fallback to single-stream resumable download when a server ignores `Range`.
+  - Persists chunk checkpoints atomically to `.chunks.json` via `craft-atomic` for instant **Pause / Resume** and resilient per-chunk exponential backoff retries (`500ms -> 15s`) across transient network drops.
+  - Surfaces live EWMA download speed (`MB/s`), ETA (`~Ns`), and active thread count inside `NotificationCenter`, enforces mandatory SHA-256 verification with automatic single self-healing re-download on corrupt partial splices, retries Windows AV file locks on finalize, and reuses already-verified local packages instantaneously.
+- **Crash-Safe Transactional Windows Installer & Automatic Rollback (`updater/installer.rs`)**:
+  - Enables seamless in-app self-updates for open-source **Portable ZIP**, **MSI**, and **Standalone** Windows installations (verified via HTTPS-only GitHub URL confinement + dual SHA-256 checks before staging and inside the helper, while continuing to exclude Cargo dev trees and `winget`/`scoop`/`chocolatey`/`WindowsApps`).
+  - Uses a kernel-managed exclusive lock (`parent.lock`, `share_mode(0)`) for exact zero-polling parent exit detection, extracts portable ZIPs in an isolated staging folder with Zip-slip/Zip-bomb/PE `MZ` guards, backs up overwritten files, replaces `textcraft.exe` last with AV-lock retries, and performs automatic rollback (or permanent `recovery-<ts>` preservation) on any failure.
+  - Preserves MSI `INSTALLFOLDER` and scope (`perUser`/`perMachine`), automatically retries Windows Installer busy code `1618`, logs full diagnostics to `logs/self-update.log`, and adds a 1-click **View Log** button opening the log directly inside TextCraft on failure.
+- **GitHub `README.md` Rendering Parity (`markdown/`)**:
+  - Offline pure-Rust **Shields.io badge** parser and two-tone `flat-square` pill renderer (`MdBlockKind::BadgeRow`).
+  - Rich **HTML `<table>` layout grid** (`MdBlockKind::HtmlGrid`) rendering 2-column image + formatted caption cards (such as `A tour`) with crisp borders and responsive proportional widths.
+  - Complete HTML `<p>` block & mixed inline tag rendering, borderless Markdown images without extraneous frames or italic `alt` captions, exact `Galley`-based per-link click hit-testing (removing cluttered `↗` link chips), and instant `#anchor` heading slug navigation.
+
+### Fixed — UI Polish, Layout Borders & Tooltip Discipline
+- **True `f32` Markdown Page Centering**: replaced `i8`-clamped horizontal margins (`124px` cap) in Split Preview and Live WYSIWYG with true `f32` centering (`820px` max reading column) and full `<div align="center">` alignment propagation.
+- **TitleBar Button Clipping**: fixed vertical centering and height clamping of TitleBar workbench controls (`[Focus] [Source | Split | Live] [Outline]`) so buttons never clip at the bottom edge.
+- **Clean Single-Title Dock Panel Headers & Crisp 1px Module Borders**: removed redundant inner tabs inside docked panels (outer edge rails own panel switching) and unified 1px `palette.border` seam lines across all docked panels, rails, and splitters.
+- **Smart Tooltip Suppression**: added a click-dismiss latch in `tooltip.rs` and suppressed hover tooltips on buttons whose drawer, dropdown, or popup is already open (Notification Center bell, Workbench Mode pill, toolbar `H▾`/`Alert▾` menus, and active edge rail buttons).
+
 ## [1.6.0] - 2026-11-30
 
 ### Added — Visual Studio 4-Edge Docking, Unified Lucide Icons, Antigravity Markdown & Architecture Refactor

@@ -60,7 +60,7 @@ fn render_single_rail(
         DockEdge::Top => [Pos2::new(rail_rect.min.x, rail_rect.max.y - 0.5), Pos2::new(rail_rect.max.x, rail_rect.max.y - 0.5)],
         DockEdge::Bottom => [Pos2::new(rail_rect.min.x, rail_rect.min.y + 0.5), Pos2::new(rail_rect.max.x, rail_rect.min.y + 0.5)],
     };
-    painter.line_segment(divider, Stroke::new(1.0, palette.gutter_divider));
+    painter.line_segment(divider, Stroke::new(1.0, palette.border));
 
     let panels = panels_on_edge(layout, edge);
     let mut cursor = if edge.is_vertical() { rail_rect.min.y + 8.0 } else { rail_rect.min.x + 8.0 };
@@ -137,7 +137,7 @@ fn render_single_rail(
             DockEdge::Top => TooltipPlacement::Below,
             DockEdge::Bottom => TooltipPlacement::Above,
         };
-        if runtime.drag.is_none() {
+        if runtime.drag.is_none() && !is_active {
             show_codex_tooltip_placed(ui, &resp, panel.title(), None, tip_place, palette);
         }
 
@@ -189,7 +189,7 @@ pub fn show_dock_panel_container(
     ui.painter().rect_filled(header_rect, 0.0, palette.chrome_bg);
     ui.painter().line_segment(
         [Pos2::new(header_rect.min.x, header_rect.max.y - 0.5), Pos2::new(header_rect.max.x, header_rect.max.y - 0.5)],
-        Stroke::new(1.0, palette.gutter_divider),
+        Stroke::new(1.0, palette.border),
     );
 
     // Right-aligned header action buttons: Pin/Auto-Hide, Float/Dock, Close.
@@ -246,105 +246,42 @@ pub fn show_dock_panel_container(
         layout_changed = true;
     }
 
-    // Left side: multi-tab strip (for Docked / AutoHide edges) or draggable floating header title.
-    let tabs: Vec<DockPanelId> = match edge_or_floating {
-        Some(edge) => panels_on_edge(layout, edge),
-        None => vec![active_panel],
-    };
-    let mut tab_x = header_rect.min.x + 6.0;
-    for tab_id in tabs {
-        let is_cur = tab_id == active_panel;
-        let label = tab_id.title();
-        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(11.5), palette.text_normal).size().x);
-        let tab_w = (tw + 28.0).round().min((tabs_max_x - tab_x).max(0.0));
-        if tab_w < 26.0 {
-            break;
-        }
-        let tab_rect = Rect::from_center_size(Pos2::new(tab_x + tab_w * 0.5, cy), Vec2::new(tab_w, 22.0));
-        let tab_resp = ui.interact(
-            tab_rect,
-            ui.make_persistent_id(("dock_hdr_tab", tab_id as u8, edge_or_floating.map_or(9u8, |e| e as u8))),
-            Sense::click_and_drag(),
-        );
-        if tab_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if is_cur {
-            paint_smooth_rounded_rect(ui.painter(), tab_rect, UiRadius::SM, palette.card_bg, Stroke::new(1.0, palette.card_border));
-        } else if tab_resp.hovered() {
-            paint_smooth_rounded_rect(ui.painter(), tab_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
-        }
-        let ink = if is_cur { palette.text_normal } else { palette.text_muted };
-        paint_lucide_icon(
-            ui.ctx(),
-            ui.painter(),
-            Pos2::new(tab_rect.min.x + 11.0, cy),
-            13.0,
-            tab_id.icon(),
-            if is_cur { palette.accent_text } else { ink },
-        );
-        if tab_w >= 46.0 {
-            ui.painter().text(Pos2::new(tab_rect.min.x + 21.0, cy), Align2::LEFT_CENTER, label, FontId::proportional(11.5), ink);
-        }
-        if tab_resp.clicked()
-            && !is_cur
-            && let Some(edge) = edge_or_floating
-        {
-            if panel_mode(layout, tab_id) == DockPanelMode::AutoHide {
-                runtime.flyout = Some((edge, tab_id));
-            } else {
-                *layout.active_on_mut(edge) = Some(tab_id);
-                if runtime.flyout.is_some_and(|(e, _)| e == edge) {
-                    runtime.flyout = None;
-                }
-            }
-            layout_changed = true;
-        }
-        if let Some(edge) = edge_or_floating
-            && let Some(drag) = runtime.drag
-            && drag.active
-            && !drag.from_floating
-            && drag.panel != tab_id
-            && tab_rect.expand(3.0).contains(drag.pointer)
-            && layout.panels.iter().any(|p| p.id == drag.panel && p.edge == edge)
-        {
-            runtime.reorder_target = Some((edge, tab_id));
-            paint_smooth_rounded_rect(ui.painter(), tab_rect, UiRadius::SM, Color32::TRANSPARENT, Stroke::new(1.5, palette.accent_solid));
-        }
-        if tab_resp.drag_started()
-            && let Some(ptr) = ui.ctx().pointer_interact_pos()
-        {
-            runtime.drag = Some(DockDrag {
-                panel: tab_id,
-                origin: ptr,
-                pointer: ptr,
-                grab_offset: ptr - panel_rect.min,
-                active: false,
-                from_floating: edge_or_floating.is_none(),
-            });
-        }
-        tab_x = tab_rect.max.x + 4.0;
+    // Left side: clean single active panel title (outer edge rails already own panel switching —
+    // zero redundant inner tabs inside the panel header) with full-header drag-to-dock/float.
+    let title_drag_rect = Rect::from_min_max(
+        Pos2::new(header_rect.min.x + 4.0, header_rect.min.y),
+        Pos2::new(tabs_max_x.max(header_rect.min.x + 28.0), header_rect.max.y),
+    );
+    let drag_resp = ui.interact(
+        title_drag_rect,
+        ui.make_persistent_id(("dock_hdr_title_drag", active_panel as u8, edge_or_floating.map_or(9u8, |e| e as u8))),
+        Sense::drag(),
+    );
+    if drag_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
-
-    // Empty header space also drags the active panel (natural Visual Studio floating/re-dock feel).
-    if tabs_max_x > tab_x + 8.0 {
-        let drag_band = Rect::from_min_max(Pos2::new(tab_x, header_rect.min.y), Pos2::new(tabs_max_x, header_rect.max.y));
-        let band_resp = ui.interact(drag_band, ui.make_persistent_id(("dock_hdr_drag_band", active_panel as u8)), Sense::drag());
-        if band_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grab);
-        }
-        if band_resp.drag_started()
-            && let Some(ptr) = ui.ctx().pointer_interact_pos()
-        {
-            runtime.drag = Some(DockDrag {
-                panel: active_panel,
-                origin: ptr,
-                pointer: ptr,
-                grab_offset: ptr - panel_rect.min,
-                active: false,
-                from_floating: edge_or_floating.is_none(),
-            });
-        }
+    paint_lucide_icon(ui.ctx(), ui.painter(), Pos2::new(header_rect.min.x + 15.0, cy), 13.5, active_panel.icon(), palette.accent_text);
+    if title_drag_rect.width() >= 48.0 {
+        let label_clip = Rect::from_min_max(Pos2::new(header_rect.min.x + 25.0, header_rect.min.y), Pos2::new(tabs_max_x, header_rect.max.y));
+        ui.painter().with_clip_rect(label_clip).text(
+            Pos2::new(header_rect.min.x + 27.0, cy),
+            Align2::LEFT_CENTER,
+            active_panel.title(),
+            FontId::proportional(12.0),
+            palette.text_normal,
+        );
+    }
+    if drag_resp.drag_started()
+        && let Some(ptr) = ui.ctx().pointer_interact_pos()
+    {
+        runtime.drag = Some(DockDrag {
+            panel: active_panel,
+            origin: ptr,
+            pointer: ptr,
+            grab_offset: ptr - panel_rect.min,
+            active: false,
+            from_floating: edge_or_floating.is_none(),
+        });
     }
 
     if body_rect.width() > 4.0 && body_rect.height() > 4.0 {
@@ -352,6 +289,33 @@ pub fn show_dock_panel_container(
             ui.set_clip_rect(body_rect);
             render_body(ui, body_rect);
         });
+    }
+
+    // Paint crisp 1px seam borders on every interior edge of docked panels AFTER rendering the body
+    // so adjacent modules (Left/Right/Top/Bottom panels, rails, and center editor) always have clean edges.
+    if let Some(edge) = edge_or_floating {
+        let seam = Stroke::new(1.0, palette.border);
+        let p = ui.painter();
+        match edge {
+            DockEdge::Left => {
+                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
+                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+            }
+            DockEdge::Right => {
+                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
+                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+            }
+            DockEdge::Top => {
+                p.line_segment([Pos2::new(panel_rect.min.x, panel_rect.max.y - 0.5), Pos2::new(panel_rect.max.x, panel_rect.max.y - 0.5)], seam);
+                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
+                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+            }
+            DockEdge::Bottom => {
+                p.line_segment([Pos2::new(panel_rect.min.x, panel_rect.min.y + 0.5), Pos2::new(panel_rect.max.x, panel_rect.min.y + 0.5)], seam);
+                p.line_segment([Pos2::new(panel_rect.min.x + 0.5, panel_rect.min.y), Pos2::new(panel_rect.min.x + 0.5, panel_rect.max.y)], seam);
+                p.line_segment([Pos2::new(panel_rect.max.x - 0.5, panel_rect.min.y), Pos2::new(panel_rect.max.x - 0.5, panel_rect.max.y)], seam);
+            }
+        }
     }
 
     layout_changed
@@ -426,7 +390,7 @@ pub fn show_dock_edge_splitter(ui: &mut Ui, edge: DockEdge, panel_rect: Rect, la
     if active {
         ui.ctx().set_cursor_icon(if edge.is_vertical() { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
     }
-    let stroke = if active { Stroke::new(2.0, palette.accent_solid) } else { Stroke::new(1.0, palette.gutter_divider) };
+    let stroke = if active { Stroke::new(2.0, palette.accent_solid) } else { Stroke::new(1.0, palette.border) };
     ui.painter().line_segment(seg, stroke);
 
     if resp.double_clicked() {

@@ -490,7 +490,7 @@ fn show_vertical_splitter(ui: &mut Ui, id_salt: &str, x: f32, top_y: f32, bottom
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
-    let stroke = if active { egui::Stroke::new(2.0, palette.accent_solid) } else { egui::Stroke::new(1.0, palette.gutter_divider) };
+    let stroke = if active { egui::Stroke::new(2.0, palette.accent_solid) } else { egui::Stroke::new(1.0, palette.border) };
     ui.painter().line_segment([egui::pos2(x, top_y), egui::pos2(x, bottom_y)], stroke);
     if resp.double_clicked() {
         return Some(VerticalSplitterEvent::Reset);
@@ -968,7 +968,11 @@ fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: Mar
         | MarkdownWorkbenchEvent::AppendBlankParagraph) => apply_markdown_buffer_event(app, ev),
         MarkdownWorkbenchEvent::Format(action) => app.apply_markdown_format(action),
         MarkdownWorkbenchEvent::OpenLink(url) => {
-            if url.starts_with("http://") || url.starts_with("https://") {
+            if let Some(slug) = url.strip_prefix('#') {
+                if let Some(target_line) = resolve_markdown_anchor_line(app, slug) {
+                    jump_to_line(app, target_line);
+                }
+            } else if url.starts_with("http://") || url.starts_with("https://") {
                 ctx.open_url(egui::OpenUrl::new_tab(url));
             } else if let Some(base) = app.engine.active_document().and_then(|d| d.path.as_deref()).and_then(std::path::Path::parent) {
                 let target = base.join(&url);
@@ -986,12 +990,54 @@ fn handle_markdown_event(app: &mut TextCraftApp, ctx: &egui::Context, event: Mar
     }
 }
 
+fn resolve_markdown_anchor_line(app: &TextCraftApp, raw_slug: &str) -> Option<usize> {
+    let target = github_heading_slug(raw_slug);
+    if target.is_empty() {
+        return None;
+    }
+    let doc = app.engine.active_document()?;
+    if let Some(md) = app.markdown.as_deref()
+        && let Some(headings) = md.cached_headings(doc.id, doc.buffer.revision())
+        && let Some((line, _, _)) = headings.into_iter().find(|(_, _, title)| github_heading_slug(title) == target)
+    {
+        return Some(line);
+    }
+    let total = doc.buffer.len_lines();
+    for line in 0..total {
+        let raw = doc.buffer.line_without_eol(line).unwrap_or_default();
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim();
+            if github_heading_slug(heading) == target {
+                return Some(line);
+            }
+        }
+    }
+    None
+}
+
+fn github_heading_slug(input: &str) -> String {
+    let mut slug = String::with_capacity(input.len());
+    for ch in input.trim().chars() {
+        if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+            for lc in ch.to_lowercase() {
+                slug.push(lc);
+            }
+        } else if ch.is_whitespace() {
+            slug.push('-');
+        }
+    }
+    slug
+}
+
 pub(crate) fn jump_to_line(app: &mut TextCraftApp, target_line: usize) {
     if let Some(doc) = app.engine.active_document() {
-        if let Some(md) = app.markdown.as_mut()
-            && md.mode_for(doc.id) == MarkdownViewMode::Live
-        {
-            md.focus_line(doc, target_line);
+        if let Some(md) = app.markdown.as_mut() {
+            match md.mode_for(doc.id) {
+                MarkdownViewMode::Live => md.focus_line(doc, target_line),
+                MarkdownViewMode::Split => md.scroll_to_line(target_line),
+                MarkdownViewMode::Source => {}
+            }
         }
         if let Ok(offset) = doc.buffer.position_to_char(Position::new(target_line, 0)) {
             if let Some(editor) = app.split.active_editor_mut() {

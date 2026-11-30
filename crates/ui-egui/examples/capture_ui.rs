@@ -17,7 +17,7 @@ use textcraft_ui_egui::markdown::MarkdownViewMode;
 use textcraft_ui_egui::notifications::{NotificationAction, NotificationActionId, NotificationSpec, NotificationTone};
 use textcraft_ui_egui::panels::SearchStudioTab;
 use textcraft_ui_egui::split::SplitDirection;
-use textcraft_ui_egui::storage::WorkbenchTier;
+use textcraft_ui_egui::storage::{MarkdownStylePreset, WorkbenchTier};
 
 fn main() -> ExitCode {
     let _ = textcraft_syntax::syntax_set();
@@ -274,6 +274,8 @@ fn main() -> ExitCode {
         notifs.set_drawer_open(true);
     }
     driver.settle(2);
+    let _ = driver.hover_at(1258.0, 784.0);
+    driver.settle(2);
     let notif_drawer_report = match driver.capture_png(&out_dir.join("16_compare_and_notif_center_zh.png")) {
         Ok(r) => r,
         Err(err) => {
@@ -343,11 +345,43 @@ fn main() -> ExitCode {
         let _ = std::fs::write(out_dir.join("report.json"), json_text);
     }
 
+    if let Err(err) = capture_readme_github_qa(&out_dir) {
+        eprintln!("readme github qa capture failed: {err}");
+        return ExitCode::FAILURE;
+    }
+
     if let Err(err) = capture_bilingual_readme_gallery(&out_dir) {
         eprintln!("bilingual gallery capture failed: {err}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn capture_readme_github_qa(out_dir: &std::path::Path) -> Result<(), String> {
+    let readme = PathBuf::from("README.md");
+    if !readme.is_file() {
+        return Ok(());
+    }
+    set_language_pref(LanguagePref::Zh);
+    let mut driver = UiDriver::new(vec![readme], 1440.0, 900.0);
+    set_language_pref(LanguagePref::Zh);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    driver.app_mut().set_workbench_tier_for_automation(WorkbenchTier::Workspace);
+    driver.app_mut().set_workspace_root_for_automation(PathBuf::from("."));
+    driver.app_mut().set_markdown_style_for_automation(MarkdownStylePreset::GitHub);
+    driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, false);
+    driver.settle(3);
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    driver.settle(3);
+    driver.capture_png(&out_dir.join("18_readme_github_hero_light.png")).map_err(|e| e.to_string())?;
+
+    driver.app_mut().scroll_markdown_to_line_for_automation(35);
+    driver.settle(3);
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    driver.app_mut().scroll_markdown_to_line_for_automation(35);
+    driver.settle(3);
+    driver.capture_png(&out_dir.join("19_readme_github_tour_grid.png")).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn capture_bilingual_readme_gallery(out_dir: &std::path::Path) -> Result<(), String> {

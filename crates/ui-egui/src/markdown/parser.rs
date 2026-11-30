@@ -86,6 +86,36 @@ pub enum HtmlAlign {
     Right,
 }
 
+/// One parsed shields.io / status badge rendered natively offline with GitHub flat-square fidelity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadgeItem {
+    /// Left-hand key segment (e.g. `"written in"`), may be empty for single-segment badges.
+    pub label: String,
+    /// Right-hand value segment (e.g. `"Rust"`).
+    pub message: String,
+    /// Right-hand accent RGB color.
+    pub color: [u8; 3],
+    /// Left-hand label RGB color (defaults to shields.io `#555555`).
+    pub label_color: [u8; 3],
+    /// Whether `style=flat-square` was requested.
+    pub flat_square: bool,
+    /// Optional click-through link URL (`[![...](badge)](link)`).
+    pub link_url: Option<String>,
+    /// Accessible fallback alt text.
+    pub alt: String,
+}
+
+/// One cell inside an HTML layout/gallery `<table>` (e.g. GitHub `README.md` 2-column image+caption cards).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HtmlGridCell {
+    /// HTML `colspan` attribute (defaults to `1`).
+    pub colspan: u8,
+    /// Optional percentage width parsed from `width="50%"`.
+    pub width_pct: Option<u8>,
+    /// Parsed child blocks inside this `<td>` (images, formatted paragraphs, lists, etc.).
+    pub children: Vec<MdNode>,
+}
+
 /// Parsed top-level Markdown block payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MdBlockKind {
@@ -97,6 +127,8 @@ pub enum MdBlockKind {
     Paragraph(String),
     /// Standalone image block (`![alt](src)` or `<img src="..." width="..." height="...">`).
     Image { alt: String, src: String, width: Option<u32>, height: Option<u32>, link: Option<String> },
+    /// Horizontal row of shields.io / status badges (`[![alt](https://img.shields.io/badge/...)](url)`).
+    BadgeRow(Vec<BadgeItem>),
     /// Fenced or indented code block (` ```lang ... ``` ` or `~~~`).
     CodeBlock { lang: String, code: String },
     /// Display math block (`$$ ... $$`).
@@ -109,6 +141,8 @@ pub enum MdBlockKind {
     List(Vec<ListEntry>),
     /// GFM pipe table or HTML `<table>` with explicit column alignments.
     Table { headers: Vec<String>, alignments: Vec<TableAlign>, rows: Vec<Vec<String>> },
+    /// Rich HTML `<table>` grid whose cells contain block elements such as images and captions.
+    HtmlGrid(Vec<Vec<HtmlGridCell>>),
     /// Interactive GitHub `<details><summary>...</summary>...</details>` disclosure block.
     Details { summary: String, default_open: bool, children: Vec<MdNode> },
     /// Aligned HTML container (`<div align="center">`, `<p align="right">`, `<center>`).
@@ -323,6 +357,7 @@ enum ActiveContainer {
         start_byte: usize,
         raw_text: String,
         standalone_image: Option<StandaloneImgCandidate>,
+        badges: Vec<BadgeItem>,
         has_extra_text: bool,
     },
     CodeBlock {
@@ -422,7 +457,7 @@ impl<'a> CmarkCollector<'a> {
                     item.checked = Some(checked);
                 }
             }
-            Event::InlineHtml(html) | Event::Html(html) => self.on_raw_html(&html),
+            Event::InlineHtml(html) | Event::Html(html) => self.on_raw_html(&html, &range),
             Event::FootnoteReference(r) => self.on_text(&format!("[^{r}]")),
         }
     }
@@ -446,6 +481,7 @@ impl<'a> CmarkCollector<'a> {
                         start_byte: range.start,
                         raw_text: String::new(),
                         standalone_image: None,
+                        badges: Vec::new(),
                         has_extra_text: false,
                     });
                 }
@@ -578,9 +614,13 @@ impl<'a> CmarkCollector<'a> {
                         }
                     }
                     Some(ActiveContainer::Paragraph { .. }) => {
-                        if let Some(ActiveContainer::Paragraph { start_byte, raw_text, standalone_image, has_extra_text }) = self.active.take() {
+                        if let Some(ActiveContainer::Paragraph { start_byte, raw_text, standalone_image, badges, has_extra_text }) =
+                            self.active.take()
+                        {
                             let (start_line, end_line) = range_to_lines(&(start_byte..range.end), self.line_starts, self.base_line);
-                            if !has_extra_text && let Some(img) = standalone_image {
+                            if !has_extra_text && !badges.is_empty() && standalone_image.is_none() {
+                                self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::BadgeRow(badges) });
+                            } else if !has_extra_text && let Some(img) = standalone_image {
                                 self.out.push(MdNode {
                                     start_line,
                                     end_line,
@@ -687,8 +727,10 @@ impl<'a> CmarkCollector<'a> {
             TagEnd::Image => {
                 if let Some((src, alt)) = self.active_image_src.take() {
                     let link = self.active_link_url.clone();
-                    if let Some(ActiveContainer::Paragraph { standalone_image, raw_text, has_extra_text, .. }) = self.active.as_mut() {
-                        if standalone_image.is_none() && raw_text.trim().is_empty() && !*has_extra_text {
+                    if let Some(ActiveContainer::Paragraph { standalone_image, badges, raw_text, has_extra_text, .. }) = self.active.as_mut() {
+                        if let Some(badge) = parse_shields_badge(&src, &alt, link.clone()) {
+                            badges.push(badge);
+                        } else if standalone_image.is_none() && badges.is_empty() && raw_text.trim().is_empty() && !*has_extra_text {
                             *standalone_image = Some(StandaloneImgCandidate { alt: alt.clone(), src: src.clone(), link });
                         } else {
                             *has_extra_text = true;
@@ -762,7 +804,18 @@ impl<'a> CmarkCollector<'a> {
         self.append_inline_str("<br/>");
     }
 
-    fn on_raw_html(&mut self, html: &str) {
+    fn on_raw_html(&mut self, html: &str, range: &std::ops::Range<usize>) {
+        if self.active.is_none() {
+            let trimmed = html.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("<!--") {
+                let collapsed = collapse_html_paragraph_lines(trimmed);
+                if !parse_inlines(&collapsed).is_empty() {
+                    let (start_line, end_line) = range_to_lines(range, self.line_starts, self.base_line);
+                    self.out.push(MdNode { start_line, end_line, kind: MdBlockKind::Paragraph(collapsed) });
+                }
+            }
+            return;
+        }
         if let Some(ActiveContainer::Paragraph { has_extra_text, .. }) = self.active.as_mut()
             && !html.trim().is_empty()
         {
@@ -805,7 +858,9 @@ fn is_github_html_container_start(trimmed: &str) -> bool {
         || lower.starts_with("<details")
         || lower.starts_with("<div")
         || lower.starts_with("<center")
-        || (lower.starts_with("<p ") && lower.contains("align="))
+        || lower == "<p>"
+        || lower.starts_with("<p>")
+        || lower.starts_with("<p ")
         || lower.starts_with("<table")
         || lower.starts_with("<blockquote")
         || lower.starts_with("<ul")
@@ -857,7 +912,11 @@ fn try_parse_html_special(lines: &[&str], i: usize, base_line: usize) -> Option<
         return parse_html_details(lines, i, base_line);
     }
 
-    if lower.starts_with("<div") || lower.starts_with("<center") || (lower.starts_with("<p ") && lower.contains("align=")) {
+    if lower == "<p>" || lower.starts_with("<p>") || lower.starts_with("<p ") {
+        return parse_html_paragraph(lines, i, base_line);
+    }
+
+    if lower.starts_with("<div") || lower.starts_with("<center") {
         return parse_html_aligned_container(lines, i, base_line);
     }
 
@@ -1039,6 +1098,147 @@ fn parse_html_details(lines: &[&str], start: usize, base_line: usize) -> Option<
     ))
 }
 
+fn parse_html_paragraph(lines: &[&str], start: usize, base_line: usize) -> Option<(MdNode, usize)> {
+    let first = lines[start].trim();
+    let explicit_align = extract_html_attr(first, "align").and_then(|v| match v.to_ascii_lowercase().as_str() {
+        "center" => Some(HtmlAlign::Center),
+        "right" => Some(HtmlAlign::Right),
+        "left" => Some(HtmlAlign::Left),
+        _ => None,
+    });
+    let (inner, end_i) = collect_html_tag_block(lines, start, "p");
+    let collapsed = collapse_html_paragraph_lines(&inner);
+    let start_line = base_line + start;
+    let end_line = base_line + end_i.saturating_sub(1);
+    if collapsed.is_empty() {
+        return Some((MdNode { start_line, end_line, kind: MdBlockKind::HtmlComment }, end_i));
+    }
+    let para = MdNode { start_line, end_line, kind: MdBlockKind::Paragraph(collapsed) };
+    let node = match explicit_align {
+        Some(align) => MdNode { start_line, end_line, kind: MdBlockKind::Aligned { align, children: vec![para] } },
+        None => para,
+    };
+    Some((node, end_i))
+}
+
+fn collapse_html_paragraph_lines(raw: &str) -> String {
+    raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Parses a shields.io badge image URL (`https://img.shields.io/badge/<label>-<msg>-<color>?...`)
+/// into a pure-Rust [`BadgeItem`] rendered offline with GitHub flat-square fidelity.
+#[must_use]
+pub fn parse_shields_badge(img_url: &str, alt: &str, link_url: Option<String>) -> Option<BadgeItem> {
+    let lower = img_url.to_ascii_lowercase();
+    let badge_pos = lower.find("shields.io/badge/")?;
+    let rest = &img_url[badge_pos + "shields.io/badge/".len()..];
+    let (spec_raw, query) = rest.split_once('?').unwrap_or((rest, ""));
+
+    let mut flat_square = false;
+    let mut query_color: Option<[u8; 3]> = None;
+    let mut label_color: [u8; 3] = [0x55, 0x55, 0x55];
+    let mut query_label: Option<String> = None;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            match k.to_ascii_lowercase().as_str() {
+                "style" if v.eq_ignore_ascii_case("flat-square") => flat_square = true,
+                "color" => query_color = parse_shields_color(v),
+                "labelcolor" => {
+                    if let Some(c) = parse_shields_color(v) {
+                        label_color = c;
+                    }
+                }
+                "label" => query_label = Some(percent_decode_utf8(v)),
+                _ => {}
+            }
+        }
+    }
+
+    // Shields.io escapes literal `-` as `--` and literal `_` as `__`, while single `_` becomes space.
+    let masked = spec_raw.replace("--", "\x01").replace("__", "\x02");
+    let parts: Vec<&str> = masked.split('-').collect();
+    let unmask = |s: &str| percent_decode_utf8(&s.replace('\x01', "-").replace('_', " ").replace('\x02', "_"));
+
+    let (label, message, path_color) = match parts.as_slice() {
+        [only] => (String::new(), unmask(only), None),
+        [a, b] => {
+            if let Some(c) = parse_shields_color(b) {
+                (String::new(), unmask(a), Some(c))
+            } else {
+                (unmask(a), unmask(b), None)
+            }
+        }
+        many => {
+            let last = many[many.len() - 1];
+            let msg = many[many.len() - 2];
+            let lbl = many[..many.len() - 2].join("-");
+            (unmask(&lbl), unmask(msg), parse_shields_color(last))
+        }
+    };
+
+    let final_label = query_label.unwrap_or(label);
+    let final_color = query_color.or(path_color).unwrap_or([0x2B, 0x45, 0x8F]);
+    if final_label.is_empty() && message.is_empty() {
+        return None;
+    }
+    Some(BadgeItem { label: final_label, message, color: final_color, label_color, flat_square, link_url, alt: alt.to_owned() })
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_shields_color(raw: &str) -> Option<[u8; 3]> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() == 6
+        && let (Some(r), Some(g), Some(b)) =
+            (u8::from_str_radix(&s[0..2], 16).ok(), u8::from_str_radix(&s[2..4], 16).ok(), u8::from_str_radix(&s[4..6], 16).ok())
+    {
+        return Some([r, g, b]);
+    }
+    if s.len() == 3
+        && let (Some(r), Some(g), Some(b)) = (hex_nibble(s.as_bytes()[0]), hex_nibble(s.as_bytes()[1]), hex_nibble(s.as_bytes()[2]))
+    {
+        return Some([r * 17, g * 17, b * 17]);
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "brightgreen" | "success" => Some([0x4C, 0xC6, 0x1E]),
+        "green" => Some([0x97, 0xCA, 0x00]),
+        "yellowgreen" => Some([0xA4, 0xA6, 0x1D]),
+        "yellow" => Some([0xDF, 0xB3, 0x17]),
+        "orange" | "important" => Some([0xFE, 0x7D, 0x37]),
+        "red" | "critical" => Some([0xE0, 0x5D, 0x44]),
+        "blue" | "informational" => Some([0x00, 0x7E, 0xC6]),
+        "lightgrey" | "lightgray" | "inactive" => Some([0x9F, 0x9F, 0x9F]),
+        "blueviolet" => Some([0x8A, 0x2B, 0xE2]),
+        _ => None,
+    }
+}
+
 fn parse_html_aligned_container(lines: &[&str], start: usize, base_line: usize) -> Option<(MdNode, usize)> {
     let first = lines[start].trim();
     let lower = first.to_ascii_lowercase();
@@ -1078,6 +1278,37 @@ fn parse_html_table(lines: &[&str], start: usize, base_line: usize) -> Option<(M
     if tr_blocks.is_empty() {
         return None;
     }
+    let has_th = tr_blocks.iter().any(|tr| !extract_html_tag_contents(tr, "th").is_empty());
+    let has_rich_td = !has_th && tr_blocks.iter().any(|tr| html_contains_rich_cell_block(tr));
+    if has_rich_td {
+        let mut grid_rows = Vec::new();
+        for tr in &tr_blocks {
+            let td_tags = extract_html_tags_with_open(tr, "td");
+            if td_tags.is_empty() {
+                continue;
+            }
+            let cells: Vec<HtmlGridCell> = td_tags
+                .into_iter()
+                .map(|(open_tag, body)| {
+                    let colspan = extract_html_attr(&open_tag, "colspan").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 6);
+                    let width_pct = extract_html_attr(&open_tag, "width")
+                        .and_then(|v| v.trim().strip_suffix('%').and_then(|n| n.parse::<u8>().ok()))
+                        .filter(|&n| (1..=100).contains(&n));
+                    let normalized = normalize_html_cell_body(&body);
+                    let children = parse_markdown_with_offset(&normalized, base_line + start, false);
+                    HtmlGridCell { colspan, width_pct, children }
+                })
+                .collect();
+            grid_rows.push(cells);
+        }
+        if !grid_rows.is_empty() {
+            return Some((
+                MdNode { start_line: base_line + start, end_line: base_line + end_i.saturating_sub(1), kind: MdBlockKind::HtmlGrid(grid_rows) },
+                end_i,
+            ));
+        }
+    }
+
     let mut headers: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     for tr in tr_blocks {
@@ -1108,6 +1339,66 @@ fn parse_html_table(lines: &[&str], start: usize, base_line: usize) -> Option<(M
         },
         end_i,
     ))
+}
+
+fn html_contains_rich_cell_block(tr: &str) -> bool {
+    let lower = tr.to_ascii_lowercase();
+    lower.contains("<img ")
+        || lower.contains("<p>")
+        || lower.contains("<p ")
+        || lower.contains("<div")
+        || lower.contains("<ul")
+        || lower.contains("<ol")
+        || lower.contains("<blockquote")
+        || lower.contains("<pre")
+}
+
+fn normalize_html_cell_body(raw: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if matches!(lower.as_str(), "<br>" | "<br/>" | "<br />") {
+            out_lines.push(String::new());
+            continue;
+        }
+        if lower.contains("<img ") && (lower.contains("<br>") || lower.contains("<br/>") || lower.contains("<br />")) {
+            let split = trimmed.replace("<br>", "\n\n").replace("<br/>", "\n\n").replace("<br />", "\n\n");
+            for part in split.lines() {
+                out_lines.push(part.trim().to_owned());
+            }
+        } else {
+            out_lines.push(trimmed.to_owned());
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn extract_html_tags_with_open(html: &str, tag: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find(&open) {
+        let pos = cursor + rel;
+        let next_b = lower.as_bytes().get(pos + open.len()).copied().unwrap_or(b' ');
+        if next_b != b'>' && !next_b.is_ascii_whitespace() {
+            cursor = pos + open.len();
+            continue;
+        }
+        let Some(gt_rel) = html[pos..].find('>') else {
+            break;
+        };
+        let open_tag = html[pos..=pos + gt_rel].to_owned();
+        let content_start = pos + gt_rel + 1;
+        let Some(close_rel) = lower[content_start..].find(&close) else {
+            break;
+        };
+        out.push((open_tag, html[content_start..content_start + close_rel].to_owned()));
+        cursor = content_start + close_rel + close.len();
+    }
+    out
 }
 
 fn extract_html_tag_contents(html: &str, tag: &str) -> Vec<String> {
@@ -1270,6 +1561,32 @@ impl InlineCollector {
     }
 
     fn handle_inline_html(&mut self, raw: &str) {
+        let mut cursor = 0usize;
+        while cursor < raw.len() {
+            if let Some(lt_rel) = raw[cursor..].find('<') {
+                let lt = cursor + lt_rel;
+                if lt > cursor {
+                    let decoded = decode_html_entities(&raw[cursor..lt]);
+                    self.push_text(&decoded);
+                }
+                if let Some(gt_rel) = raw[lt..].find('>') {
+                    let tag = &raw[lt..=lt + gt_rel];
+                    self.handle_single_html_tag(tag);
+                    cursor = lt + gt_rel + 1;
+                } else {
+                    let decoded = decode_html_entities(&raw[lt..]);
+                    self.push_text(&decoded);
+                    break;
+                }
+            } else {
+                let decoded = decode_html_entities(&raw[cursor..]);
+                self.push_text(&decoded);
+                break;
+            }
+        }
+    }
+
+    fn handle_single_html_tag(&mut self, raw: &str) {
         let trimmed = raw.trim();
         if trimmed.starts_with("<!--") {
             return;
@@ -1655,5 +1972,91 @@ mod tests {
         assert_eq!(stats.words, 6);
         assert_eq!(toggle_task_checkbox_in_line("- [ ] Ship it"), Some("- [x] Ship it".to_owned()));
         assert_eq!(toggle_task_checkbox_in_line("- [x] Ship it"), Some("- [ ] Ship it".to_owned()));
+    }
+
+    #[test]
+    fn parses_github_readme_hero_badges_and_nav() {
+        let md = r##"<div align="center">
+
+<img src="docs/images/icon.png" alt="TextCraft" width="128" height="128">
+
+# TextCraft
+
+**A fast plain text editor.**
+
+<p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
+[![written in Rust](https://img.shields.io/badge/written%20in-Rust-2B458F?style=flat-square)](Cargo.toml)
+[![license MIT / Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2B458F?style=flat-square)](LICENSE-MIT)
+
+<p>
+  <a href="#a-tour">A tour</a> ·
+  <a href="#why-textcraft">Why TextCraft</a>
+</p>
+
+<img src="docs/images/en/hero.png" alt="Hero" width="100%">
+
+</div>
+"##;
+        let nodes = parse_markdown(md);
+        assert_eq!(nodes.len(), 1);
+        let MdBlockKind::Aligned { align: super::HtmlAlign::Center, children } = &nodes[0].kind else {
+            panic!("expected centered hero container");
+        };
+        assert!(matches!(&children[0].kind, MdBlockKind::Image { src, width: Some(128), height: Some(128), .. } if src == "docs/images/icon.png"));
+        assert!(matches!(&children[1].kind, MdBlockKind::Heading { level: 1, text } if text == "TextCraft"));
+        assert!(matches!(&children[2].kind, MdBlockKind::Paragraph(_)));
+        let MdBlockKind::Paragraph(lang_p) = &children[3].kind else {
+            panic!("expected language switcher <p>");
+        };
+        let lang_spans = parse_inlines(lang_p);
+        assert!(lang_spans.contains(&InlineSpan::Bold("English".to_owned())));
+        assert!(lang_spans.contains(&InlineSpan::Link { label: "简体中文".to_owned(), url: "README.zh-CN.md".to_owned() }));
+        let MdBlockKind::BadgeRow(badges) = &children[4].kind else {
+            panic!("expected shields.io badge row");
+        };
+        assert_eq!(badges.len(), 2);
+        assert_eq!(badges[0].label, "written in");
+        assert_eq!(badges[0].message, "Rust");
+        assert_eq!(badges[0].color, [0x2B, 0x45, 0x8F]);
+        assert!(badges[0].flat_square);
+        assert_eq!(badges[1].message, "MIT / Apache-2.0");
+
+        let MdBlockKind::Paragraph(nav_p) = &children[5].kind else {
+            panic!("expected navigation <p>");
+        };
+        let nav_spans = parse_inlines(nav_p);
+        assert!(nav_spans.contains(&InlineSpan::Link { label: "A tour".to_owned(), url: "#a-tour".to_owned() }));
+        assert!(nav_spans.contains(&InlineSpan::Link { label: "Why TextCraft".to_owned(), url: "#why-textcraft".to_owned() }));
+        assert!(matches!(&children[6].kind, MdBlockKind::Image { src, .. } if src == "docs/images/en/hero.png"));
+    }
+
+    #[test]
+    fn parses_github_readme_tour_html_grid() {
+        let md = r##"<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/en/tour-diff.png" alt="Diff" width="100%">
+      <br>
+      <strong>Side-by-Side Diff Viewer.</strong> Inline highlights with <code>F7</code>.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/en/tour-split.png" alt="Split" width="100%">
+      <br>
+      <strong>Flexible Split Panes.</strong> Multi-pane editing.
+    </td>
+  </tr>
+</table>
+"##;
+        let nodes = parse_markdown(md);
+        assert_eq!(nodes.len(), 1);
+        let MdBlockKind::HtmlGrid(rows) = &nodes[0].kind else {
+            panic!("expected tour HtmlGrid");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 2);
+        assert_eq!(rows[0][0].width_pct, Some(50));
+        assert!(matches!(&rows[0][0].children[0].kind, MdBlockKind::Image { src, .. } if src == "docs/images/en/tour-diff.png"));
+        assert!(matches!(&rows[0][0].children[1].kind, MdBlockKind::Paragraph(p) if p.contains("Side-by-Side Diff Viewer")));
     }
 }

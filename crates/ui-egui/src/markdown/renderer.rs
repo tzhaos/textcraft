@@ -26,7 +26,9 @@ use crate::storage::MarkdownStylePreset;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
-use super::parser::{AlertKind, HtmlAlign, InlineSpan, ListEntry, MdBlockKind, MdNode, TableAlign, beautify_math, parse_inlines};
+use super::parser::{
+    AlertKind, BadgeItem, HtmlAlign, HtmlGridCell, InlineSpan, ListEntry, MdBlockKind, MdNode, TableAlign, beautify_math, parse_inlines,
+};
 
 const MAX_CACHED_IMAGES: usize = 24;
 const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
@@ -302,8 +304,15 @@ fn palette_signature(p: &EditorPalette) -> u64 {
     h ^ u64::from(p.is_dark)
 }
 
-type InlineCacheKey = (usize, u32, bool);
-type CachedInlineEntry = (Arc<Galley>, Vec<(String, String)>);
+#[derive(Clone, Debug)]
+struct LinkRange {
+    start_char: usize,
+    end_char: usize,
+    url: String,
+}
+
+type InlineCacheKey = (usize, u32, bool, u8);
+type CachedInlineEntry = (Arc<Galley>, Vec<LinkRange>);
 
 /// Clice-inspired unified derived render cache for Markdown preview & Live WYSIWYG.
 ///
@@ -336,7 +345,7 @@ impl MarkdownRenderCache {
     /// while preserving all other blocks' cached galleys and heights (Live WYSIWYG fast path).
     pub fn invalidate_block(&mut self, block_idx: usize, new_revision: u64) {
         self.code_galleys.retain(|&(b, _), _| b != block_idx);
-        self.inline_galleys.retain(|&(b, _, _), _| b != block_idx);
+        self.inline_galleys.retain(|&(b, _, _, _), _| b != block_idx);
         if let Some(h) = self.block_heights.get_mut(block_idx) {
             *h = 0.0;
         }
@@ -389,16 +398,14 @@ impl MarkdownRenderCache {
             return (Arc::clone(galley), links.clone());
         }
         let spans = parse_inlines(text);
-        let links: Vec<(String, String)> = spans
-            .iter()
-            .filter_map(|s| match s {
-                InlineSpan::Link { label, url } if !url.is_empty() => Some((label.clone(), url.clone())),
-                _ => None,
-            })
-            .collect();
         let mut job = LayoutJob::default();
         job.wrap.max_width = spec.max_width.max(60.0);
-        append_inline_spans(&mut job, ui.ctx(), &spans, spec, palette);
+        job.halign = match spec.align {
+            HtmlAlign::Left => Align::LEFT,
+            HtmlAlign::Center => Align::Center,
+            HtmlAlign::Right => Align::RIGHT,
+        };
+        let links = append_inline_spans(&mut job, ui.ctx(), &spans, spec, palette);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         self.inline_galleys.insert(cache_key, (Arc::clone(&galley), links.clone()));
         (galley, links)
@@ -413,6 +420,8 @@ pub struct BlockRenderCtx<'a> {
     pub base_font_size: f32,
     /// Active Markdown visual style preset (`GitHub`, `Antigravity`, `MinimalProse`).
     pub style: MarkdownStylePreset,
+    /// Inherited horizontal alignment from surrounding `<div align="...">` / `<center>` containers.
+    pub text_align: HtmlAlign,
     pub base_dir: Option<&'a Path>,
     pub images: &'a mut MarkdownImageCache,
     pub cache: &'a mut MarkdownRenderCache,
@@ -435,12 +444,14 @@ pub fn render_md_node(ui: &mut Ui, block_idx: usize, node: &MdNode, rctx: &mut B
             let spec = ImageSpec { alt, src, width_hint: *width, height_hint: *height, link: link.as_deref() };
             render_image(ui, &spec, rctx, events);
         }
+        MdBlockKind::BadgeRow(badges) => render_badge_row(ui, badges, rctx, events),
         MdBlockKind::CodeBlock { lang, code } => render_code_block(ui, block_idx, lang, code, rctx, events),
         MdBlockKind::MathBlock(formula) => render_math_block(ui, formula, rctx),
         MdBlockKind::Quote(lines) => render_quote(ui, block_idx, lines, rctx, events),
         MdBlockKind::Alert { kind, lines } => render_alert(ui, block_idx, *kind, lines, rctx, events),
         MdBlockKind::List(entries) => render_list(ui, block_idx, entries, rctx, events),
         MdBlockKind::Table { headers, alignments, rows } => render_table(ui, headers, alignments, rows, rctx),
+        MdBlockKind::HtmlGrid(rows) => render_html_grid(ui, block_idx, rows, rctx, events),
         MdBlockKind::Details { summary, default_open, children } => {
             let spec = DetailsSpec { block_idx, start_line: node.start_line, summary, default_open: *default_open, children };
             render_details(ui, &spec, rctx, events);
@@ -534,8 +545,8 @@ fn render_heading(ui: &mut Ui, block_idx: usize, level: u8, text: &str, rctx: &m
     ui.add_space(top_space);
     let bold_heading = rctx.style != MarkdownStylePreset::Antigravity || level <= 2;
     let base_color = ink(rctx.palette.text_normal, rctx.dimmed);
-    let spec = InlineJobSpec::new(size, bold_heading, base_color, rctx.content_w, rctx.dimmed, rctx.style);
-    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), text, &spec, rctx.palette);
+    let spec = InlineJobSpec::new(size, bold_heading, base_color, rctx.content_w, rctx.dimmed, rctx.style, rctx.text_align);
+    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed, rctx.text_align as u8), text, &spec, rctx.palette);
     render_inline_label(ui, galley, &links, rctx, events);
     if level <= 2 && rctx.style == MarkdownStylePreset::GitHub {
         ui.add_space(5.0);
@@ -552,51 +563,50 @@ fn render_heading(ui: &mut Ui, block_idx: usize, level: u8, text: &str, rctx: &m
 
 fn render_paragraph(ui: &mut Ui, block_idx: usize, text: &str, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let base_color = ink(rctx.palette.text_normal, rctx.dimmed);
-    let spec = InlineJobSpec::new(rctx.base_font_size.max(10.0), false, base_color, rctx.content_w, rctx.dimmed, rctx.style);
-    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), text, &spec, rctx.palette);
+    let spec = InlineJobSpec::new(rctx.base_font_size.max(10.0), false, base_color, rctx.content_w, rctx.dimmed, rctx.style, rctx.text_align);
+    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed, rctx.text_align as u8), text, &spec, rctx.palette);
     render_inline_label(ui, galley, &links, rctx, events);
     ui.add_space(if rctx.style == MarkdownStylePreset::MinimalProse { 13.0 } else { 10.0 });
 }
 
-fn render_inline_label(ui: &mut Ui, galley: Arc<Galley>, links: &[(String, String)], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
-    if !links.is_empty() && !rctx.click_to_edit && rctx.style != MarkdownStylePreset::GitHub {
-        let resp = ui.add(egui::Label::new(galley).sense(Sense::click()));
+fn render_inline_label(ui: &mut Ui, galley: Arc<Galley>, links: &[LinkRange], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+    let alloc_w = match rctx.text_align {
+        HtmlAlign::Left => galley.size().x,
+        HtmlAlign::Center | HtmlAlign::Right => rctx.content_w.max(galley.size().x),
+    };
+    let clickable = !links.is_empty() && !rctx.click_to_edit;
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(alloc_w, galley.size().y), sense);
+    let galley_origin = match rctx.text_align {
+        HtmlAlign::Left => Pos2::new(rect.min.x - galley.rect.min.x, rect.min.y - galley.rect.min.y),
+        HtmlAlign::Center => Pos2::new(rect.center().x - galley.rect.center().x, rect.min.y - galley.rect.min.y),
+        HtmlAlign::Right => Pos2::new(rect.max.x - galley.rect.max.x, rect.min.y - galley.rect.min.y),
+    };
+    ui.painter().galley(galley_origin, Arc::clone(&galley), rctx.palette.text_normal);
+
+    if clickable
+        && (resp.hovered() || resp.clicked())
+        && let Some(ptr) = ui.ctx().pointer_latest_pos().or_else(|| ui.ctx().pointer_interact_pos())
+        && let Some(url) = hovered_link_at(&galley, galley_origin, links, ptr)
+    {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            show_codex_tooltip_placed(ui, &resp, &links[0].1, None, TooltipPlacement::Above, rctx.palette);
+            show_codex_tooltip_placed(ui, &resp, url, None, TooltipPlacement::Above, rctx.palette);
         }
         if resp.clicked() {
-            events.push(RenderEvent::OpenLink(links[0].1.clone()));
+            events.push(RenderEvent::OpenLink(url.to_owned()));
         }
-        return;
-    }
-    ui.add(egui::Label::new(galley));
-    if rctx.style == MarkdownStylePreset::GitHub {
-        emit_link_chips(ui, links, rctx, events);
     }
 }
 
-fn emit_link_chips(ui: &mut Ui, links: &[(String, String)], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
-    if links.is_empty() || rctx.click_to_edit {
-        return;
+fn hovered_link_at<'a>(galley: &Galley, galley_origin: Pos2, links: &'a [LinkRange], ptr: Pos2) -> Option<&'a str> {
+    let local = ptr - galley_origin;
+    let in_row = galley.rows.iter().any(|row| row.rect().expand2(Vec2::new(2.0, 2.0)).contains(local.to_pos2()));
+    if !in_row {
+        return None;
     }
-    ui.add_space(2.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
-        for (label, url) in links {
-            let chip_text = format!("↗ {label}");
-            let resp = ui.add(
-                egui::Button::new(RichText::new(chip_text).size(11.0).color(rctx.palette.accent_text))
-                    .fill(rctx.palette.accent_soft)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(UiRadius::SM as u8))
-                    .min_size(Vec2::new(0.0, 20.0)),
-            );
-            if resp.clicked() {
-                events.push(RenderEvent::OpenLink(url.clone()));
-            }
-        }
-    });
+    let idx = galley.cursor_from_pos(local).index.0;
+    links.iter().find(|lr| idx >= lr.start_char && idx < lr.end_char).map(|lr| lr.url.as_str())
 }
 
 struct ImageSpec<'a> {
@@ -609,19 +619,23 @@ struct ImageSpec<'a> {
 
 fn render_image(ui: &mut Ui, spec: &ImageSpec<'_>, rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let p = rctx.palette;
+    let max_w = rctx.content_w.max(32.0);
     match rctx.images.resolve(ui.ctx(), rctx.base_dir, spec.src) {
         ImageLookup::Ready(tex_id, [w, h]) => {
             let nat_w = w.max(1) as f32;
             let nat_h = h.max(1) as f32;
-            let max_w = rctx.content_w.min(720.0);
             let (disp_w, disp_h) = match (spec.width_hint, spec.height_hint) {
-                (Some(wh), Some(hh)) => ((wh as f32).min(max_w), (hh as f32).min(max_w)),
+                (Some(wh), Some(hh)) => {
+                    let target_w = (wh as f32).min(max_w);
+                    let ratio = target_w / (wh.max(1) as f32);
+                    (target_w, (hh as f32) * ratio)
+                }
                 (Some(wh), None) => {
                     let target_w = (wh as f32).min(max_w);
                     (target_w, target_w * (nat_h / nat_w))
                 }
                 (None, Some(hh)) => {
-                    let target_h = (hh as f32).min(520.0);
+                    let target_h = (hh as f32).min(560.0);
                     let target_w = (target_h * (nat_w / nat_h)).min(max_w);
                     (target_w, target_h)
                 }
@@ -631,31 +645,38 @@ fn render_image(ui: &mut Ui, spec: &ImageSpec<'_>, rctx: &mut BlockRenderCtx<'_>
                 }
             };
             let disp = Vec2::new(disp_w.round().max(16.0), disp_h.round().max(16.0));
-            let sense = if spec.link.is_some() { Sense::click() } else { Sense::hover() };
-            let (rect, resp) = ui.allocate_exact_size(disp, sense);
-            if spec.link.is_some() && resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let row_w = if rctx.text_align == HtmlAlign::Left { disp.x } else { max_w.max(disp.x) };
+            let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, disp.y), Sense::hover());
+            let img_x = match rctx.text_align {
+                HtmlAlign::Left => row_rect.min.x,
+                HtmlAlign::Center => (row_rect.center().x - disp.x * 0.5).round(),
+                HtmlAlign::Right => (row_rect.max.x - disp.x).round(),
+            };
+            let img_rect = Rect::from_min_size(Pos2::new(img_x, row_rect.min.y), disp);
+            ui.painter().image(tex_id, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            if let Some(url) = spec.link {
+                let resp = ui.interact(img_rect, ui.make_persistent_id(("md_img_link", spec.src, img_rect.min.y as i32)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    show_codex_tooltip_placed(ui, &resp, url, None, TooltipPlacement::Above, p);
+                }
+                if resp.clicked() {
+                    events.push(RenderEvent::OpenLink(url.to_owned()));
+                }
             }
-            ui.painter().image(tex_id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            ui.painter().rect_stroke(rect, CornerRadius::same(UiRadius::CONTROL as u8), Stroke::new(1.0, p.card_border), egui::StrokeKind::Inside);
-            if let Some(url) = spec.link
-                && resp.clicked()
-            {
-                events.push(RenderEvent::OpenLink(url.to_owned()));
-            }
-            if !spec.alt.is_empty() {
-                ui.add_space(6.0);
-                ui.allocate_ui_with_layout(Vec2::new(disp.x, 0.0), Layout::top_down(Align::Center), |ui| {
-                    ui.label(RichText::new(spec.alt).font(md_italic_font(ui.ctx(), 12.0)).color(ink(p.text_muted, rctx.dimmed)));
-                });
-            }
-            ui.add_space(12.0);
+            ui.add_space(10.0);
         }
         ImageLookup::Loading => {
-            let max_w = rctx.content_w.min(720.0);
             let disp_w = spec.width_hint.map_or(max_w.min(280.0), |wh| (wh as f32).min(max_w)).max(64.0);
             let disp_h = spec.height_hint.map_or(96.0, |hh| (hh as f32).min(360.0)).max(40.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(disp_w, disp_h), Sense::hover());
+            let row_w = if rctx.text_align == HtmlAlign::Left { disp_w } else { max_w.max(disp_w) };
+            let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, disp_h), Sense::hover());
+            let box_x = match rctx.text_align {
+                HtmlAlign::Left => row_rect.min.x,
+                HtmlAlign::Center => (row_rect.center().x - disp_w * 0.5).round(),
+                HtmlAlign::Right => (row_rect.max.x - disp_w).round(),
+            };
+            let rect = Rect::from_min_size(Pos2::new(box_x, row_rect.min.y), Vec2::new(disp_w, disp_h));
             paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, p.gutter_bg, Stroke::new(1.0, p.card_border));
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, tr("Loading…"), FontId::proportional(11.5), ink(p.text_muted, rctx.dimmed));
             ui.add_space(10.0);
@@ -681,6 +702,180 @@ fn render_image(ui: &mut Ui, spec: &ImageSpec<'_>, rctx: &mut BlockRenderCtx<'_>
             ui.add_space(8.0);
         }
     }
+}
+
+struct MeasuredBadge<'a> {
+    badge: &'a BadgeItem,
+    label_galley: Option<Arc<Galley>>,
+    msg_galley: Arc<Galley>,
+    label_w: f32,
+    msg_w: f32,
+    total_w: f32,
+}
+
+fn render_badge_row(ui: &mut Ui, badges: &[BadgeItem], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+    if badges.is_empty() {
+        return;
+    }
+    let badge_h = 20.0_f32;
+    let pad_x = 6.5_f32;
+    let gap_x = 5.0_f32;
+    let gap_y = 5.0_f32;
+    let font = UiType::proportional(11.0);
+    let text_col = ink(Color32::WHITE, rctx.dimmed);
+
+    let measured: Vec<MeasuredBadge<'_>> = badges
+        .iter()
+        .map(|badge| {
+            let label_galley = (!badge.label.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(badge.label.clone(), font.clone(), text_col)));
+            let msg_galley = ui.fonts_mut(|f| f.layout_no_wrap(badge.message.clone(), font.clone(), text_col));
+            let label_w = label_galley.as_ref().map_or(0.0, |g| (g.size().x + pad_x * 2.0).ceil());
+            let msg_w = (msg_galley.size().x + pad_x * 2.0).ceil();
+            MeasuredBadge { badge, label_galley, msg_galley, label_w, msg_w, total_w: label_w + msg_w }
+        })
+        .collect();
+
+    let max_w = rctx.content_w.max(120.0);
+    let mut rows: Vec<(Vec<usize>, f32)> = Vec::new();
+    let mut cur_row: Vec<usize> = Vec::new();
+    let mut cur_w = 0.0_f32;
+    for (idx, item) in measured.iter().enumerate() {
+        let extra = if cur_row.is_empty() { item.total_w } else { gap_x + item.total_w };
+        if !cur_row.is_empty() && cur_w + extra > max_w {
+            rows.push((std::mem::take(&mut cur_row), cur_w));
+            cur_w = item.total_w;
+            cur_row.push(idx);
+        } else {
+            cur_w += extra;
+            cur_row.push(idx);
+        }
+    }
+    if !cur_row.is_empty() {
+        rows.push((cur_row, cur_w));
+    }
+
+    for (r_idx, (indices, row_w)) in rows.iter().enumerate() {
+        let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(max_w, badge_h), Sense::hover());
+        let mut x = match rctx.text_align {
+            HtmlAlign::Left => slot_rect.min.x,
+            HtmlAlign::Center => (slot_rect.center().x - row_w * 0.5).round(),
+            HtmlAlign::Right => (slot_rect.max.x - row_w).round(),
+        };
+        for &idx in indices {
+            let item = &measured[idx];
+            let full_rect = Rect::from_min_size(Pos2::new(x, slot_rect.min.y), Vec2::new(item.total_w, badge_h));
+            let radius = if item.badge.flat_square { 0u8 } else { 3u8 };
+            let [lr, lg, lb] = item.badge.label_color;
+            let [cr, cg, cb] = item.badge.color;
+            let left_col = ink(Color32::from_rgb(lr, lg, lb), rctx.dimmed);
+            let right_col = ink(Color32::from_rgb(cr, cg, cb), rctx.dimmed);
+
+            if let Some(lg_galley) = &item.label_galley {
+                let left_rect = Rect::from_min_size(full_rect.min, Vec2::new(item.label_w, badge_h));
+                let right_rect = Rect::from_min_size(Pos2::new(left_rect.max.x, full_rect.min.y), Vec2::new(item.msg_w, badge_h));
+                ui.painter().rect_filled(left_rect, CornerRadius { nw: radius, sw: radius, ne: 0, se: 0 }, left_col);
+                ui.painter().rect_filled(right_rect, CornerRadius { nw: 0, sw: 0, ne: radius, se: radius }, right_col);
+                let lp = Pos2::new(left_rect.center().x - lg_galley.size().x * 0.5, left_rect.center().y - lg_galley.size().y * 0.5);
+                ui.painter().galley(lp, Arc::clone(lg_galley), text_col);
+                let mp = Pos2::new(right_rect.center().x - item.msg_galley.size().x * 0.5, right_rect.center().y - item.msg_galley.size().y * 0.5);
+                ui.painter().galley(mp, Arc::clone(&item.msg_galley), text_col);
+            } else {
+                ui.painter().rect_filled(full_rect, CornerRadius::same(radius), right_col);
+                let mp = Pos2::new(full_rect.center().x - item.msg_galley.size().x * 0.5, full_rect.center().y - item.msg_galley.size().y * 0.5);
+                ui.painter().galley(mp, Arc::clone(&item.msg_galley), text_col);
+            }
+
+            if let Some(url) = item.badge.link_url.as_deref()
+                && !rctx.click_to_edit
+            {
+                let resp = ui.interact(full_rect, ui.make_persistent_id(("md_badge", idx, url)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    ui.painter().rect_filled(full_rect, CornerRadius::same(radius), Color32::from_white_alpha(26));
+                    show_codex_tooltip_placed(ui, &resp, url, None, TooltipPlacement::Above, rctx.palette);
+                }
+                if resp.clicked() {
+                    events.push(RenderEvent::OpenLink(url.to_owned()));
+                }
+            }
+            x += item.total_w + gap_x;
+        }
+        if r_idx + 1 < rows.len() {
+            ui.add_space(gap_y);
+        }
+    }
+    ui.add_space(10.0);
+}
+
+fn render_html_grid(ui: &mut Ui, block_idx: usize, rows: &[Vec<HtmlGridCell>], rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+    if rows.is_empty() {
+        return;
+    }
+    let p = rctx.palette;
+    let table_w = rctx.content_w.max(200.0);
+    let cell_pad = 12.0_f32;
+    let old_w = rctx.content_w;
+    let old_align = rctx.text_align;
+    let old_click = rctx.click_to_edit;
+    rctx.text_align = HtmlAlign::Left;
+    rctx.click_to_edit = false;
+
+    let outer = Frame::NONE
+        .fill(if rctx.style == MarkdownStylePreset::GitHub { p.card_bg } else { p.editor_bg })
+        .stroke(Stroke::new(1.0, p.card_border))
+        .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+        .inner_margin(Margin::ZERO);
+    outer.show(ui, |ui| {
+        ui.set_min_width(table_w);
+        ui.set_max_width(table_w);
+        for (r_idx, row) in rows.iter().enumerate() {
+            if r_idx > 0 {
+                let line_r = ui.available_rect_before_wrap();
+                ui.painter().line_segment(
+                    [Pos2::new(line_r.min.x, line_r.min.y), Pos2::new(line_r.min.x + table_w, line_r.min.y)],
+                    Stroke::new(1.0, p.card_divider),
+                );
+            }
+            let widths = compute_html_grid_widths(row, table_w);
+            let row_resp = ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (c_idx, (cell, &col_w)) in row.iter().zip(widths.iter()).enumerate() {
+                    let inner_w = (col_w - cell_pad * 2.0).max(60.0);
+                    rctx.content_w = inner_w;
+                    ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                        Frame::NONE.inner_margin(Margin::same(cell_pad as i8)).show(ui, |ui| {
+                            ui.set_min_width(inner_w);
+                            ui.set_max_width(inner_w);
+                            for (n_idx, child) in cell.children.iter().enumerate() {
+                                let sub_id = block_idx.wrapping_mul(1009).wrapping_add(r_idx * 97).wrapping_add(c_idx * 17).wrapping_add(n_idx + 1);
+                                render_md_node(ui, sub_id, child, rctx, events);
+                            }
+                        });
+                    });
+                }
+            });
+            let row_rect = row_resp.response.rect;
+            let mut sep_x = row_rect.min.x;
+            for &col_w in widths.iter().take(widths.len().saturating_sub(1)) {
+                sep_x += col_w;
+                ui.painter().line_segment([Pos2::new(sep_x, row_rect.min.y), Pos2::new(sep_x, row_rect.max.y)], Stroke::new(1.0, p.card_divider));
+            }
+        }
+    });
+
+    rctx.content_w = old_w;
+    rctx.text_align = old_align;
+    rctx.click_to_edit = old_click;
+    ui.add_space(14.0);
+}
+
+fn compute_html_grid_widths(row: &[HtmlGridCell], total_w: f32) -> Vec<f32> {
+    if row.is_empty() {
+        return Vec::new();
+    }
+    let weights: Vec<f32> = row.iter().map(|c| c.width_pct.map_or_else(|| f32::from(c.colspan.max(1)), f32::from)).collect();
+    let sum: f32 = weights.iter().sum::<f32>().max(1.0);
+    weights.into_iter().map(|w| (w / sum) * total_w).collect()
 }
 
 struct DetailsSpec<'a> {
@@ -786,28 +981,13 @@ fn render_aligned(
     events: &mut Vec<RenderEvent>,
 ) {
     let old_click = rctx.click_to_edit;
+    let old_align = rctx.text_align;
     rctx.click_to_edit = false;
-    match align {
-        HtmlAlign::Center => {
-            ui.vertical_centered(|ui| {
-                for (c_idx, child) in children.iter().enumerate() {
-                    render_md_node(ui, block_idx * 100 + c_idx + 1, child, rctx, events);
-                }
-            });
-        }
-        HtmlAlign::Right => {
-            ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                for (c_idx, child) in children.iter().enumerate() {
-                    render_md_node(ui, block_idx * 100 + c_idx + 1, child, rctx, events);
-                }
-            });
-        }
-        HtmlAlign::Left => {
-            for (c_idx, child) in children.iter().enumerate() {
-                render_md_node(ui, block_idx * 100 + c_idx + 1, child, rctx, events);
-            }
-        }
+    rctx.text_align = align;
+    for (c_idx, child) in children.iter().enumerate() {
+        render_md_node(ui, block_idx.wrapping_mul(131).wrapping_add(c_idx + 1), child, rctx, events);
     }
+    rctx.text_align = old_align;
     rctx.click_to_edit = old_click;
 }
 
@@ -998,14 +1178,17 @@ fn render_quote(ui: &mut Ui, block_idx: usize, lines: &[String], rctx: &mut Bloc
     };
     let text_ink = if is_agy { ink(p.text_normal, rctx.dimmed) } else { ink(p.text_muted, rctx.dimmed) };
     let font_sz = if is_agy { rctx.base_font_size.max(10.5) } else { (rctx.base_font_size - 0.5).max(10.5) };
-    let spec = InlineJobSpec::new(font_sz, false, text_ink, box_w, rctx.dimmed, rctx.style);
-    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), &text, &spec, p);
+    let spec = InlineJobSpec::new(font_sz, false, text_ink, box_w, rctx.dimmed, rctx.style, HtmlAlign::Left);
+    let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed, HtmlAlign::Left as u8), &text, &spec, p);
     let margin = if is_agy { Margin { left: 14, right: 8, top: 3, bottom: 3 } } else { Margin { left: 14, right: 12, top: 6, bottom: 6 } };
+    let old_align = rctx.text_align;
+    rctx.text_align = HtmlAlign::Left;
     let resp = Frame::NONE.inner_margin(margin).show(ui, |ui| {
         ui.set_min_width(box_w);
         ui.set_max_width(box_w);
         render_inline_label(ui, galley, &links, rctx, events);
     });
+    rctx.text_align = old_align;
     let bar_w = if is_agy { 2.5 } else { 3.5 };
     let bar = Rect::from_min_size(resp.response.rect.min, Vec2::new(bar_w, resp.response.rect.height()));
     ui.painter().rect_filled(bar, 1.0, ink(bar_color, rctx.dimmed));
@@ -1019,8 +1202,8 @@ fn render_alert(ui: &mut Ui, block_idx: usize, kind: AlertKind, lines: &[String]
     let body_font_sz = if rctx.style == MarkdownStylePreset::GitHub { (rctx.base_font_size - 0.5).max(10.5) } else { rctx.base_font_size.max(10.5) };
     let body_cached = (!lines.is_empty()).then(|| {
         let body = lines.join(" ");
-        let spec = InlineJobSpec::new(body_font_sz, false, ink(p.text_normal, rctx.dimmed), box_w, rctx.dimmed, rctx.style);
-        rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed), &body, &spec, p)
+        let spec = InlineJobSpec::new(body_font_sz, false, ink(p.text_normal, rctx.dimmed), box_w, rctx.dimmed, rctx.style, HtmlAlign::Left);
+        rctx.cache.get_or_build_inline(ui, (block_idx, 0, rctx.dimmed, HtmlAlign::Left as u8), &body, &spec, p)
     });
 
     if rctx.style != MarkdownStylePreset::GitHub {
@@ -1098,8 +1281,11 @@ fn render_list(ui: &mut Ui, block_idx: usize, entries: &[ListEntry], rctx: &mut 
         let marker_w = if entry.checked.is_some() || entry.ordered_prefix.is_some() { 24.0 } else { 14.0 };
         let item_w = (rctx.content_w - indent_px - marker_w - 8.0).max(100.0);
         let text_color = if entry.checked == Some(true) { ink(p.text_muted, rctx.dimmed) } else { ink(p.text_normal, rctx.dimmed) };
-        let spec = InlineJobSpec::new(rctx.base_font_size.max(10.0), false, text_color, item_w, rctx.dimmed, rctx.style);
-        let (galley, links) = rctx.cache.get_or_build_inline(ui, (block_idx, item_idx as u32 + 1, rctx.dimmed), &entry.text, &spec, p);
+        let spec = InlineJobSpec::new(rctx.base_font_size.max(10.0), false, text_color, item_w, rctx.dimmed, rctx.style, HtmlAlign::Left);
+        let (galley, links) =
+            rctx.cache.get_or_build_inline(ui, (block_idx, item_idx as u32 + 1, rctx.dimmed, HtmlAlign::Left as u8), &entry.text, &spec, p);
+        let old_align = rctx.text_align;
+        rctx.text_align = HtmlAlign::Left;
         ui.horizontal_top(|ui| {
             ui.add_space(indent_px);
             if let Some(is_checked) = entry.checked {
@@ -1120,6 +1306,7 @@ fn render_list(ui: &mut Ui, block_idx: usize, entries: &[ListEntry], rctx: &mut 
             }
             render_inline_label(ui, galley, &links, rctx, events);
         });
+        rctx.text_align = old_align;
         ui.add_space(4.0);
     }
     ui.add_space(6.0);
@@ -1232,10 +1419,11 @@ fn render_table_row_cells(ui: &mut Ui, cells: &[String], alignments: &[TableAlig
             let cell_resp = ui.allocate_ui_with_layout(Vec2::new(w, 0.0), layout, |ui| {
                 Frame::NONE.inner_margin(Margin::symmetric(cell_pad_x, 0)).show(ui, |ui| {
                     ui.set_max_width(inner_w);
+                    let cell_font_sz = (rctx.base_font_size - 1.0).clamp(11.0, 22.0);
                     let job = build_inline_layout_job(
                         ui.ctx(),
                         cell,
-                        &InlineJobSpec::new(13.0, header_bold, ink(palette.text_normal, dimmed), inner_w, dimmed, style),
+                        &InlineJobSpec::new(cell_font_sz, header_bold, ink(palette.text_normal, dimmed), inner_w, dimmed, style, HtmlAlign::Left),
                         palette,
                     );
                     ui.add(egui::Label::new(job).wrap());
@@ -1258,7 +1446,7 @@ fn compute_table_column_widths(headers: &[String], rows: &[Vec<String>], cols: u
     }
     for row in rows.iter().take(40) {
         for (idx, c) in row.iter().enumerate().take(cols) {
-            weights[idx] = weights[idx].max((c.chars().count() as f32).clamp(6.0, 36.0));
+            weights[idx] = weights[idx].max((c.chars().count() as f32).clamp(6.0, 58.0));
         }
     }
     let sum: f32 = weights.iter().sum::<f32>().max(1.0);
@@ -1293,48 +1481,64 @@ struct InlineJobSpec {
     max_width: f32,
     dimmed: bool,
     style: MarkdownStylePreset,
+    align: HtmlAlign,
 }
 
 impl InlineJobSpec {
-    const fn new(font_size: f32, bold_base: bool, base_color: Color32, max_width: f32, dimmed: bool, style: MarkdownStylePreset) -> Self {
-        Self { font_size, bold_base, base_color, max_width, dimmed, style }
+    const fn new(
+        font_size: f32,
+        bold_base: bool,
+        base_color: Color32,
+        max_width: f32,
+        dimmed: bool,
+        style: MarkdownStylePreset,
+        align: HtmlAlign,
+    ) -> Self {
+        Self { font_size, bold_base, base_color, max_width, dimmed, style, align }
     }
 }
 
 fn build_inline_layout_job(ctx: &egui::Context, text: &str, spec: &InlineJobSpec, palette: &EditorPalette) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = spec.max_width.max(60.0);
-    append_inline_spans(&mut job, ctx, &parse_inlines(text), spec, palette);
+    let _ = append_inline_spans(&mut job, ctx, &parse_inlines(text), spec, palette);
     job
 }
 
-fn append_inline_spans(job: &mut LayoutJob, ctx: &egui::Context, spans: &[InlineSpan], a: &InlineJobSpec, p: &EditorPalette) {
+fn append_inline_spans(job: &mut LayoutJob, ctx: &egui::Context, spans: &[InlineSpan], a: &InlineJobSpec, p: &EditorPalette) -> Vec<LinkRange> {
     let base_font = if a.bold_base { md_bold_font(ctx, a.font_size) } else { UiType::proportional(a.font_size) };
     let bold_font = md_bold_font(ctx, a.font_size);
     let italic_font = md_italic_font(ctx, a.font_size);
     let code_font = FontId::monospace((a.font_size - 1.5).max(11.0));
     let small_font = UiType::proportional((a.font_size * 0.78).max(9.5));
+    let mut links = Vec::new();
+    let mut char_cursor = job.text.chars().count();
 
     for span in spans {
         match span {
             InlineSpan::Text(s) => {
                 job.append(s, 0.0, TextFormat::simple(base_font.clone(), a.base_color));
+                char_cursor += s.chars().count();
             }
             InlineSpan::Bold(s) | InlineSpan::BoldItalic(s) => {
                 job.append(s, 0.0, TextFormat::simple(bold_font.clone(), ink(p.text_normal, a.dimmed)));
+                char_cursor += s.chars().count();
             }
             InlineSpan::Italic(s) => {
                 job.append(s, 0.0, TextFormat::simple(italic_font.clone(), a.base_color));
+                char_cursor += s.chars().count();
             }
             InlineSpan::Strike(s) => {
                 let mut fmt = TextFormat::simple(base_font.clone(), ink(p.text_muted, a.dimmed));
                 fmt.strikethrough = Stroke::new(1.0, ink(p.text_muted, a.dimmed));
                 job.append(s, 0.0, fmt);
+                char_cursor += s.chars().count();
             }
             InlineSpan::Underline(s) => {
                 let mut fmt = TextFormat::simple(base_font.clone(), a.base_color);
                 fmt.underline = Stroke::new(1.0, a.base_color);
                 job.append(s, 0.0, fmt);
+                char_cursor += s.chars().count();
             }
             InlineSpan::Code(s) => {
                 let (fg, bg) = if a.style == MarkdownStylePreset::MinimalProse {
@@ -1344,48 +1548,66 @@ fn append_inline_spans(job: &mut LayoutJob, ctx: &egui::Context, spans: &[Inline
                 };
                 let mut fmt = TextFormat::simple(code_font.clone(), fg);
                 fmt.background = bg;
-                job.append(&format!(" {s} "), 0.0, fmt);
+                let padded = format!(" {s} ");
+                char_cursor += padded.chars().count();
+                job.append(&padded, 0.0, fmt);
             }
             InlineSpan::Kbd(s) => {
                 let mut fmt = TextFormat::simple(FontId::monospace((a.font_size - 2.0).max(10.5)), ink(p.text_normal, a.dimmed));
                 fmt.background = p.control_fill;
-                job.append(&format!(" {s} "), 0.0, fmt);
+                let padded = format!(" {s} ");
+                char_cursor += padded.chars().count();
+                job.append(&padded, 0.0, fmt);
             }
             InlineSpan::Highlight(s) => {
                 let mut fmt = TextFormat::simple(base_font.clone(), ink(p.text_normal, a.dimmed));
                 fmt.background = p.warn_bg;
                 job.append(s, 0.0, fmt);
+                char_cursor += s.chars().count();
             }
             InlineSpan::Sup(s) => {
                 let mut fmt = TextFormat::simple(small_font.clone(), a.base_color);
                 fmt.valign = Align::TOP;
                 job.append(s, 0.0, fmt);
+                char_cursor += s.chars().count();
             }
             InlineSpan::Sub(s) => {
                 let mut fmt = TextFormat::simple(small_font.clone(), a.base_color);
                 fmt.valign = Align::BOTTOM;
                 job.append(s, 0.0, fmt);
+                char_cursor += s.chars().count();
             }
             InlineSpan::Math(s) => {
                 let mut fmt = TextFormat::simple(md_italic_font(ctx, a.font_size + 0.5), ink(p.text_normal, a.dimmed));
                 if a.style == MarkdownStylePreset::GitHub {
                     fmt.background = p.gutter_bg;
-                    job.append(&format!(" {s} "), 0.0, fmt);
+                    let padded = format!(" {s} ");
+                    char_cursor += padded.chars().count();
+                    job.append(&padded, 0.0, fmt);
                 } else {
                     job.append(s, 0.0, fmt);
+                    char_cursor += s.chars().count();
                 }
             }
             InlineSpan::LineBreak => {
                 job.append("\n", 0.0, TextFormat::simple(base_font.clone(), a.base_color));
+                char_cursor += 1;
             }
-            InlineSpan::Link { label, .. } => {
+            InlineSpan::Link { label, url } => {
                 let color = ink(markdown_link_color(a.style, p), a.dimmed);
                 let mut fmt = TextFormat::simple(base_font.clone(), color);
                 if a.style != MarkdownStylePreset::Antigravity {
                     fmt.underline = Stroke::new(1.0, color);
                 }
+                let start_char = char_cursor;
+                let len_chars = label.chars().count();
                 job.append(label, 0.0, fmt);
+                char_cursor += len_chars;
+                if !url.is_empty() && len_chars > 0 {
+                    links.push(LinkRange { start_char, end_char: char_cursor, url: url.clone() });
+                }
             }
         }
     }
+    links
 }

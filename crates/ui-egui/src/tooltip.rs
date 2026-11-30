@@ -34,13 +34,15 @@ pub enum TooltipPlacement {
 #[derive(Clone, Copy, Debug)]
 struct HoverTracker {
     active_id: Option<Id>,
+    dismissed_id: Option<Id>,
     hover_since: f64,
+    last_hover_at: f64,
     last_visible_at: f64,
 }
 
 impl Default for HoverTracker {
     fn default() -> Self {
-        Self { active_id: None, hover_since: 0.0, last_visible_at: -10.0 }
+        Self { active_id: None, dismissed_id: None, hover_since: 0.0, last_hover_at: -10.0, last_visible_at: -10.0 }
     }
 }
 
@@ -84,16 +86,27 @@ pub fn show_codex_tooltip_rect(
 
     let ctx = ui.ctx();
     let (now, any_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
+    let state_id = Id::NULL.with(TOOLTIP_STATE_KEY);
     if any_down {
+        update_temp_state::<HoverTracker, ()>(ctx, state_id, |tracker| {
+            tracker.active_id = Some(anchor_id);
+            tracker.dismissed_id = Some(anchor_id);
+            tracker.last_hover_at = now;
+        });
         return;
     }
 
-    let state_id = Id::NULL.with(TOOLTIP_STATE_KEY);
     let ready = update_temp_state::<HoverTracker, bool>(ctx, state_id, |tracker| {
-        let switched_while_warm = now - tracker.last_visible_at <= HANDOFF_WINDOW_SECS;
-        if tracker.active_id != Some(anchor_id) {
+        let left_and_returned = now - tracker.last_hover_at > 0.14;
+        if tracker.active_id != Some(anchor_id) || left_and_returned {
+            let switched_while_warm = !left_and_returned && now - tracker.last_visible_at <= HANDOFF_WINDOW_SECS;
             tracker.active_id = Some(anchor_id);
+            tracker.dismissed_id = None;
             tracker.hover_since = if switched_while_warm { now - HOVER_DELAY_SECS } else { now };
+        }
+        tracker.last_hover_at = now;
+        if tracker.dismissed_id == Some(anchor_id) {
+            return false;
         }
         let elapsed = now - tracker.hover_since;
         if elapsed < HOVER_DELAY_SECS {
