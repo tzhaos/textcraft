@@ -17,7 +17,7 @@ pub(super) fn matches_filter(filter: &str, haystack: &[&str]) -> bool {
     filter.is_empty() || haystack.iter().any(|s| s.to_lowercase().contains(filter))
 }
 
-/// Renders one titled grouped rounded card (12px corners, subtle border, inset hairline dividers).
+/// Renders one titled white floating-island grouped card (12px corners, soft shadow, 1px hairline).
 pub(super) fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalette, body: impl FnOnce(&mut Ui)) {
     let (hdr_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
     ui.painter().text(
@@ -33,6 +33,7 @@ pub(super) fn grouped_card(ui: &mut Ui, group_title: &str, palette: &EditorPalet
         .fill(palette.card_bg)
         .stroke(Stroke::new(1.0, palette.card_border))
         .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .shadow(egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(if palette.is_dark { 42 } else { 11 }) })
         .inner_margin(Margin::symmetric(18, 4))
         .show(ui, |ui| {
             ui.set_width((ui.available_width()).max(280.0));
@@ -192,12 +193,11 @@ pub(super) fn render_numeric_stepper(ui: &mut Ui, spec: &StepperSpec<'_>, palett
         }
 
         let painter = ui.painter();
-        let border_color = if dec_resp.hovered() || inc_resp.hovered() {
-            blend_rgb(palette.control_border, palette.text_muted, 0.35)
-        } else {
-            palette.control_border
-        };
-        paint_smooth_rounded_rect(painter, capsule_rect, UiRadius::CONTROL, palette.control_fill, Stroke::new(1.0, border_color));
+        let border_color =
+            if dec_resp.hovered() || inc_resp.hovered() { blend_rgb(palette.control_border, palette.text_muted, 0.35) } else { palette.card_border };
+        let shadow_col = Color32::from_black_alpha(if palette.is_dark { 26 } else { 9 });
+        paint_smooth_rounded_rect(painter, capsule_rect.translate(Vec2::new(0.0, 1.0)), UiRadius::CONTROL, shadow_col, Stroke::NONE);
+        paint_smooth_rounded_rect(painter, capsule_rect, UiRadius::CONTROL, palette.card_bg, Stroke::new(1.0, border_color));
 
         // Subtle inset hover fill strictly inside the left or right zone.
         if spec.can_dec && dec_resp.hovered() {
@@ -296,7 +296,9 @@ pub(super) fn render_segmented_control(ui: &mut Ui, id_salt: &str, labels: &[&st
     }
 
     let painter = ui.painter();
-    paint_smooth_rounded_rect(painter, track_rect, UiRadius::CONTROL, palette.control_fill, Stroke::new(1.0, palette.control_border));
+    let shadow_col = Color32::from_black_alpha(if palette.is_dark { 26 } else { 9 });
+    paint_smooth_rounded_rect(painter, track_rect.translate(Vec2::new(0.0, 1.0)), UiRadius::CONTROL, shadow_col, Stroke::NONE);
+    paint_smooth_rounded_rect(painter, track_rect, UiRadius::CONTROL, palette.card_bg, Stroke::new(1.0, palette.card_border));
 
     let mut picked = None;
     let mut cur_x = track_rect.min.x + pad;
@@ -313,14 +315,18 @@ pub(super) fn render_segmented_control(ui: &mut Ui, id_salt: &str, labels: &[&st
         }
 
         if is_selected {
-            let active_fill = if palette.is_dark { blend_rgb(palette.card_bg, Color32::WHITE, 0.14) } else { Color32::WHITE };
-            let active_stroke = Stroke::new(1.0, if palette.is_dark { palette.control_border } else { palette.card_border });
-            paint_smooth_rounded_rect(painter, seg_rect, UiRadius::SM, active_fill, active_stroke);
+            paint_smooth_rounded_rect(painter, seg_rect, UiRadius::SM, palette.accent_solid, Stroke::NONE);
         } else if resp.hovered() {
-            paint_smooth_rounded_rect(painter, seg_rect, UiRadius::SM, palette.control_hover_fill, Stroke::NONE);
+            paint_smooth_rounded_rect(painter, seg_rect, UiRadius::SM, palette.card_row_hover_bg, Stroke::NONE);
         }
 
-        let ink = if is_selected || resp.hovered() { palette.text_normal } else { palette.text_muted };
+        let ink = if is_selected {
+            palette.accent_on_solid
+        } else if resp.hovered() {
+            palette.text_normal
+        } else {
+            palette.text_muted
+        };
         painter.text(seg_rect.center(), Align2::CENTER_CENTER, label, font.clone(), ink);
         if resp.clicked() && !is_selected {
             picked = Some(idx);
@@ -384,14 +390,14 @@ pub(super) fn render_settings_button(
                 (blend_rgb(palette.control_fill, palette.card_bg, 0.45), Stroke::new(1.0, palette.card_divider), palette.gutter_text)
             } else if pressed {
                 (
-                    blend_rgb(palette.control_hover_fill, palette.text_normal, 0.06),
+                    blend_rgb(palette.card_row_hover_bg, palette.text_normal, 0.06),
                     Stroke::new(1.0, blend_rgb(palette.control_border, palette.text_muted, 0.45)),
                     palette.text_normal,
                 )
             } else if hovered {
-                (palette.control_hover_fill, Stroke::new(1.0, blend_rgb(palette.control_border, palette.text_muted, 0.35)), palette.text_normal)
+                (palette.card_row_hover_bg, Stroke::new(1.0, palette.control_border), palette.text_normal)
             } else {
-                (palette.control_fill, Stroke::new(1.0, palette.control_border), palette.text_normal)
+                (palette.card_bg, Stroke::new(1.0, palette.card_border), palette.text_normal)
             }
         }
         SettingsButtonKind::Ghost => {

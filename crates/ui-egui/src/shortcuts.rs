@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use textcraft_engine::Command;
 
 use crate::menu_bar::MenuAction;
-use crate::split::SplitDirection;
 
 /// Minimal modal visibility context needed to disambiguate `Esc` and `F7`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -353,13 +352,8 @@ pub enum ShortcutId {
     PrevBookmark,
     OpenCommandPalette,
     OpenQuickSwitcher,
-    ToggleOutline,
     ToggleMarkdownPreview,
     ToggleWordWrap,
-    SplitRight,
-    SplitDown,
-    FocusNextPane,
-    FocusPrevPane,
     ToggleFold,
     ZoomIn,
     ZoomOut,
@@ -399,13 +393,8 @@ impl ShortcutId {
         Self::PrevBookmark,
         Self::OpenCommandPalette,
         Self::OpenQuickSwitcher,
-        Self::ToggleOutline,
         Self::ToggleMarkdownPreview,
         Self::ToggleWordWrap,
-        Self::SplitRight,
-        Self::SplitDown,
-        Self::FocusNextPane,
-        Self::FocusPrevPane,
         Self::ToggleFold,
         Self::ZoomIn,
         Self::ZoomOut,
@@ -441,13 +430,8 @@ impl ShortcutId {
             | Self::PrevBookmark => ShortcutCategory::Search,
             Self::OpenCommandPalette
             | Self::OpenQuickSwitcher
-            | Self::ToggleOutline
             | Self::ToggleMarkdownPreview
             | Self::ToggleWordWrap
-            | Self::SplitRight
-            | Self::SplitDown
-            | Self::FocusNextPane
-            | Self::FocusPrevPane
             | Self::ToggleFold
             | Self::ZoomIn
             | Self::ZoomOut
@@ -488,13 +472,8 @@ impl ShortcutId {
             Self::PrevBookmark => "Previous Bookmark",
             Self::OpenCommandPalette => "Command Palette…",
             Self::OpenQuickSwitcher => "Quick Switch File / Tab…",
-            Self::ToggleOutline => "Document Outline",
             Self::ToggleMarkdownPreview => "Markdown Live Preview",
             Self::ToggleWordWrap => "Toggle Word Wrap",
-            Self::SplitRight => "Split Editor Right",
-            Self::SplitDown => "Split Editor Down",
-            Self::FocusNextPane => "Focus Next Split Pane",
-            Self::FocusPrevPane => "Focus Previous Split Pane",
             Self::ToggleFold => "Toggle Fold at Caret",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
@@ -536,13 +515,8 @@ impl ShortcutId {
             Self::PrevBookmark => KeyBinding::new(false, true, false, KeyCode::F2),
             Self::OpenCommandPalette => KeyBinding::new(true, true, false, KeyCode::P),
             Self::OpenQuickSwitcher => KeyBinding::new(true, false, false, KeyCode::P),
-            Self::ToggleOutline => KeyBinding::new(true, true, false, KeyCode::O),
             Self::ToggleMarkdownPreview => KeyBinding::new(true, true, false, KeyCode::V),
             Self::ToggleWordWrap => KeyBinding::new(false, false, true, KeyCode::Z),
-            Self::SplitRight => KeyBinding::new(true, false, false, KeyCode::Backslash),
-            Self::SplitDown => KeyBinding::new(true, true, false, KeyCode::Backslash),
-            Self::FocusNextPane => KeyBinding::new(false, false, false, KeyCode::F6),
-            Self::FocusPrevPane => KeyBinding::new(false, true, false, KeyCode::F6),
             Self::ToggleFold => KeyBinding::new(true, true, false, KeyCode::OpenBracket),
             Self::ZoomIn => KeyBinding::new(true, false, false, KeyCode::Plus),
             Self::ZoomOut => KeyBinding::new(true, false, false, KeyCode::Minus),
@@ -584,13 +558,8 @@ impl ShortcutId {
             Self::PrevBookmark => MenuAction::JumpBookmark { forward: false },
             Self::OpenCommandPalette => MenuAction::OpenCommandPalette,
             Self::OpenQuickSwitcher => MenuAction::OpenQuickSwitcher,
-            Self::ToggleOutline => MenuAction::ToggleOutline,
             Self::ToggleMarkdownPreview => MenuAction::ToggleMarkdownPreview,
             Self::ToggleWordWrap => MenuAction::ToggleWordWrap,
-            Self::SplitRight => MenuAction::SplitPane(SplitDirection::Right),
-            Self::SplitDown => MenuAction::SplitPane(SplitDirection::Down),
-            Self::FocusNextPane => MenuAction::FocusNextPane,
-            Self::FocusPrevPane => MenuAction::FocusPrevPane,
             Self::ToggleFold => MenuAction::ToggleFoldAtCaret,
             Self::ZoomIn => MenuAction::ZoomIn,
             Self::ZoomOut => MenuAction::ZoomOut,

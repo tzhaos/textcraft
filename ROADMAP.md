@@ -110,9 +110,19 @@ Prioritized by real-world user frequency and pain-point severity across Windows 
 
 ---
 
-## Next Planned Milestones (v1.9+)
-- **v1.9 — Markdown Export & Rich Extensions**: Export Markdown to styled PDF/HTML, clipboard image paste in Live WYSIWYG, Mermaid / diagram & footnote enhancements, and Windows SmartScreen / code-signing readiness.
-- **v2.0 — Large-Workspace & Editing Ergonomics**: Background Git gutter diff indicators & file-tree status badges (pure-Rust, zero external `git` spawn required for basic status), editor minimap / sticky scroll headers, and multi-file refactoring / project-wide Search & Replace preview.
+## v1.9 — Markdown Export & Rich Extensions (Complete)
+- [x] **Styled Markdown Export Studio (`PDF 1.7` & Zero-CDN Standalone `HTML5`)**: `Antigravity` / `GitHub` / `Academic` typography presets, automatic TOC generation, header/footer & code wrap toggles
+- [x] **Native Pure-Rust Vector Mermaid Flowcharts**: renders `flowchart LR/TD` & `graph` blocks natively via `egui::Painter` cubic Béziers & vector shapes with `Edit` source toggle (zero WebView)
+- [x] **GFM Footnotes (`[^1]`) & Live WYSIWYG Slash `/` Block Command Menu**: typing `/` summons an anchored block insertion popover for headings, alerts, Mermaid diagrams, display math, tables, code cards, checklists, and footnotes
+
+## v2.0 — Pure-Rust Git Awareness, Sticky Scroll, Whisper Minimap & Atomic Multi-File Refactor (Complete)
+- [x] **Pure-Rust Git Gutter Diff, Inline Hunk Peek & Ghost Blame**: zero-subprocess `.git/HEAD` branch chip (`⎇ main (+A -D)`), colored gutter bars, click-to-peek Inline Hunk card with 1-click undoable **Revert Hunk** & **Copy Original**, plus optional active-line ghost Git blame
+- [x] **Sticky Scroll Scope Headers & Whisper Minimap**: 2-line frozen structural scope headers with click-to-jump and an optional whisper-thin right-edge code minimap with Git/search highlights and click/drag scrubbing
+- [x] **Project-Wide Multi-File Refactor & Atomic Replace Preview**: `.gitignore`-aware workspace scan with per-file & per-hunk red/green diff checkboxes, `craft-atomic` batch write, and 1-click byte-exact rollback
+
+## Next Planned Milestones (v2.1+)
+- **v2.1 — Tab Groups & Named Multi-Window Sessions**: Collapsible color pill tab groups in the 36px top tab bar and named multi-window workspace session snapshots.
+- **v2.x — Local-First MCP / AI Inline Diff**: Path-confined BYOK / local model inline writing & refactoring suggestions rendered as single-step undoable red/green diffs.
 
 ## Crafts Ecosystem (Post-1.5 Shared Core Reuse)
 - **ReadCraft**: Read-only multi-format reader (TXT, PDF, DOCX, EPUB, Markdown) reusing TextCraft's `encoding`/`search`/`markdown` core alongside `craft-pdf`.

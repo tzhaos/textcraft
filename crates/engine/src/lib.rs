@@ -3,10 +3,13 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod export_html;
 pub mod format;
+pub mod git;
 pub mod macros;
 pub mod outline;
 pub mod pdf_export;
+pub mod refactor;
 pub mod session;
 pub mod shell_integration;
 
@@ -252,6 +255,33 @@ impl Default for Engine {
     }
 }
 
+/// Full document state transferred across windows during a tab tear-off operation.
+#[derive(Clone, Debug)]
+pub struct TransferredDocument {
+    /// Tab display title.
+    pub title: String,
+    /// Optional backing file path on disk.
+    pub path: Option<PathBuf>,
+    /// Exact UTF-8 buffer content (preserving unsaved edits).
+    pub text: String,
+    /// Whether the transferred tab had unsaved modifications.
+    pub dirty: bool,
+    /// Character encoding associated with the document.
+    pub encoding: TextEncoding,
+    /// Dominant line-ending convention.
+    pub line_ending: LineEnding,
+    /// Active syntax grammar name (e.g. `"Markdown"`, `"Rust"`).
+    pub syntax_name: String,
+    /// Whether the tab was marked read-only.
+    pub read_only: bool,
+    /// Primary caret offset in Unicode scalar values (`char`s).
+    pub cursor_char: usize,
+    /// Bookmarked 0-based line numbers.
+    pub bookmarks: Vec<usize>,
+    /// Folded 0-based line numbers.
+    pub folded_lines: Vec<usize>,
+}
+
 impl Engine {
     /// Creates an engine initialized with one empty untitled document.
     #[must_use]
@@ -413,6 +443,11 @@ impl Engine {
                 buffer.mark_saved();
             }
             let id = engine.alloc_id();
+            if tab.path.is_none()
+                && let Some(num) = tab.title.strip_prefix("Untitled ").and_then(|s| s.parse::<u64>().ok())
+            {
+                engine.untitled_counter = engine.untitled_counter.max(num);
+            }
             let mut doc = Document {
                 id,
                 title: tab.title,
@@ -673,6 +708,35 @@ impl Engine {
             pending_load: false,
             encoding_dirty: false,
         };
+        self.documents.push(doc);
+        self.active_index = Some(self.documents.len().saturating_sub(1));
+        id
+    }
+
+    /// Opens a document transferred from another TextCraft window (e.g. via tab tear-off),
+    /// preserving unsaved text, dirty state, encoding, line endings, syntax, cursor, and line markers.
+    pub fn open_transferred_document(&mut self, spec: TransferredDocument) -> DocumentId {
+        let id = self.alloc_id();
+        let mut buffer = TextBuffer::from_text(&spec.text);
+        buffer.set_line_ending(spec.line_ending);
+        let caret = spec.cursor_char.min(buffer.len_chars());
+        buffer.set_primary_selection(Selection::caret(caret));
+        buffer.mark_saved();
+        let mut doc = Document {
+            id,
+            title: spec.title,
+            path: spec.path,
+            buffer,
+            encoding: spec.encoding,
+            syntax_name: spec.syntax_name,
+            read_only: spec.read_only,
+            follow_tail: false,
+            bookmarks: spec.bookmarks.into_iter().collect(),
+            folded_lines: spec.folded_lines.into_iter().collect(),
+            pending_load: false,
+            encoding_dirty: spec.dirty,
+        };
+        doc.clamp_line_markers();
         self.documents.push(doc);
         self.active_index = Some(self.documents.len().saturating_sub(1));
         id

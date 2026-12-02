@@ -9,7 +9,6 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
-use crate::split::SplitDirection;
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
 /// High-level workbench command invokable from the Command Palette.
@@ -17,16 +16,17 @@ use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 pub enum PaletteCommand {
     NewTab,
     OpenFile,
-    OpenFolder,
     OpenSettings,
-    CustomizeToolbar,
-    ModeMinimal,
-    ModeStandard,
-    ModeWorkspace,
     Save,
     SaveAs,
     SaveAll,
     ExportPdf,
+    OpenExportStudio,
+    OpenRefactorPreview,
+    ToggleGitGutter,
+    ToggleGitBlame,
+    ToggleStickyScroll,
+    ToggleMinimap,
     CloseTab,
     Find,
     Replace,
@@ -38,13 +38,7 @@ pub enum PaletteCommand {
     NextBookmark,
     PrevBookmark,
     ClearBookmarks,
-    Split(SplitDirection),
-    ToggleSyncScroll,
-    FocusNextPane,
-    CloseActivePane,
-    ResetSinglePane,
     CompareWithDisk,
-    CompareSplitPanes,
     CloseDiff,
     ToggleWordWrap,
     ToggleFollowTail,
@@ -74,7 +68,6 @@ pub enum PaletteCommand {
     FormatToml,
     OpenQuickSwitcher,
     ToggleLiveFilter,
-    ToggleOutline,
     ToggleMarkdownPreview,
     ToggleMarkdownLive,
     ToggleRainbowCsv,
@@ -122,12 +115,18 @@ pub struct PaletteEntry {
 const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::NewTab, category: "File", title: "New Tab", shortcut: "Ctrl+N" },
     PaletteEntry { command: PaletteCommand::OpenFile, category: "File", title: "Open File…", shortcut: "Ctrl+O" },
-    PaletteEntry { command: PaletteCommand::OpenFolder, category: "File", title: "Open Folder (Workspace Mode)…", shortcut: "" },
     PaletteEntry { command: PaletteCommand::OpenSettings, category: "Preferences", title: "Open Settings Tab", shortcut: "Ctrl+," },
-    PaletteEntry { command: PaletteCommand::CustomizeToolbar, category: "Preferences", title: "Customize Toolbar…", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::ModeMinimal, category: "View", title: "Switch to Minimal Mode", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::ModeStandard, category: "View", title: "Switch to Standard Mode", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::ModeWorkspace, category: "View", title: "Switch to Workspace Mode", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::OpenExportStudio, category: "Markdown", title: "Export Studio (Styled PDF / HTML)…", shortcut: "" },
+    PaletteEntry {
+        command: PaletteCommand::OpenRefactorPreview,
+        category: "Refactor",
+        title: "Multi-File Refactor & Atomic Replace Preview…",
+        shortcut: "",
+    },
+    PaletteEntry { command: PaletteCommand::ToggleGitGutter, category: "Git", title: "Toggle Git Gutter Diff Indicators", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::ToggleGitBlame, category: "Git", title: "Toggle Git Inline Blame", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::ToggleStickyScroll, category: "View", title: "Toggle Sticky Scroll Scope Headers", shortcut: "" },
+    PaletteEntry { command: PaletteCommand::ToggleMinimap, category: "View", title: "Toggle Code Minimap", shortcut: "" },
     PaletteEntry { command: PaletteCommand::CheckForUpdates, category: "Help", title: "Check for Updates…", shortcut: "" },
     PaletteEntry {
         command: PaletteCommand::RegisterShellContextMenu,
@@ -146,16 +145,7 @@ const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::SaveAll, category: "File", title: "Save All", shortcut: "" },
     PaletteEntry { command: PaletteCommand::ExportPdf, category: "File", title: "Export as PDF…", shortcut: "" },
     PaletteEntry { command: PaletteCommand::CloseTab, category: "File", title: "Close Active Tab", shortcut: "Ctrl+W" },
-    PaletteEntry { command: PaletteCommand::Split(SplitDirection::Right), category: "Split", title: "Split Editor Right", shortcut: "Ctrl+\\" },
-    PaletteEntry { command: PaletteCommand::Split(SplitDirection::Down), category: "Split", title: "Split Editor Down", shortcut: "Ctrl+Shift+\\" },
-    PaletteEntry { command: PaletteCommand::Split(SplitDirection::Left), category: "Split", title: "Split Editor Left", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::Split(SplitDirection::Up), category: "Split", title: "Split Editor Up", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::ToggleSyncScroll, category: "Split", title: "Toggle Sync Scroll Across Panes", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::FocusNextPane, category: "Split", title: "Focus Next Split Pane", shortcut: "F6" },
-    PaletteEntry { command: PaletteCommand::CloseActivePane, category: "Split", title: "Close Active Split Pane", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::ResetSinglePane, category: "Split", title: "Reset to Single Pane", shortcut: "" },
     PaletteEntry { command: PaletteCommand::CompareWithDisk, category: "Compare", title: "Compare Active Tab with Disk", shortcut: "" },
-    PaletteEntry { command: PaletteCommand::CompareSplitPanes, category: "Compare", title: "Compare Split Panes (Diff)", shortcut: "" },
     PaletteEntry { command: PaletteCommand::CloseDiff, category: "Compare", title: "Close Diff Viewer", shortcut: "Esc" },
     PaletteEntry { command: PaletteCommand::Find, category: "Search", title: "Find in Document", shortcut: "Ctrl+F" },
     PaletteEntry { command: PaletteCommand::Replace, category: "Search", title: "Find and Replace", shortcut: "Ctrl+H" },
@@ -199,7 +189,6 @@ const CATALOG: &[PaletteEntry] = &[
     PaletteEntry { command: PaletteCommand::FormatToml, category: "Format", title: "Format TOML (Pretty)", shortcut: "" },
     PaletteEntry { command: PaletteCommand::OpenQuickSwitcher, category: "View", title: "Quick Switch File / Tab…", shortcut: "Ctrl+P" },
     PaletteEntry { command: PaletteCommand::ToggleLiveFilter, category: "Search", title: "Live Line Filter…", shortcut: "Ctrl+Alt+F" },
-    PaletteEntry { command: PaletteCommand::ToggleOutline, category: "View", title: "Document Outline", shortcut: "Ctrl+Shift+O" },
     PaletteEntry { command: PaletteCommand::ToggleMarkdownPreview, category: "View", title: "Markdown Live Preview", shortcut: "Ctrl+Shift+V" },
     PaletteEntry { command: PaletteCommand::ToggleMarkdownLive, category: "View", title: "Markdown Live WYSIWYG", shortcut: "" },
     PaletteEntry { command: PaletteCommand::ToggleRainbowCsv, category: "View", title: "Rainbow CSV Columns", shortcut: "" },
@@ -460,12 +449,12 @@ mod tests {
 
     #[test]
     fn fuzzy_score_ranks_prefix_and_subsequence_matches() {
-        let split_hits = filter_catalog("split right");
-        assert!(!split_hits.is_empty());
-        assert_eq!(split_hits[0].command, PaletteCommand::Split(SplitDirection::Right));
+        let save_hits = filter_catalog("save as");
+        assert!(!save_hits.is_empty());
+        assert_eq!(save_hits[0].command, PaletteCommand::SaveAs);
 
         let diff_hits = filter_catalog("diff");
-        assert!(diff_hits.iter().any(|e| matches!(e.command, PaletteCommand::CompareSplitPanes | PaletteCommand::CloseDiff)));
+        assert!(diff_hits.iter().any(|e| matches!(e.command, PaletteCommand::CloseDiff)));
 
         assert!(fuzzy_score("zzz_nonexistent_cmd", "File: Save").is_none());
     }

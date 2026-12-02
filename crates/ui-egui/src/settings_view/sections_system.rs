@@ -1,4 +1,4 @@
-//! Settings sections: Files & Saving, Workspace, Keyboard Shortcuts, and System & Updates.
+//! Settings sections: Files & Saving, Keyboard Shortcuts, and System & Updates.
 
 use craft_theme::Variant;
 use craft_theme::variant::{Emphasis, Tone};
@@ -11,7 +11,7 @@ use crate::i18n::{tr, tr_fmt};
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::shortcuts::{KeyBinding, KeyCode, ShortcutCategory, ShortcutId};
-use crate::storage::{DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy, WorkbenchTier};
+use crate::storage::{DefaultEncodingPref, DefaultLineEndingPref, ExternalChangePolicy};
 use crate::tooltip::show_codex_tooltip;
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 use crate::updater::CURRENT_VERSION;
@@ -184,81 +184,12 @@ pub(super) fn render_files_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &
             }
         });
     }
-}
 
-pub(super) fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: &str, palette: &EditorPalette, actions: &mut Vec<SettingsAction>) {
-    if matches_filter(filter, &["mode", "tier", "minimal", "standard", "workspace", "file tree", "极简", "标准", "工作区", "文件树", "按需"])
+    if matches_filter(filter, &["large file", "performance", "threshold", "external", "reload", "watch", "files", "大文件", "性能", "外部", "重载"])
     {
-        grouped_card(ui, tr("Workbench Mode (On-Demand Loading)"), palette, |ui| {
-            let mut first = true;
-            let tier_opts = [tr("Minimal"), tr("Standard"), tr("Workspace")];
-            let cur_tier = match snap.prefs.workbench_tier {
-                WorkbenchTier::Minimal => 0,
-                WorkbenchTier::Standard => 1,
-                WorkbenchTier::Workspace => 2,
-            };
-            card_setting_row(
-                ui,
-                &mut first,
-                palette,
-                tr("Active Mode"),
-                tr(
-                    "Minimal keeps single-pane simplicity; Standard adds Split View & Outline; Workspace lazily loads the Folder File Tree and reclaims memory when switched off.",
-                ),
-                |ui| {
-                    if let Some(picked) = render_segmented_control(ui, "settings_workbench_tier", &tier_opts, cur_tier, palette) {
-                        let next = match picked {
-                            0 => WorkbenchTier::Minimal,
-                            2 => WorkbenchTier::Workspace,
-                            _ => WorkbenchTier::Standard,
-                        };
-                        actions.push(SettingsAction::SetWorkbenchTier(next));
-                    }
-                },
-            );
-        });
-    }
-
-    if matches_filter(filter, &["sync scroll", "split", "drag", "workspace", "分屏", "同步", "拖拽", "工作区"]) {
-        grouped_card(ui, tr("Split View & Navigation"), palette, |ui| {
-            let mut first = true;
-            if matches_filter(filter, &["sync scroll", "split", "workspace", "分屏", "同步"])
-                && let Some(sync) = card_switch_row(
-                    ui,
-                    &mut first,
-                    palette,
-                    "settings_sync_scroll",
-                    tr("Sync Scroll Across Split Panes"),
-                    tr("Synchronize vertical scroll offsets across side-by-side panes."),
-                    snap.prefs.sync_scroll,
-                )
-            {
-                actions.push(SettingsAction::SetSyncScroll(sync));
-            }
-
-            if matches_filter(filter, &["drag", "split", "gesture", "tab", "workspace", "拖拽", "分屏"])
-                && let Some(drag) = card_switch_row(
-                    ui,
-                    &mut first,
-                    palette,
-                    "settings_drag_to_split",
-                    tr("Drag-to-Split Gestures"),
-                    tr("Drag any tab toward a pane edge to split directly from the tab bar; drag back to merge."),
-                    snap.prefs.drag_to_split,
-                )
-            {
-                actions.push(SettingsAction::SetDragToSplit(drag));
-            }
-        });
-    }
-
-    if matches_filter(
-        filter,
-        &["large file", "performance", "threshold", "external", "reload", "watch", "workspace", "大文件", "性能", "外部", "重载"],
-    ) {
         grouped_card(ui, tr("Performance & External Changes"), palette, |ui| {
             let mut first = true;
-            if matches_filter(filter, &["large file", "performance", "threshold", "mib", "workspace", "大文件", "性能", "阈值"]) {
+            if matches_filter(filter, &["large file", "performance", "threshold", "mib", "files", "大文件", "性能", "阈值"]) {
                 let mib = snap.editor.large_file_threshold_mib;
                 card_setting_row(
                     ui,
@@ -292,7 +223,7 @@ pub(super) fn render_workspace_cards(ui: &mut Ui, snap: &SettingsSnapshot, filte
                 );
             }
 
-            if matches_filter(filter, &["external", "reload", "watch", "disk", "workspace", "外部", "重载", "监听"]) {
+            if matches_filter(filter, &["external", "reload", "watch", "disk", "files", "外部", "重载", "监听"]) {
                 let labels = [tr("Prompt"), tr("Auto Reload"), tr("Ignore")];
                 let current = match snap.prefs.external_change_policy {
                     ExternalChangePolicy::Prompt => 0,

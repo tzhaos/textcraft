@@ -19,9 +19,8 @@ use crate::diagnostics::LogCategory;
 use crate::i18n::{tr, tr_fmt};
 use crate::markdown::MarkdownWorkbench;
 use crate::panels::apply_preserve_case;
-use crate::storage::{ExternalChangePolicy, PersistedSettings, WorkbenchTier, record_recent_file};
+use crate::storage::{ExternalChangePolicy, PersistedSettings, record_recent_file};
 use crate::workers::ASYNC_OPEN_THRESHOLD_BYTES;
-use crate::workspace_tree::WorkspaceTreeState;
 use crate::{DialogReply, MAX_UI_SEARCH_MATCHES, TextCraftApp};
 
 impl TextCraftApp {
@@ -304,18 +303,6 @@ impl TextCraftApp {
         });
     }
 
-    pub(crate) fn spawn_open_folder_dialog(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        self.dialog_rx = Some(rx);
-        let repaint_ctx = ctx.clone();
-        std::thread::spawn(move || {
-            if let Some(dir) = rfd::FileDialog::new().set_title("Open Workspace Folder").pick_folder() {
-                let _ = tx.send(DialogReply::OpenFolder(dir));
-                repaint_ctx.request_repaint();
-            }
-        });
-    }
-
     pub(crate) fn spawn_save_as_dialog(&mut self, ctx: &egui::Context) {
         let suggested = self.engine.active_document().map_or_else(|| "untitled.txt".to_owned(), |d| d.title.clone());
         let (tx, rx) = mpsc::channel();
@@ -343,6 +330,28 @@ impl TextCraftApp {
                 rfd::FileDialog::new().set_title("Export as PDF").add_filter("PDF Document", &["pdf"]).set_file_name(&suggested).save_file()
             {
                 let _ = tx.send(DialogReply::ExportPdf(path));
+                repaint_ctx.request_repaint();
+            }
+        });
+    }
+
+    pub(crate) fn spawn_export_html_dialog(&mut self, ctx: &egui::Context, opts: textcraft_engine::export_html::HtmlExportOptions) {
+        let stem = self.engine.active_document().map_or_else(
+            || "document".to_owned(),
+            |d| std::path::Path::new(&d.title).file_stem().map_or_else(|| d.title.clone(), |s| s.to_string_lossy().into_owned()),
+        );
+        let suggested = format!("{stem}.html");
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Export Styled HTML")
+                .add_filter("HTML Document", &["html", "htm"])
+                .set_file_name(&suggested)
+                .save_file()
+            {
+                let _ = tx.send(DialogReply::ExportHtml { path, opts });
                 repaint_ctx.request_repaint();
             }
         });
@@ -500,13 +509,6 @@ impl TextCraftApp {
                     self.open_file_smart(ctx, path);
                 }
             }
-            Ok(DialogReply::OpenFolder(dir)) => {
-                self.dialog_rx = None;
-                self.prefs.last_workspace_root = Some(dir.clone());
-                self.set_workbench_tier(WorkbenchTier::Workspace);
-                let tree = self.workspace_tree.get_or_insert_with(|| Box::new(WorkspaceTreeState::default()));
-                tree.set_root(dir);
-            }
             Ok(DialogReply::SaveAs(path)) => {
                 self.dialog_rx = None;
                 self.run_command(Command::Save { path_override: Some(path) });
@@ -521,6 +523,22 @@ impl TextCraftApp {
                     };
                     let rope = doc.buffer.clone_rope();
                     self.workers.spawn_pdf_export(ctx, path, rope, opts, &mut self.notifications);
+                }
+            }
+            Ok(DialogReply::ExportHtml { path, opts }) => {
+                self.dialog_rx = None;
+                if let Some(doc) = self.engine.active_document() {
+                    let md = doc.buffer.text();
+                    match textcraft_engine::export_html::export_markdown_html_atomic(&md, &path, &opts) {
+                        Ok(()) => {
+                            let msg = format!("Exported standalone HTML to {}", path.display());
+                            self.status_note = msg.clone();
+                            self.notifications.push_success(tr("Exported Styled HTML"), msg);
+                        }
+                        Err(err) => {
+                            self.notifications.push_error(tr("HTML Export Failed"), err);
+                        }
+                    }
                 }
             }
             Ok(DialogReply::PickSearchFolder(dir)) => {
@@ -555,9 +573,8 @@ impl TextCraftApp {
         for loaded in events.loaded_files {
             let path = loaded.path.clone();
             let id = self.engine.open_preloaded_document(loaded.path, loaded.buffer, loaded.encoding, loaded.is_binary);
-            let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
-            self.split.reconcile_documents(&valid_ids, id);
-            self.split.open_doc_in_active_pane(id, true);
+            self.reconcile_all_windows(id);
+            self.focused_workspace_mut().open_doc_in_active_pane(id, true);
             self.watcher.watch_file(&path);
             record_recent_file(&mut self.recent_files, path.clone());
             let canon = std::fs::canonicalize(&path).unwrap_or(path);

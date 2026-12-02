@@ -165,6 +165,105 @@ pub struct EditorPalette {
     syntax_log_debug: Color32,
 }
 
+struct ResolvedSurfaceColors {
+    editor_bg: Color32,
+    raised_bg: Color32,
+    card_bg: Color32,
+    card_border: Color32,
+    card_row_hover_bg: Color32,
+    card_divider: Color32,
+    control_fill: Color32,
+    control_hover_fill: Color32,
+    control_border: Color32,
+    stage_bg: Color32,
+    gutter_bg: Color32,
+    border: Color32,
+    gutter_divider: Color32,
+    chrome_hover_bg: Color32,
+    current_line_bg: Color32,
+    gutter_text: Color32,
+    text_muted: Color32,
+}
+
+fn resolve_surface_colors(c: &craft_theme::ColorTokens, bg_rgba: Rgba, is_dark: bool, is_high_contrast: bool) -> ResolvedSurfaceColors {
+    let raw_chrome = to_color32(c.surface.chrome);
+    let raw_raised = to_color32(c.surface.raised);
+    let text_normal = to_color32(c.text.normal);
+    let raw_editor_bg = to_opaque_color32(bg_rgba, bg_rgba);
+    let raw_gutter = to_opaque_color32(c.surface.panel, bg_rgba);
+    let raw_border = to_color32(c.line.border);
+    let raw_gutter_divider = to_color32(c.line.divider);
+
+    if is_high_contrast {
+        return ResolvedSurfaceColors {
+            editor_bg: raw_editor_bg,
+            raised_bg: raw_raised,
+            card_bg: if is_dark { Color32::from_rgb(raw_raised.r(), raw_raised.g(), raw_raised.b()) } else { Color32::WHITE },
+            card_border: raw_border,
+            card_row_hover_bg: blend_rgb(raw_raised, text_normal, 0.12),
+            card_divider: raw_gutter_divider,
+            control_fill: blend_rgb(raw_raised, text_normal, 0.08),
+            control_hover_fill: blend_rgb(raw_raised, text_normal, 0.14),
+            control_border: raw_border,
+            stage_bg: raw_chrome,
+            gutter_bg: raw_gutter,
+            border: raw_border,
+            gutter_divider: raw_gutter_divider,
+            chrome_hover_bg: blend_rgb(raw_chrome, text_normal, if is_dark { 0.14 } else { 0.08 }),
+            current_line_bg: to_color32(c.state.stripe),
+            gutter_text: to_color32(c.text.faint),
+            text_muted: to_color32(c.text.muted),
+        };
+    }
+
+    if is_dark {
+        let raised_bg = blend_rgb(raw_raised, Color32::from_rgb(0x1D, 0x20, 0x28), 0.82);
+        let card_border = blend_rgb(raw_border, Color32::from_rgb(0x2F, 0x35, 0x44), 0.85);
+        let card_divider = Color32::from_rgb(0x26, 0x2B, 0x37);
+        ResolvedSurfaceColors {
+            editor_bg: blend_rgb(raw_editor_bg, Color32::from_rgb(0x18, 0x1B, 0x21), 0.78),
+            raised_bg,
+            card_bg: raised_bg,
+            card_border,
+            card_row_hover_bg: Color32::from_rgb(0x28, 0x2D, 0x38),
+            card_divider,
+            control_fill: Color32::from_rgb(0x22, 0x26, 0x31),
+            control_hover_fill: Color32::from_rgb(0x2B, 0x31, 0x40),
+            control_border: Color32::from_rgb(0x34, 0x3C, 0x4E),
+            stage_bg: blend_rgb(raw_chrome, Color32::from_rgb(0x14, 0x16, 0x1A), 0.82),
+            gutter_bg: blend_rgb(raw_gutter, Color32::from_rgb(0x1A, 0x1D, 0x24), 0.82),
+            border: card_border,
+            gutter_divider: card_divider,
+            chrome_hover_bg: Color32::from_rgb(0x28, 0x2D, 0x38),
+            current_line_bg: Color32::from_rgb(0x1F, 0x23, 0x2D),
+            gutter_text: Color32::from_rgb(0x64, 0x6D, 0x82),
+            text_muted: Color32::from_rgb(0x9A, 0xA3, 0xB8),
+        }
+    } else {
+        let card_border = Color32::from_rgb(0xD2, 0xD8, 0xE4);
+        let card_divider = Color32::from_rgb(0xE6, 0xEA, 0xF2);
+        ResolvedSurfaceColors {
+            editor_bg: blend_rgb(raw_editor_bg, Color32::WHITE, 0.90),
+            raised_bg: Color32::WHITE,
+            card_bg: Color32::WHITE,
+            card_border,
+            card_row_hover_bg: Color32::from_rgb(0xEB, 0xEF, 0xF6),
+            card_divider,
+            control_fill: Color32::from_rgb(0xF4, 0xF6, 0xFA),
+            control_hover_fill: Color32::from_rgb(0xE8, 0xEC, 0xF4),
+            control_border: Color32::from_rgb(0xD2, 0xD8, 0xE4),
+            stage_bg: blend_rgb(raw_chrome, Color32::from_rgb(0xEE, 0xF1, 0xF6), 0.86),
+            gutter_bg: blend_rgb(raw_gutter, Color32::from_rgb(0xFA, 0xFB, 0xFD), 0.88),
+            border: card_border,
+            gutter_divider: card_divider,
+            chrome_hover_bg: Color32::from_rgb(0xE4, 0xE8, 0xF0),
+            current_line_bg: Color32::from_rgb(0xF4, 0xF6, 0xFB),
+            gutter_text: Color32::from_rgb(0x91, 0x9B, 0xB0),
+            text_muted: Color32::from_rgb(0x5A, 0x64, 0x78),
+        }
+    }
+}
+
 impl EditorPalette {
     /// Computes a lightweight fingerprint for the resolved palette so caches can detect theme/mode changes in O(1).
     #[must_use]
@@ -220,73 +319,23 @@ impl EditorPalette {
         let emph_alpha = if is_dark { 0.34 } else { 0.30 };
 
         let raw_chrome = to_color32(c.surface.chrome);
-        let raised_bg = to_color32(c.surface.raised);
-        let text_normal = to_color32(c.text.normal);
-        let editor_bg = to_opaque_color32(bg_rgba, bg_rgba);
-        let raw_gutter = to_opaque_color32(c.surface.panel, bg_rgba);
         let raw_border = to_color32(c.line.border);
-        let raw_gutter_divider = to_color32(c.line.divider);
+        let text_normal = to_color32(c.text.normal);
 
-        // Preserve strict crisp separation in High Contrast themes (where border luminance sits far
-        // from chrome), while lifting standard Light/Dark chrome into Search Studio's airy cool-alabaster
-        // / soft-slate surface grammar (shedding heavy flat IDE chrome).
+        // Preserve strict crisp separation in High Contrast themes while lifting standard Light/Dark
+        // surfaces to match the FigCraft design system.
         let border_delta = (i16::from(raw_border.r()) - i16::from(raw_chrome.r())).abs()
             + (i16::from(raw_border.g()) - i16::from(raw_chrome.g())).abs()
             + (i16::from(raw_border.b()) - i16::from(raw_chrome.b())).abs();
         let is_high_contrast = border_delta > 260;
 
-        let card_bg = if is_dark { Color32::from_rgb(raised_bg.r(), raised_bg.g(), raised_bg.b()) } else { Color32::WHITE };
-        let card_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(225, 228, 234) };
-        let card_row_hover_bg = if is_dark { blend_rgb(raised_bg, text_normal, 0.11) } else { Color32::from_rgb(239, 241, 245) };
-        let card_divider = if is_dark { blend_rgb(raised_bg, text_normal, 0.10) } else { Color32::from_rgb(235, 237, 241) };
-        let control_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.08) } else { Color32::from_rgb(242, 244, 247) };
-        let control_hover_fill = if is_dark { blend_rgb(raised_bg, text_normal, 0.14) } else { Color32::from_rgb(233, 236, 241) };
-        let control_border = if is_dark { blend_rgb(raised_bg, text_normal, 0.16) } else { Color32::from_rgb(220, 224, 231) };
+        let s = resolve_surface_colors(c, bg_rgba, is_dark, is_high_contrast);
 
-        let stage_bg = if is_high_contrast {
-            raw_chrome
-        } else if is_dark {
-            blend_rgb(raw_chrome, Color32::from_rgb(20, 22, 27), 0.25)
-        } else {
-            blend_rgb(raw_chrome, Color32::from_rgb(243, 245, 249), 0.32)
-        };
-        let island_header_bg = if is_high_contrast {
-            raw_chrome
-        } else if is_dark {
-            blend_rgb(card_bg, Color32::WHITE, 0.03)
-        } else {
-            Color32::from_rgb(248, 249, 252)
-        };
-        let chrome_bg = stage_bg;
-        let gutter_bg = if is_high_contrast {
-            raw_gutter
-        } else if is_dark {
-            blend_rgb(raw_gutter, editor_bg, 0.35)
-        } else {
-            blend_rgb(raw_gutter, Color32::from_rgb(250, 251, 253), 0.72)
-        };
-        let border = if is_high_contrast {
-            raw_border
-        } else if is_dark {
-            blend_rgb(raw_border, card_divider, 0.55)
-        } else {
-            blend_rgb(raw_border, card_divider, 0.76)
-        };
-        let gutter_divider = if is_high_contrast {
-            raw_gutter_divider
-        } else if is_dark {
-            blend_rgb(raw_gutter_divider, card_divider, 0.45)
-        } else {
-            blend_rgb(raw_gutter_divider, card_divider, 0.65)
-        };
-        let chrome_hover_bg = blend_rgb(chrome_bg, text_normal, if is_dark { 0.11 } else { 0.065 });
-
-        // Default UI chrome accent is Deep Indigo (`#2B458F`), softened slightly on dark surfaces
-        // for crisp luminance balance while preserving full WCAG AA contrast for white foreground ink.
+        // Default UI chrome accent is Deep Indigo (`#2B458F` Light / `#6E94F5` Dark).
         let accent_solid = match ui_accent {
             Some([r, g, b]) => {
                 let raw = Color32::from_rgb(r, g, b);
-                if is_dark { blend_rgb(raw, Color32::from_rgb(176, 198, 255), 0.28) } else { raw }
+                if is_dark { blend_rgb(raw, Color32::from_rgb(0xAD, 0xC8, 0xFF), 0.42) } else { raw }
             }
             None => {
                 if is_dark {
@@ -298,24 +347,38 @@ impl EditorPalette {
         };
         let accent_on_solid = contrast_ink_on(accent_solid);
         let accent_on_solid_muted = blend_rgb(accent_solid, accent_on_solid, 0.72);
-        let menu_hover_bg = if is_dark { blend_rgb(raised_bg, text_normal, 0.11) } else { Color32::from_rgb(238, 240, 244) };
+        let menu_hover_bg = if is_dark { Color32::from_rgb(0x28, 0x2D, 0x38) } else { Color32::from_rgb(0xEE, 0xF1, 0xF6) };
         let accent_soft = if is_high_contrast {
             to_color32(c.accent.soft)
         } else if is_dark {
-            blend_rgb(raised_bg, accent_solid, 0.20)
+            blend_rgb(s.card_bg, accent_solid, 0.20)
         } else {
-            blend_rgb(Color32::WHITE, accent_solid, 0.10)
+            blend_rgb(Color32::WHITE, accent_solid, 0.11)
+        };
+        let accent_text = if is_high_contrast {
+            to_color32(c.accent.text)
+        } else if is_dark {
+            blend_rgb(accent_solid, Color32::WHITE, 0.30)
+        } else {
+            blend_rgb(accent_solid, Color32::from_rgb(0x14, 0x22, 0x4E), 0.16)
+        };
+        let selection_bg = if is_high_contrast {
+            to_color32(c.state.text_selection)
+        } else if is_dark {
+            blend_rgb(s.editor_bg, accent_solid, 0.28)
+        } else {
+            blend_rgb(Color32::WHITE, accent_solid, 0.18)
         };
 
         Self {
             is_dark,
-            editor_bg,
-            gutter_bg,
-            gutter_divider,
-            gutter_text: to_color32(c.text.faint),
-            gutter_active_text: to_color32(c.text.normal),
-            current_line_bg: to_color32(c.state.stripe),
-            selection_bg: to_color32(c.state.text_selection),
+            editor_bg: s.editor_bg,
+            gutter_bg: s.gutter_bg,
+            gutter_divider: s.gutter_divider,
+            gutter_text: s.gutter_text,
+            gutter_active_text: text_normal,
+            current_line_bg: s.current_line_bg,
+            selection_bg,
             match_bg: to_color32(c.state.r#match),
             match_current_bg: to_color32(c.state.match_current),
             caret: accent_solid,
@@ -323,24 +386,24 @@ impl EditorPalette {
             accent_on_solid,
             accent_on_solid_muted,
             whitespace_ink: to_color32(c.text.faint),
-            border,
-            stage_bg,
-            island_header_bg,
-            chrome_bg,
-            chrome_hover_bg,
-            raised_bg,
-            card_bg,
-            card_border,
-            card_row_hover_bg,
+            border: s.border,
+            stage_bg: s.stage_bg,
+            island_header_bg: s.stage_bg,
+            chrome_bg: s.stage_bg,
+            chrome_hover_bg: s.chrome_hover_bg,
+            raised_bg: s.raised_bg,
+            card_bg: s.card_bg,
+            card_border: s.card_border,
+            card_row_hover_bg: s.card_row_hover_bg,
             menu_hover_bg,
-            card_divider,
-            control_fill,
-            control_hover_fill,
-            control_border,
+            card_divider: s.card_divider,
+            control_fill: s.control_fill,
+            control_hover_fill: s.control_hover_fill,
+            control_border: s.control_border,
             hover_bg: to_color32(c.state.hover),
             text_normal,
-            text_muted: to_color32(c.text.muted),
-            accent_text: to_color32(c.accent.text),
+            text_muted: s.text_muted,
+            accent_text,
             accent_soft,
             warn_bg: to_color32(c.status.warn.bg),
             warn_fg: to_color32(c.status.warn.fg),

@@ -1448,7 +1448,7 @@ pub fn parse_inlines(text: &str) -> Vec<InlineSpan> {
     if text.is_empty() {
         return Vec::new();
     }
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH | Options::ENABLE_FOOTNOTES;
     let mut state = InlineCollector::default();
     for event in Parser::new_ext(text, opts) {
         state.handle(event);
@@ -1516,7 +1516,7 @@ impl InlineCollector {
             Event::SoftBreak => self.push_text(" "),
             Event::HardBreak => self.out.push(InlineSpan::LineBreak),
             Event::InlineHtml(html) | Event::Html(html) => self.handle_inline_html(&html),
-            Event::FootnoteReference(r) => self.push_text(&format!("[^{r}]")),
+            Event::FootnoteReference(r) => self.out.push(InlineSpan::Sup(format!("[{r}]"))),
             _ => {}
         }
     }

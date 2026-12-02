@@ -18,7 +18,6 @@ use crate::markdown::MarkdownFormatAction;
 use crate::markdown::parser::AlertKind;
 use crate::menu_bar::{MenuCardParams, MenuIconButton, MenuRow, close_menu_bar, estimate_menu_height, estimate_menu_width, show_menu_card_inner};
 use crate::palette::EditorPalette;
-use crate::split::SplitDirection;
 use crate::ui_kit::{compute_point_popup_pos, compute_submenu_pos, update_temp_state};
 
 const CONTEXT_MENU_STATE_KEY: &str = "textcraft_context_menu_overlay_state";
@@ -340,19 +339,22 @@ pub struct TabContextInfo {
     pub has_others: bool,
     /// Whether tabs exist to the right of this tab.
     pub has_tabs_to_right: bool,
+    /// Whether another live TextCraft window is open and available for tab merging.
+    pub has_peer_window: bool,
 }
 
 /// High-level action selected from an individual tab's right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabContextAction {
     TogglePin(DocumentId),
+    MoveToNewWindow(DocumentId),
+    MergeIntoPeerWindow(DocumentId),
     Close(DocumentId),
     CloseOthers(DocumentId),
     CloseToRight(DocumentId),
     CloseAll,
     Save(DocumentId),
     SaveAs(DocumentId),
-    CloneToSplit(DocumentId, SplitDirection),
     CompareWithActive(DocumentId),
     CompareWithDisk(DocumentId),
     CopyPath(DocumentId),
@@ -367,6 +369,12 @@ pub fn show_tab_context_menu(ui: &mut Ui, trigger_pos: Option<Pos2>, info: &TabC
     let pin_label = if info.is_pinned { tr("Unpin Tab") } else { tr("Pin Tab") };
     let mut items = vec![
         action_row(pin_label, "", true, info.is_pinned, TabContextAction::TogglePin(id)),
+        action_row(tr("Move to New Window"), "", info.has_others, false, TabContextAction::MoveToNewWindow(id)),
+    ];
+    if info.has_peer_window {
+        items.push(action_row(tr("Merge into Another Window"), "", true, false, TabContextAction::MergeIntoPeerWindow(id)));
+    }
+    items.extend([
         MenuRow::Divider,
         action_row(tr("Close Tab"), "Ctrl+W", true, false, TabContextAction::Close(id)),
         action_row(tr("Close Other Tabs"), "", info.has_others, false, TabContextAction::CloseOthers(id)),
@@ -376,9 +384,7 @@ pub fn show_tab_context_menu(ui: &mut Ui, trigger_pos: Option<Pos2>, info: &TabC
         action_row(tr("Save"), "Ctrl+S", true, false, TabContextAction::Save(id)),
         action_row(tr("Save As…"), "Ctrl+Shift+S", true, false, TabContextAction::SaveAs(id)),
         MenuRow::Divider,
-        action_row(tr("Open in Split Right (Sync View)"), "", true, false, TabContextAction::CloneToSplit(id, SplitDirection::Right)),
-        action_row(tr("Open in Split Down (Sync View)"), "", true, false, TabContextAction::CloneToSplit(id, SplitDirection::Down)),
-    ];
+    ]);
     if !info.is_active {
         items.push(action_row(tr("Compare with Active Tab (Diff)"), "", true, false, TabContextAction::CompareWithActive(id)));
     }

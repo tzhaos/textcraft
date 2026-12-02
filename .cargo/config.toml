@@ -1,2 +1,22 @@
 [alias]
 xtask = "run --package xtask --"
+# Fast typecheck without codegen or linking (best inner-loop edit check).
+fc = "check --workspace --all-targets"
+# Fast build-time profiler (opens target/cargo-timings/cargo-timing.html).
+timings = "build --workspace --timings"
+
+[net]
+# Retry transient crates.io / GitHub git-dep fetches cleanly.
+retry = 2
+
+# Local machine acceleration (configured in ~/.cargo/config.toml so CI and clean
+# developer environments without optional tools never fail):
+#
+#   [build]
+#   rustc-wrapper = "sccache"
+#
+#   [target.x86_64-pc-windows-msvc]
+#   linker = "lld-link"
+#
+#   [target.x86_64-unknown-linux-gnu]
+#   rustflags = ["-C", "link-arg=-fuse-ld=mold"]

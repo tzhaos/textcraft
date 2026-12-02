@@ -20,7 +20,7 @@ fn main() -> ExitCode {
     let mut initial_files = Vec::new();
     let mut no_session = false;
     let mut new_window = false;
-    for arg in raw_args {
+    for arg in &raw_args {
         let lossy = arg.to_string_lossy();
         if lossy == "--no-session" {
             no_session = true;

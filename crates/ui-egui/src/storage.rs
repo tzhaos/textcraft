@@ -158,6 +158,10 @@ pub struct AppPreferences {
     pub markdown_style: MarkdownStylePreset,
     /// Persisted Markdown Split Preview left-pane ratio in permille (`220..=780`, default `500` = 50/50).
     pub md_split_ratio_permille: u16,
+    /// Whether the Live WYSIWYG margin outline sits on the right margin (`false` = left margin).
+    pub md_toc_side_right: bool,
+    /// Whether the Live WYSIWYG margin outline is collapsed into minimal horizontal lines.
+    pub md_toc_collapsed: bool,
     /// Visual Studio-style 4-edge dockable, auto-hide, and floating tool-window layout.
     pub dock: DockLayoutConfig,
     /// Maximum parallel HTTP Range download threads for in-app updates (`1..=8`, default `6`).
@@ -538,6 +542,8 @@ impl Default for AppPreferences {
             toolbar: ToolbarConfig::default(),
             markdown_style: MarkdownStylePreset::Antigravity,
             md_split_ratio_permille: 500,
+            md_toc_side_right: false,
+            md_toc_collapsed: false,
             dock: DockLayoutConfig::default(),
             update_download_threads: 6,
             update_include_prereleases: false,
@@ -576,6 +582,14 @@ pub struct PersistedSettings {
     pub highlight_word_occurrences: bool,
     /// Render subtle overview marks (bookmarks, search matches, caret) on the scrollbar track.
     pub show_overview_marks: bool,
+    /// Render pure-Rust Git gutter diff bars & click-to-peek hunks (`v2.0`).
+    pub show_git_gutter: bool,
+    /// Render subtle ghost end-of-line Git blame on the active caret line (`v2.0`).
+    pub show_git_blame: bool,
+    /// Freeze up to 2 enclosing structural scope headers at the top of the editor viewport (`v2.0`).
+    pub sticky_scroll: bool,
+    /// Show the whisper-thin right-edge Code Minimap (`v2.0`).
+    pub show_minimap: bool,
     /// Render vertical indentation guide hairlines.
     pub show_indent_guides: bool,
     /// Optional vertical column ruler (`0` disables).
@@ -622,6 +636,10 @@ impl Default for PersistedSettings {
             highlight_matching_brackets: true,
             highlight_word_occurrences: true,
             show_overview_marks: true,
+            show_git_gutter: true,
+            show_git_blame: false,
+            sticky_scroll: true,
+            show_minimap: false,
             show_indent_guides: true,
             ruler_column: 0,
             scroll_past_end: true,
@@ -669,6 +687,10 @@ impl PersistedSettings {
             highlight_matching_brackets: c.highlight_matching_brackets,
             highlight_word_occurrences: c.highlight_word_occurrences,
             show_overview_marks: c.show_overview_marks,
+            show_git_gutter: c.show_git_gutter,
+            show_git_blame: c.show_git_blame,
+            sticky_scroll: c.sticky_scroll,
+            show_minimap: c.show_minimap,
             show_indent_guides: c.show_indent_guides,
             ruler_column: c.ruler_column,
             scroll_past_end: c.scroll_past_end,
@@ -707,6 +729,10 @@ impl PersistedSettings {
             highlight_matching_brackets: self.highlight_matching_brackets,
             highlight_word_occurrences: self.highlight_word_occurrences,
             show_overview_marks: self.show_overview_marks,
+            show_git_gutter: self.show_git_gutter,
+            show_git_blame: self.show_git_blame,
+            sticky_scroll: self.sticky_scroll,
+            show_minimap: self.show_minimap,
             show_indent_guides: self.show_indent_guides,
             ruler_column: if self.ruler_column == 0 { 0 } else { self.ruler_column.clamp(40, 200) },
             scroll_past_end: self.scroll_past_end,

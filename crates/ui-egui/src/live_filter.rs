@@ -181,7 +181,17 @@ pub fn show_live_filter_bar(ui: &mut Ui, state: &mut LiveFilterState, total_line
                 let matched_s = state.matching_lines.len().to_string();
                 let total_s = total_lines.to_string();
                 let counter = tr_fmt("{matched} / {total} lines", &[("matched", &matched_s), ("total", &total_s)]);
-                ui.label(RichText::new(counter).size(11.5).color(palette.text_muted));
+                let (cr, _) = ui.allocate_exact_size(Vec2::new(0.0, 20.0), Sense::hover());
+                let galley = ui.fonts_mut(|f| f.layout_no_wrap(counter, egui::FontId::proportional(11.0), palette.accent_text));
+                let pill_w = galley.size().x + 14.0;
+                let (pill_r, _) = ui.allocate_exact_size(Vec2::new(pill_w, 20.0), Sense::hover());
+                let _ = cr;
+                crate::ui_kit::paint_smooth_rounded_rect(ui.painter(), pill_r, UiRadius::PILL, palette.accent_soft, Stroke::NONE);
+                ui.painter().galley(
+                    egui::pos2(pill_r.center().x - galley.size().x * 0.5, pill_r.center().y - galley.size().y * 0.5),
+                    galley,
+                    palette.accent_text,
+                );
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -198,7 +208,29 @@ pub fn show_live_filter_bar(ui: &mut Ui, state: &mut LiveFilterState, total_line
                     event = Some(LiveFilterEvent::Close);
                 }
 
-                if !state.query.is_empty() && state.error.is_none() && !state.invert && filter_action_chip(ui, tr("Extract to Tab"), palette) {
+                // FigCraft C2: 1-click soft-red "Errors Only" quick preset chip.
+                let err_preset_active = state.regex && state.query == "ERROR|FATAL|PANIC";
+                let err_fill = if err_preset_active { palette.diff_del_emphasis } else { palette.diff_del_bg };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(tr("Errors Only")).size(11.5).color(palette.diff_del_fg))
+                            .fill(err_fill)
+                            .stroke(Stroke::new(1.0, palette.diff_del_fg.linear_multiply(0.35)))
+                            .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
+                            .min_size(Vec2::new(0.0, 22.0)),
+                    )
+                    .clicked()
+                {
+                    if err_preset_active {
+                        state.query.clear();
+                    } else {
+                        state.regex = true;
+                        state.invert = false;
+                        state.query = "ERROR|FATAL|PANIC".to_owned();
+                    }
+                }
+
+                if !state.query.is_empty() && state.error.is_none() && filter_primary_chip(ui, tr("Extract to Tab"), palette) {
                     event = Some(LiveFilterEvent::ExtractToNewTab);
                 }
             });
@@ -222,11 +254,11 @@ fn filter_toggle_chip(ui: &mut Ui, label: &str, active: bool, palette: &EditorPa
     .clicked()
 }
 
-fn filter_action_chip(ui: &mut Ui, label: &str, palette: &EditorPalette) -> bool {
+fn filter_primary_chip(ui: &mut Ui, label: &str, palette: &EditorPalette) -> bool {
     ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(palette.text_normal))
-            .fill(palette.control_fill)
-            .stroke(Stroke::new(1.0, palette.control_border))
+        egui::Button::new(RichText::new(label).size(11.5).color(palette.accent_on_solid))
+            .fill(palette.accent_solid)
+            .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
             .min_size(Vec2::new(0.0, 22.0)),
     )

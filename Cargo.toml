@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/textcraft", "apps/textcraft-cli", "xtask"]
 
 [workspace.package]
-version = "1.8.0"
+version = "2.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -95,10 +95,23 @@ egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "932a73b28
 eframe = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
 
+# Fast developer feedback loop: keep exact file:line backtraces while avoiding
+# heavy full-DWARF/PDB debuginfo codegen and link bottlenecks.
+[profile.dev]
+debug = "line-tables-only"
+
 # Optimize third-party crates (wgpu, egui, craft-ui, ropey, syntect) even in dev builds
-# so interactive scrolling, dragging, and GPU rendering run near native release speed.
+# so interactive scrolling, dragging, and GPU rendering run near native release speed,
+# while disabling their debuginfo to drastically shrink PDBs and link time.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+# Compile proc-macros (serde_derive, thiserror-impl) and build scripts optimized
+# without debuginfo so macro expansion stays fast.
+[profile.dev.build-override]
+opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"

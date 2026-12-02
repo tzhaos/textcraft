@@ -16,8 +16,7 @@ use textcraft_ui_egui::i18n::{LanguagePref, set_language_pref};
 use textcraft_ui_egui::markdown::MarkdownViewMode;
 use textcraft_ui_egui::notifications::{NotificationAction, NotificationActionId, NotificationSpec, NotificationTone};
 use textcraft_ui_egui::panels::SearchStudioTab;
-use textcraft_ui_egui::split::SplitDirection;
-use textcraft_ui_egui::storage::{MarkdownStylePreset, WorkbenchTier};
+use textcraft_ui_egui::storage::MarkdownStylePreset;
 
 fn main() -> ExitCode {
     let _ = textcraft_syntax::syntax_set();
@@ -112,20 +111,18 @@ fn main() -> ExitCode {
         }
     };
 
-    // 5. Stage B: Flexible Multi-Directional Split View (Left + Top-Right different file + Bottom-Right same file).
-    driver.execute_command(Command::SwitchTab { index: 1 });
-    driver.app_mut().split_active_for_automation(SplitDirection::Right);
+    // 5. Minimal Mode Markdown Split Preview (Dark).
     driver.execute_command(Command::SwitchTab { index: 0 });
-    driver.app_mut().split_active_for_automation(SplitDirection::Down);
-    driver.execute_command(Command::SwitchTab { index: 1 });
-    driver.app_mut().set_sync_scroll_for_automation(true);
-    let split_report = match driver.capture_png(&out_dir.join("05_split_workspace.png")) {
+    driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Split, false);
+    driver.settle(2);
+    let split_report = match driver.capture_png(&out_dir.join("05_markdown_split_dark.png")) {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("capture split workspace failed: {err}");
+            eprintln!("capture markdown split failed: {err}");
             return ExitCode::FAILURE;
         }
     };
+    driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Source, false);
 
     // 6. Stage B: Built-in Side-by-Side Diff Viewer with inline character-level highlights.
     let diff_left = "pub struct EngineConfig {\n    pub tab_width: usize,\n    pub large_file_mb: usize,\n    pub sync_scroll: bool,\n    pub theme: &'static str,\n}\n\nfn default_config() -> EngineConfig {\n    EngineConfig {\n        tab_width: 4,\n        large_file_mb: 16,\n        sync_scroll: false,\n        theme: \"craft.artcraft\",\n    }\n}\n";
@@ -286,21 +283,21 @@ fn main() -> ExitCode {
         }
     };
 
-    // 17. v1.5.0 Settings -> Toolbar customization section (Chinese Light).
+    // 17. Minimal Mode Markdown Split Preview QA (Chinese Light).
     driver.app_mut().notifications_mut_for_automation().set_drawer_open(false);
     driver.app_mut().notifications_mut_for_automation().clear_completed();
     driver.app_mut().close_find_for_automation();
-    driver.app_mut().open_settings_for_automation();
-    driver.app_mut().set_settings_section_for_automation(textcraft_ui_egui::settings_view::SettingsSection::Toolbar);
-    driver.settle(2);
-    let toolbar_settings_report = match driver.capture_png(&out_dir.join("17_settings_toolbar_zh_light.png")) {
+    driver.execute_command(Command::SwitchTab { index: 0 });
+    driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Split, false);
+    driver.settle(3);
+    let md_live_split_report = match driver.capture_png(&out_dir.join("17_markdown_split_zh_light.png")) {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("capture toolbar settings failed: {err}");
+            eprintln!("capture markdown split failed: {err}");
             return ExitCode::FAILURE;
         }
     };
-    let _ = toolbar_settings_report;
+    let _ = md_live_split_report;
 
     println!(
         "Captured 16 scenarios to {} | violations: dark={}, light={}, hc={}, edit={}, split={}, diff={}, palette={}, settings={}, settings_ed={}, settings_zh={}, menu_popup={}, status_hover={}, ctx_menu={}, shortcuts={}, studio_toast={}, notif_drawer={}",
@@ -368,8 +365,6 @@ fn capture_readme_github_qa(out_dir: &std::path::Path) -> Result<(), String> {
     let mut driver = UiDriver::new(vec![readme], 1440.0, 900.0);
     set_language_pref(LanguagePref::Zh);
     driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
-    driver.app_mut().set_workbench_tier_for_automation(WorkbenchTier::Workspace);
-    driver.app_mut().set_workspace_root_for_automation(PathBuf::from("."));
     driver.app_mut().set_markdown_style_for_automation(MarkdownStylePreset::GitHub);
     driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, false);
     driver.settle(3);
@@ -384,9 +379,8 @@ fn capture_readme_github_qa(out_dir: &std::path::Path) -> Result<(), String> {
     driver.settle(3);
     driver.capture_png(&out_dir.join("19_readme_github_tour_grid.png")).map_err(|e| e.to_string())?;
 
-    // Minimal mode: single-tab bar collapsed into TitleBar, 2-mode (`Source | Live`) capsule,
-    // zero floating toolbar, breathing-room status bar, and hybrid right-click syntax toolbox.
-    driver.app_mut().set_workbench_tier_for_automation(WorkbenchTier::Minimal);
+    // Minimal live mode with left margin line-rail TOC + hybrid right-click syntax toolbox.
+    driver.app_mut().set_markdown_toc_for_automation(false, false);
     driver.app_mut().scroll_markdown_to_line_for_automation(0);
     driver.settle(3);
     driver.capture_png(&out_dir.join("20_minimal_live_zh_light.png")).map_err(|e| e.to_string())?;
@@ -394,6 +388,33 @@ fn capture_readme_github_qa(out_dir: &std::path::Path) -> Result<(), String> {
     driver.right_click_at(720.0, 340.0);
     driver.settle(2);
     driver.capture_png(&out_dir.join("21_minimal_live_context_toolbox_zh_light.png")).map_err(|e| e.to_string())?;
+
+    // Live WYSIWYG margin TOC swapped to the Right whitespace margin (scrolled to show active scroll-spy segment).
+    driver.click_at(720.0, 88.0);
+    driver.app_mut().set_markdown_toc_for_automation(true, false);
+    driver.app_mut().scroll_markdown_to_line_for_automation(55);
+    driver.settle(3);
+    driver.capture_png(&out_dir.join("22_minimal_live_toc_right_zh_light.png")).map_err(|e| e.to_string())?;
+
+    // Live WYSIWYG margin TOC collapsed to pure horizontal line-language minimap on the Left margin.
+    driver.app_mut().set_markdown_toc_for_automation(false, true);
+    driver.app_mut().scroll_markdown_to_line_for_automation(55);
+    driver.settle(3);
+    driver.capture_png(&out_dir.join("23_minimal_live_toc_lines_zh_light.png")).map_err(|e| e.to_string())?;
+
+    // 1920x1080 wide-monitor check: TOC anchors cleanly beside the centered prose column (not stuck at far window edges).
+    let readme_wide = PathBuf::from("README.md");
+    let mut wide_driver = UiDriver::new(vec![readme_wide], 1920.0, 1080.0);
+    set_language_pref(LanguagePref::Zh);
+    wide_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
+    wide_driver.app_mut().set_markdown_style_for_automation(MarkdownStylePreset::GitHub);
+    wide_driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, false);
+    wide_driver.app_mut().set_markdown_toc_for_automation(false, false);
+    wide_driver.settle(3);
+    wide_driver.capture_png(&out_dir.join("24_wide_1920_toc_left_zh_light.png")).map_err(|e| e.to_string())?;
+    wide_driver.app_mut().set_markdown_toc_for_automation(true, false);
+    wide_driver.settle(3);
+    wide_driver.capture_png(&out_dir.join("25_wide_1920_toc_right_zh_light.png")).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -501,15 +522,12 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     driver.settle(2);
     driver.capture_png(&dir.join("tour-diff.png")).map_err(|e| e.to_string())?;
 
-    // 5. Multi-Directional Split Workspace (Dark).
+    // 5. Minimal Mode Rust Editor (Light).
     driver.app_mut().close_diff_for_automation();
-    driver.app_mut().split_active_for_automation(SplitDirection::Right);
-    driver.execute_command(Command::SwitchTab { index: 0 });
-    driver.app_mut().split_active_for_automation(SplitDirection::Down);
     driver.execute_command(Command::SwitchTab { index: 1 });
-    driver.app_mut().set_sync_scroll_for_automation(true);
+    driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     driver.settle(2);
-    driver.capture_png(&dir.join("tour-split.png")).map_err(|e| e.to_string())?;
+    driver.capture_png(&dir.join("tour-editor-light.png")).map_err(|e| e.to_string())?;
 
     // 6. Settings -> Appearance (Light, Deep Indigo default accent).
     driver.app_mut().open_settings_for_automation();
@@ -517,36 +535,32 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     driver.capture_png(&dir.join("tour-settings.png")).map_err(|e| e.to_string())?;
 
-    // 7. MarkCraft-in-TextCraft: Antigravity-Grade Split Preview + Alerts + Syntect Code + Outline (Light).
+    // 7. MarkCraft-in-TextCraft: Antigravity-Grade Markdown Split Preview + Alerts + Syntect Code (Light).
     let mut md_driver = UiDriver::new(Vec::new(), 1280.0, 800.0);
     set_language_pref(lang);
     md_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Light, ContrastChoice::Standard);
     let md_sample = if is_zh {
-        "# TextCraft v1.5.0 · 渐进式三模式与矢量工具栏\n\n对标 **Antigravity 视觉美学** 与 *Typora 交互体验*，并配备**可自定义悬浮矢量图标工具栏**与**极简 / 标准 / 工作区**按需加载架构。\n\n> [!TIP]\n> 点击任意复选框即可直接写回源码（支持 `Ctrl+Z` 撤销），可在「设置 -> 工具栏」微调位置、尺寸、配色与功能分组。\n\n## 核心能力一览\n\n- [x] **27 个纯 Rust 矢量图标工具栏**：悬浮胶囊/顶栏停靠、三档尺寸、三套配色、六组功能开关\n- [x] **极简 / 标准 / 工作区三层按需调度**：切出工作区立即释放文件树内存，`.txt` 零负担\n- [x] **Syntect 多语言语法高亮代码卡** + 矢量复制按钮 + 5 种语义 Alerts 卡片\n- [ ] 打开 `.txt` / `.log` 时**零 Markdown 与文件树开销**\n\n## 吞吐实测\n\n| 基准项 | 实测速度 | 架构说明 |\n| :--- | ---: | :--- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n```rust\npub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {\n    if tier != WorkbenchTier::Workspace { self.workspace_tree = None; }\n}\n```\n"
+        "# TextCraft · 极简高性能文本与 Markdown 编辑器\n\n融合 **Antigravity 视觉美学** 与 *Typora 即时编辑体验*，零侧边栏、零 Electron、全工作区禁止 `unsafe`。\n\n> [!TIP]\n> 点击任意复选框即可直接写回源码（支持 `Ctrl+Z` 撤销），右键唤出上下文格式化工具箱。\n\n## 核心能力一览\n\n- [x] **极简无干扰界面**：顶栏标签无缝融入纯白菜单栏，零左右边栏与分屏负担\n- [x] **Typora 级单画布即时编辑**：光标落入自动展开语法符号，离开平滑还原\n- [x] **Syntect 多语言语法高亮代码卡** + 矢量复制按钮 + 5 种语义 Alerts 卡片\n- [ ] 打开 `.txt` / `.log` 时**零 Markdown 运行时开销**\n\n## 吞吐实测\n\n| 基准项 | 实测速度 | 架构说明 |\n| :--- | ---: | :--- |\n| 32 MiB 流式读盘 | `1,489 MiB/s` | 256 KiB 分块直写 Rope |\n| 脏草稿移交 | `6.6 µs` | O(1) Arc 共享后台落盘 |\n\n```rust\npub fn open_minimal_editor() -> &'static str {\n    \"Fast, pure-Rust, zero-bloat editing\"\n}\n```\n"
     } else {
-        "# TextCraft v1.5.0 · Tiered Architecture & Vector Toolbar\n\nAligned with **Antigravity visual craft** and *Typora ergonomics* — now with a **customizable floating vector-icon toolbar** and **Minimal / Standard / Workspace** on-demand tiers.\n\n> [!TIP]\n> Click any task checkbox to write back cleanly (`Ctrl+Z` undoable), or customize toolbar placement, sizing, colors & groups in **Settings -> Toolbar**.\n\n## Capabilities\n\n- [x] **27-icon pure-Rust vector toolbar**: floating pill or docked, 3 sizes, 3 color schemes & 6 group toggles\n- [x] **Minimal / Standard / Workspace tiers**: lazy-allocated subsystems dropped automatically on downgrade\n- [x] **Syntect highlighted code cards** with vector Copy button & 5 GitHub/AGY Alert callouts\n- [ ] **Zero Markdown or File-Tree RAM** when opening `.txt` / `.log` / code files\n\n## Measured Throughput\n\n| Operation | Speed | Architecture |\n| :--- | ---: | :--- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n```rust\npub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {\n    if tier != WorkbenchTier::Workspace { self.workspace_tree = None; }\n}\n```\n"
+        "# TextCraft · Minimal High-Speed Text & Markdown Editor\n\nFusing **Antigravity visual craft** with *Typora live WYSIWYG ergonomics* — zero sidebars, zero Electron, `#![forbid(unsafe_code)]`.\n\n> [!TIP]\n> Click any task checkbox to write back cleanly (`Ctrl+Z` undoable), or right-click for the context formatting toolbox.\n\n## Capabilities\n\n- [x] **Pure Minimal UI**: Win11 Notepad connected tabs, zero permanent sidebars or split clutter\n- [x] **Typora-Grade Live WYSIWYG**: caret-aware token folding with exact 2D cursor hit-testing\n- [x] **Syntect highlighted code cards** with vector Copy button & 5 GitHub/AGY Alert callouts\n- [ ] **Zero Markdown RAM** when opening `.txt` / `.log` / code files\n\n## Measured Throughput\n\n| Operation | Speed | Architecture |\n| :--- | ---: | :--- |\n| 32 MiB Stream Load | `1,489 MiB/s` | 256 KiB chunks into Rope |\n| Dirty Draft Handoff | `6.6 µs` | O(1) Arc clone to async actor |\n\n```rust\npub fn open_minimal_editor() -> &'static str {\n    \"Fast, pure-Rust, zero-bloat editing\"\n}\n```\n"
     };
     md_driver.execute_command(Command::InsertText { char_idx: 0, text: md_sample.to_owned() });
     md_driver.execute_command(Command::SetLanguage { language: "Markdown".to_owned() });
     md_driver.app_mut().set_word_wrap_for_automation(true);
-    md_driver.app_mut().set_preview_and_outline_for_automation(true, true);
+    md_driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Split, false);
     md_driver.settle(3);
-    md_driver.capture_png(&dir.join("tour-preview-outline.png")).map_err(|e| e.to_string())?;
+    md_driver.capture_png(&dir.join("tour-preview.png")).map_err(|e| e.to_string())?;
 
-    // 8. Typora-Style Single-Canvas Live WYSIWYG Mode with Floating Vector Toolbar (Light).
+    // 8. Typora-Style Single-Canvas Live WYSIWYG Mode (Light).
     md_driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, true);
     md_driver.settle(3);
     md_driver.capture_png(&dir.join("tour-markdown-live.png")).map_err(|e| e.to_string())?;
-
-    // 9. Workspace Mode: On-Demand Lazy Folder File Tree + Status Bar Mode Switcher (Dark).
-    let mut ws_driver = UiDriver::new(vec![PathBuf::from("crates/buffer/src/lib.rs"), PathBuf::from("README.md")], 1280.0, 800.0);
-    set_language_pref(lang);
-    ws_driver.set_appearance(ThemeId::parse("craft.pro").ok(), ModeChoice::Dark, ContrastChoice::Standard);
-    ws_driver.execute_command(Command::SwitchTab { index: 0 });
-    ws_driver.app_mut().set_workspace_root_for_automation(PathBuf::from("."));
-    ws_driver.app_mut().set_workbench_tier_for_automation(WorkbenchTier::Workspace);
-    ws_driver.settle(3);
-    ws_driver.capture_png(&dir.join("tour-workspace.png")).map_err(|e| e.to_string())?;
+    if is_zh {
+        // Click directly inside `**Antigravity 视觉美学**` to verify Typora caret-aware token folding live!
+        md_driver.click_at(195.0, 158.0);
+        md_driver.settle(2);
+        md_driver.capture_png(&dir.join("typora-live-active.png")).map_err(|e| e.to_string())?;
+    }
 
     Ok(())
 }

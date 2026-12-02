@@ -3,6 +3,29 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [2.0.0] - 2026-12-02
+
+### Added — Full FigCraft v2.0 UI Alignment, Rich Markdown Suite, Pure-Rust Git Awareness & Atomic Multi-File Refactor
+- **FigCraft Design System UI Overhaul & C2 Split Editor Icon (`palette.rs`, `settings_view/`, `toolbar.rs`, `status_bar.rs`, `notifications.rs`, `live_filter.rs`)**:
+  - **C2 Split Editor Monolith App Icon**: designed natively in FigCraft (`docs/design/TextCraft_Icon_Concepts.figcraft`) with a cool-gray editor gutter + pure-white canvas + Deep Indigo active line & caret, exported cleanly to `.svg`, `.ico`, and `.png` assets.
+  - **Light & Dark Cool-Slate Design Tokens**: unified Light (`#EEF1F6` stage, `#FFFFFF` surface, `#FAFBFD` gutter, `#2B458F` Deep Indigo) and Dark (`#14161A` obsidian stage, `#1D2028` surface, `#181B21` editor, `#6E94F5` accent) semantic palettes while keeping High Contrast mode independent.
+  - **Left-Sidebar Settings Center**: redesigned `Ctrl+,` Settings with a 224px vertical navigation sidebar (embedded search + 3px Indigo active rail), spacious cool-slate right stage with grouped cards & section subtitles, and an integrated Settings footer bar.
+  - **Menu Bar & Status Bar Parity**: upgraded Markdown view controls to a labeled `[Source | Split | Live WYSIWYG]` segmented switcher with Focus toggle, balanced the Status Bar with leading semantic micro-pills + left-aligned document telemetry and trailing lightweight pickers, added 3px semantic left accent rails to floating Toasts, and added a 1-click `Errors Only` preset + Indigo `Extract to Tab` button in Live Filter.
+  - Added complete 5-page **FigCraft UI Design System & Interactive Prototype** (`docs/design/TextCraft_UI_Prototype.figcraft`) and 6-concept Icon Showcase (`docs/design/TextCraft_Icon_Concepts.figcraft`).
+- **Native Pure-Rust Multi-Window & 60–240 Hz Tab Reorder Engine (`multi_window.rs`, `split.rs`)**:
+  - True Chrome/Edge/Win11-Notepad in-process multi-window tear-off & magnetic re-attach sharing one `wgpu` device, font atlas, and `Engine` (<16 ms, zero placeholder box), with automatic Root-window promotion when closing the main window, smooth exponential tab slide animations, and right-edge free overscroll spring-back.
+- **v1.9 Rich Markdown Extensions (`markdown/mermaid.rs`, `slash_menu.rs`, `export_studio.rs`, `engine/export_html.rs`)**:
+  - **Markdown Export Studio**: FigCraft-aligned two-pane split studio with live A4 paper layout preview on the left and configuration panel on the right, supporting both **Pure-Rust PDF 1.7** (`craft-pdf`) and **Zero-CDN Standalone Styled HTML5** with `Antigravity` / `GitHub` / `Academic` presets, auto-TOC, header/footer, and code-wrap toggles.
+  - **Pure-Rust Vector Mermaid Flowchart Renderer**: parses `flowchart LR/TD` & `graph` fences and paints crisp layered vector cards, diamond decisions, smooth cubic Bézier connectors, and arrowheads directly on `egui::Painter` with 1-click source editing (zero WebView).
+  - **GFM Footnotes (`[^1]`) & Live WYSIWYG Slash `/` Block Menu**: styled superscript footnote references and typing `/` in Live WYSIWYG opens an anchored block insertion menu with keyboard filtering and instant snippet insertion.
+- **v2.0 Pure-Rust Git Gutter, Inline Hunk Peek & Ghost Blame (`engine/git.rs`, `git_cache.rs`, `editor_overlays.rs`)**:
+  - Zero-subprocess `.git/HEAD` branch resolution surfaced in the Status Bar (`⎇ main (+A -D)`), non-blocking background `HEAD` baseline loading, and revision-cached line-level diff marks (`Added` / `Modified` / `DeletedBefore`).
+  - Clicking any colored Git gutter bar opens an **Inline Git Hunk Peek** card showing `HEAD` vs current lines with 1-click undoable **Revert Hunk** and **Copy Original**, plus optional active-line **Ghost Git Blame**.
+- **v2.0 Sticky Scroll Scope Headers, Whisper Minimap & Atomic Multi-File Refactor (`editor_overlays.rs`, `engine/refactor.rs`, `refactor_view.rs`)**:
+  - **Sticky Scroll Headers**: freezes up to 2 enclosing `impl` / `fn` / `struct` / `class` / `# Heading` scopes at the top of the viewport with click-to-jump.
+  - **Whisper Code Minimap**: optional right-edge code overview map (off by default in Pure Minimal Mode) with Git/search highlights, translucent indigo viewport lens, and click/drag scrubbing.
+  - **Multi-File Refactor Preview**: `.gitignore`-aware workspace scan with per-file & per-hunk red/green diff checkboxes, `craft-atomic` batch writes, live open-tab refresh, and 1-click byte-exact rollback.
+
 ## [1.8.0] - 2026-12-01
 
 ### Added — Unified Search-Studio Floating-Sheet UI, Pinning Tabs, Minimal Overhaul, In-App Release Notes & Markdown Ergonomics

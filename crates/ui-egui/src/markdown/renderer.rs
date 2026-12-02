@@ -43,8 +43,9 @@ pub enum RenderEvent {
     /// Open an external URL or relative local file path.
     OpenLink(String),
     /// User clicked a rendered block in Live WYSIWYG mode to edit its source lines.
-    /// `click_ratio_pct` (`0..=100`) estimates horizontal/reading progress where the user clicked.
-    ActivateBlock { start_line: usize, end_line: usize, click_ratio_pct: u8 },
+    /// `rendered_char_idx` is the exact 2D character index from `Galley::cursor_from_pos` when available;
+    /// `click_ratio_pct` (`0..=100`) is the horizontal fallback for non-galley blocks.
+    ActivateBlock { start_line: usize, end_line: usize, rendered_char_idx: Option<usize>, click_ratio_pct: u8 },
 }
 
 enum ImageSlot {
@@ -428,6 +429,8 @@ pub struct BlockRenderCtx<'a> {
     pub copied_block: Option<(usize, Instant)>,
     pub click_to_edit: bool,
     pub dimmed: bool,
+    /// Exact visual character index captured from `Galley::cursor_from_pos` on a Live WYSIWYG click.
+    pub clicked_char_idx: Option<usize>,
 }
 
 /// Renders a single [`MdNode`] using the active [`MarkdownStylePreset`] and collects interactive [`RenderEvent`]s.
@@ -435,6 +438,7 @@ pub fn render_md_node(ui: &mut Ui, block_idx: usize, node: &MdNode, rctx: &mut B
     if matches!(node.kind, MdBlockKind::HtmlComment) {
         return;
     }
+    rctx.clicked_char_idx = None;
     let start_pos = ui.cursor().min;
     match &node.kind {
         MdBlockKind::Frontmatter(fields) => render_frontmatter(ui, fields, rctx),
@@ -445,7 +449,24 @@ pub fn render_md_node(ui: &mut Ui, block_idx: usize, node: &MdNode, rctx: &mut B
             render_image(ui, &spec, rctx, events);
         }
         MdBlockKind::BadgeRow(badges) => render_badge_row(ui, badges, rctx, events),
-        MdBlockKind::CodeBlock { lang, code } => render_code_block(ui, block_idx, lang, code, rctx, events),
+        MdBlockKind::CodeBlock { lang, code } => {
+            if lang.eq_ignore_ascii_case("mermaid")
+                && let Some(diagram) = super::mermaid::parse_mermaid_flowchart(code)
+            {
+                let edit_clicked = super::mermaid::show_mermaid_card(ui, &diagram, rctx.content_w, rctx.palette);
+                ui.add_space(10.0);
+                if edit_clicked && rctx.click_to_edit {
+                    events.push(RenderEvent::ActivateBlock {
+                        start_line: node.start_line,
+                        end_line: node.end_line,
+                        rendered_char_idx: None,
+                        click_ratio_pct: 0,
+                    });
+                }
+            } else {
+                render_code_block(ui, block_idx, lang, code, rctx, events);
+            }
+        }
         MdBlockKind::MathBlock(formula) => render_math_block(ui, formula, rctx),
         MdBlockKind::Quote(lines) => render_quote(ui, block_idx, lines, rctx, events),
         MdBlockKind::Alert { kind, lines } => render_alert(ui, block_idx, *kind, lines, rctx, events),
@@ -464,31 +485,21 @@ pub fn render_md_node(ui: &mut Ui, block_idx: usize, node: &MdNode, rctx: &mut B
     if rctx.click_to_edit && end_y > start_pos.y {
         let hit_rect = Rect::from_min_max(start_pos, Pos2::new(start_pos.x + rctx.content_w, end_y));
         let resp = ui.interact(hit_rect, ui.make_persistent_id(("md_live_blk", block_idx, node.start_line)), Sense::click());
-        if resp.hovered() {
+        if resp.hovered() && !ui.ctx().input(|i| i.modifiers.command) {
+            // Typora-grade calm paper: show I-beam cursor only — zero jarring hover boxes or left bars.
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-            let tint = Color32::from_rgba_unmultiplied(
-                rctx.palette.accent_solid.r(),
-                rctx.palette.accent_solid.g(),
-                rctx.palette.accent_solid.b(),
-                if rctx.palette.is_dark { 14 } else { 8 },
-            );
-            ui.painter().rect_filled(hit_rect.expand2(Vec2::new(8.0, 2.0)), 6.0, tint);
-            let bar = Rect::from_min_max(
-                Pos2::new(hit_rect.min.x - 10.0, hit_rect.min.y + 3.0),
-                Pos2::new(hit_rect.min.x - 8.0, (hit_rect.max.y - 6.0).max(hit_rect.min.y + 8.0)),
-            );
-            ui.painter().rect_filled(
-                bar,
-                1.0,
-                Color32::from_rgba_unmultiplied(rctx.palette.accent_solid.r(), rctx.palette.accent_solid.g(), rctx.palette.accent_solid.b(), 110),
-            );
         }
         if resp.clicked() && events.is_empty() {
             let click_ratio_pct = ui
                 .ctx()
                 .pointer_interact_pos()
                 .map_or(100, |p| (((p.x - hit_rect.min.x) / hit_rect.width().max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8);
-            events.push(RenderEvent::ActivateBlock { start_line: node.start_line, end_line: node.end_line, click_ratio_pct });
+            events.push(RenderEvent::ActivateBlock {
+                start_line: node.start_line,
+                end_line: node.end_line,
+                rendered_char_idx: rctx.clicked_char_idx.take(),
+                click_ratio_pct,
+            });
         }
     }
 }
@@ -569,12 +580,13 @@ fn render_paragraph(ui: &mut Ui, block_idx: usize, text: &str, rctx: &mut BlockR
     ui.add_space(if rctx.style == MarkdownStylePreset::MinimalProse { 13.0 } else { 10.0 });
 }
 
-fn render_inline_label(ui: &mut Ui, galley: Arc<Galley>, links: &[LinkRange], rctx: &BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
+fn render_inline_label(ui: &mut Ui, galley: Arc<Galley>, links: &[LinkRange], rctx: &mut BlockRenderCtx<'_>, events: &mut Vec<RenderEvent>) {
     let alloc_w = match rctx.text_align {
         HtmlAlign::Left => galley.size().x,
         HtmlAlign::Center | HtmlAlign::Right => rctx.content_w.max(galley.size().x),
     };
-    let clickable = !links.is_empty() && !rctx.click_to_edit;
+    let ctrl_held = ui.ctx().input(|i| i.modifiers.command);
+    let clickable = !links.is_empty() && (!rctx.click_to_edit || ctrl_held);
     let sense = if clickable { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(alloc_w, galley.size().y), sense);
     let galley_origin = match rctx.text_align {
@@ -596,6 +608,14 @@ fn render_inline_label(ui: &mut Ui, galley: Arc<Galley>, links: &[LinkRange], rc
         if resp.clicked() {
             events.push(RenderEvent::OpenLink(url.to_owned()));
         }
+    } else if rctx.click_to_edit
+        && rctx.clicked_char_idx.is_none()
+        && ui.ctx().input(|i| i.pointer.primary_clicked())
+        && let Some(ptr) = ui.ctx().pointer_interact_pos()
+        && rect.expand2(Vec2::new(16.0, 4.0)).contains(ptr)
+    {
+        let idx = galley.cursor_from_pos(ptr - galley_origin).index.0;
+        rctx.clicked_char_idx = Some(idx);
     }
 }
 

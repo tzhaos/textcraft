@@ -72,6 +72,23 @@ fn scan_rust_dir(dir: &Path, ok: &mut bool) {
     }
 }
 
+fn has_cargo_nextest() -> bool {
+    Command::new("cargo")
+        .args(["nextest", "--version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn run_workspace_tests() -> bool {
+    if has_cargo_nextest() {
+        run("cargo", &["nextest", "run", "--workspace"]) && run("cargo", &["test", "--workspace", "--doc"])
+    } else {
+        run("cargo", &["test", "--workspace"])
+    }
+}
+
 fn run_audit() -> bool {
     eprintln!(">>> xtask audit (governance files & clean-room/safety patterns)");
     let mut ok = check_governance_files();
@@ -94,15 +111,15 @@ fn main() -> ExitCode {
             if !run_audit() {
                 return ExitCode::FAILURE;
             }
-            let steps: &[(&str, &[&str])] = &[
-                ("cargo", &["fmt", "--all", "--", "--check"]),
-                ("cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
-                ("cargo", &["test", "--workspace"]),
-            ];
+            let steps: &[(&str, &[&str])] =
+                &[("cargo", &["fmt", "--all", "--", "--check"]), ("cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])];
             for (prog, args) in steps {
                 if !run(prog, args) {
                     return ExitCode::FAILURE;
                 }
+            }
+            if !run_workspace_tests() {
+                return ExitCode::FAILURE;
             }
             ExitCode::SUCCESS
         }
@@ -134,6 +151,17 @@ fn main() -> ExitCode {
             if icon::run_icon_build() {
                 ExitCode::SUCCESS
             } else {
+                ExitCode::FAILURE
+            }
+        }
+        "icon-preview" => {
+            let svg = std::env::args().nth(2).unwrap_or_default();
+            let png = std::env::args().nth(3).unwrap_or_default();
+            let sheet = std::env::args().nth(4).unwrap_or_default();
+            if !svg.is_empty() && !png.is_empty() && !sheet.is_empty() && icon::run_icon_preview(&svg, &png, &sheet) {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("usage: cargo xtask icon-preview <in.svg> <out_256.png> <out_sheet.png>");
                 ExitCode::FAILURE
             }
         }

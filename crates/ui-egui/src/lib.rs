@@ -16,18 +16,21 @@ pub mod diff_view;
 pub mod display;
 pub mod dock;
 pub mod dropdown;
+pub mod editor_overlays;
 pub mod editor_view;
 pub mod fonts;
+pub mod git_cache;
 pub mod i18n;
 pub mod icons;
 pub mod live_filter;
 pub mod markdown;
 pub mod menu_bar;
+pub mod multi_window;
 pub mod notifications;
-pub mod outline_view;
 pub mod palette;
 pub mod panels;
 pub mod quick_switcher;
+pub mod refactor_view;
 pub mod settings_view;
 pub mod shortcuts;
 pub mod single_instance;
@@ -40,7 +43,6 @@ pub mod ui_kit;
 pub mod updater;
 pub mod watcher;
 pub mod workers;
-pub mod workspace_tree;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -75,13 +77,11 @@ use crate::context_menus::reveal_in_file_explorer;
 use crate::diagnostics::{DiagnosticEntry, DiagnosticLog, LogCategory};
 use crate::diff_view::DiffSession;
 use crate::display::{DisplayTelemetry, UiScalePref};
-use crate::dock::{DockRuntimeState, reveal_panel, toggle_panel};
 use crate::editor_view::EditorConfig;
 use crate::i18n::tr;
 use crate::live_filter::LiveFilterState;
 use crate::markdown::{MarkdownViewMode, MarkdownWorkbench};
 use crate::notifications::{NotificationActionId, NotificationCenter};
-use crate::outline_view::OutlinePanelState;
 use crate::palette::EditorPalette;
 use crate::panels::{
     FindInFilesState, FindReplaceState, GoToLineState, SearchCompareContext, SearchStudioTab, UnsavedCloseDecision, show_find_replace_overlay,
@@ -91,17 +91,15 @@ use crate::quick_switcher::{QuickSwitchAction, QuickSwitcherState, show_quick_sw
 use crate::settings_view::{SETTINGS_DOC_ID, SettingsSection, accent_rgb_for_preset, accent_rgba_for_preset};
 use crate::shortcuts::KeymapConfig;
 use crate::single_instance::SingleInstanceServer;
-use crate::split::{PaneId, SplitDirection, SplitWorkspace};
+use crate::split::{PaneId, SplitWorkspace};
 use crate::status_bar::notification_bell_rect;
 use crate::storage::{
-    AppPreferences, AsyncPersistenceActor, DockPanelId, DockPanelMode, PersistedSettings, SuiteThemeBridge, ToolbarConfig, WorkbenchTier,
-    default_file_state_path, default_macro_path, default_session_path, default_settings_path, load_persisted_settings,
-    load_persisted_settings_with_recovery, record_recent_file,
+    AppPreferences, AsyncPersistenceActor, PersistedSettings, SuiteThemeBridge, default_file_state_path, default_macro_path, default_session_path,
+    default_settings_path, load_persisted_settings, load_persisted_settings_with_recovery, record_recent_file,
 };
 use crate::updater::{AppUpdater, UpdatePrefs};
 use crate::watcher::FileWatcher;
 use crate::workers::BackgroundWorkers;
-use crate::workspace_tree::WorkspaceTreeState;
 
 /// Default reverse-DNS bundle identifier for TextCraft (Community Craft App convention).
 pub const APP_ID: &str = "io.github.tzhaos.textcraft";
@@ -133,9 +131,9 @@ pub struct LaunchOptions {
 
 pub(crate) enum DialogReply {
     OpenFiles(Vec<PathBuf>),
-    OpenFolder(PathBuf),
     SaveAs(PathBuf),
     ExportPdf(PathBuf),
+    ExportHtml { path: PathBuf, opts: textcraft_engine::export_html::HtmlExportOptions },
     PickSearchFolder(PathBuf),
     CompareWithFile(PathBuf),
 }
@@ -209,6 +207,9 @@ fn clamp_wgpu_setup_device_limits(wgpu_setup: &mut eframe::egui_wgpu::WgpuSetup)
 pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
     let spec = app_spec();
     let mut native = craft_ui::shell::app::native_options(&spec);
+    if native.viewport.position.is_none() {
+        native.centered = true;
+    }
     let startup_prefs = if launch.no_session {
         AppPreferences::default()
     } else {
@@ -218,8 +219,9 @@ pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
     clamp_wgpu_setup_device_limits(&mut native.wgpu_options.wgpu_setup);
     let display_telemetry = DisplayTelemetry::new();
     native.viewport_hooks = Some(display_telemetry.hook());
-    if let Some(icon) = app_icon::decode_embedded_icon() {
-        native.viewport = native.viewport.with_icon(Arc::new(icon));
+    let shared_icon = app_icon::decode_embedded_icon().map(Arc::new);
+    if let Some(icon) = shared_icon.as_ref() {
+        native.viewport = native.viewport.with_icon(Arc::clone(icon));
     }
     let title = spec.app_id.clone();
     eframe::run_native(
@@ -240,6 +242,7 @@ pub fn run_native_app(launch: LaunchOptions) -> Result<(), String> {
             craft_ui::shell::embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
             let mut app = TextCraftApp::open_with_options(launch);
             app.display = display_telemetry;
+            app.cached_app_icon = shared_icon;
             Ok(Box::new(NativeShellDriver { app }))
         }),
     )
@@ -289,6 +292,17 @@ pub struct TextCraftApp {
     pub(crate) settings_dirty: bool,
     pub(crate) recent_files: Vec<PathBuf>,
     pub(crate) ipc_server: Option<SingleInstanceServer>,
+    pub(crate) detached_windows: Vec<multi_window::DetachedWindow>,
+    pub(crate) next_detached_id: u64,
+    pub(crate) live_tab_drag: Option<multi_window::LiveTabDrag>,
+    pub(crate) root_screen_rect: Option<egui::Rect>,
+    pub(crate) root_tab_bar_screen_rect: Option<egui::Rect>,
+    pub(crate) root_tab_screen_rects: Vec<(DocumentId, egui::Rect)>,
+    pub(crate) root_primary_down: bool,
+    pub(crate) root_parked_capture: bool,
+    pub(crate) pending_root_geometry: Option<(egui::Pos2, egui::Vec2)>,
+    pub(crate) cached_app_icon: Option<Arc<egui::IconData>>,
+    pub(crate) focused_window: multi_window::WindowSlot,
     pub(crate) diagnostics: DiagnosticLog,
     pub(crate) settings_section: SettingsSection,
     pub(crate) font_family: String,
@@ -304,21 +318,22 @@ pub struct TextCraftApp {
     pub(crate) workers: BackgroundWorkers,
     pub(crate) updater: AppUpdater,
     pub(crate) live_filter: LiveFilterState,
-    /// Lazily-allocated Single-File Document Outline (`None` in `Minimal` tier or when closed).
-    pub(crate) outline: Option<Box<OutlinePanelState>>,
     /// Lazily-allocated MarkCraft Markdown subsystem (`None` until a Markdown document is opened).
     pub(crate) markdown: Option<Box<MarkdownWorkbench>>,
-    /// Lazily-allocated single-level Workspace File Tree (`None` unless in `Workspace` tier).
-    pub(crate) workspace_tree: Option<Box<WorkspaceTreeState>>,
     pub(crate) quick_switcher: QuickSwitcherState,
     pub(crate) mru_tabs: Vec<DocumentId>,
     pub(crate) zoom_wheel_accum: f32,
     /// User-resizable left/right split ratio for Markdown Split Preview (`0.22..=0.78`, default `0.50`).
     pub(crate) md_split_ratio: f32,
     /// Ephemeral Visual Studio 4-edge dock drag / auto-hide flyout runtime state.
-    pub(crate) dock_runtime: DockRuntimeState,
     /// Dirty-check guards preventing redundant per-frame display/font/accent/warmup work.
     pub(crate) frame_init: FrameInitCache,
+    /// Non-blocking v2.0 Git branch, gutter diff, and inline blame cache.
+    pub(crate) git_cache: git_cache::GitWorkspaceCache,
+    /// v1.9 Styled Markdown Export Studio modal state.
+    pub(crate) export_studio: markdown::export_studio::MarkdownExportStudioState,
+    /// v2.0 Project-Wide Multi-File Refactor & Atomic Replace Preview overlay state.
+    pub(crate) refactor_preview: refactor_view::MultiFileRefactorState,
 }
 
 impl TextCraftApp {
@@ -331,13 +346,14 @@ impl TextCraftApp {
         env.values.set(DocumentTabLook::Semibold);
         env.values.set(TabCloseLook::Glyph);
         env.values.set(PushButtonLook::Filled);
+        let is_detached_window = options.no_session || options.new_window;
         let suite_theme = SuiteThemeBridge::open(options.no_session);
         suite_theme.apply_to_env(&mut env);
 
         let settings_path = if options.no_session { None } else { default_settings_path() };
-        let session_path = if options.no_session { None } else { default_session_path() };
-        let file_state_path = if options.no_session { None } else { default_file_state_path() };
-        let macro_path = if options.no_session { None } else { default_macro_path() };
+        let session_path = if is_detached_window { None } else { default_session_path() };
+        let file_state_path = if is_detached_window { None } else { default_file_state_path() };
+        let macro_path = if is_detached_window { None } else { default_macro_path() };
         let mut macro_recorder = MacroRecorder::default();
         if let Some(ref p) = macro_path {
             macro_recorder.load_last_macro(p);
@@ -418,23 +434,12 @@ impl TextCraftApp {
             let _ = engine.execute(Command::CloseTab { index: 0 });
         }
 
-        let ipc_server = if options.no_session || options.new_window { None } else { SingleInstanceServer::start_default() };
+        let ipc_server = if is_detached_window { None } else { SingleInstanceServer::start_default() };
         let initial_tabs: Vec<DocumentId> = engine.documents().iter().map(|d| d.id).collect();
         let initial_doc = engine.active_document().map_or(DocumentId(1), |d| d.id);
-        let mut split = SplitWorkspace::new(initial_tabs, initial_doc);
-        split.sync_scroll = prefs.sync_scroll;
-        split.drag_to_split = prefs.drag_to_split;
+        let split = SplitWorkspace::new(initial_tabs, initial_doc);
         let now = Instant::now();
-        let disable_auto_update = options.no_session || options.managed_by.is_some() || !prefs.auto_check_updates;
-        let workspace_tree = if prefs.workbench_tier == WorkbenchTier::Workspace {
-            let mut tree = Box::new(WorkspaceTreeState::default());
-            if let Some(root) = prefs.last_workspace_root.clone().filter(|p| p.is_dir()) {
-                tree.set_root(root);
-            }
-            Some(tree)
-        } else {
-            None
-        };
+        let disable_auto_update = is_detached_window || options.managed_by.is_some() || !prefs.auto_check_updates;
         let md_split_ratio = f32::from(prefs.md_split_ratio_permille.clamp(220, 780)) / 1000.0;
         let mut updater = AppUpdater::new(disable_auto_update);
         updater.set_prefs(UpdatePrefs {
@@ -474,6 +479,17 @@ impl TextCraftApp {
             settings_dirty: opened_cli_files,
             recent_files,
             ipc_server,
+            detached_windows: Vec::new(),
+            next_detached_id: 1,
+            live_tab_drag: None,
+            root_screen_rect: None,
+            root_tab_bar_screen_rect: None,
+            root_tab_screen_rects: Vec::new(),
+            root_primary_down: false,
+            root_parked_capture: false,
+            pending_root_geometry: None,
+            cached_app_icon: None,
+            focused_window: multi_window::WindowSlot::Root,
             diagnostics: DiagnosticLog::default(),
             settings_section: SettingsSection::default(),
             font_family,
@@ -489,15 +505,51 @@ impl TextCraftApp {
             workers: BackgroundWorkers::default(),
             updater,
             live_filter: LiveFilterState::default(),
-            outline: None,
             markdown: None,
-            workspace_tree,
             quick_switcher: QuickSwitcherState::default(),
             mru_tabs: vec![initial_doc],
             zoom_wheel_accum: 0.0,
             md_split_ratio,
-            dock_runtime: DockRuntimeState::default(),
             frame_init: FrameInitCache::default(),
+            git_cache: git_cache::GitWorkspaceCache::default(),
+            export_studio: markdown::export_studio::MarkdownExportStudioState::default(),
+            refactor_preview: refactor_view::MultiFileRefactorState::default(),
+        }
+    }
+
+    pub(crate) fn show_tool_modals(&mut self, ctx: &egui::Context, palette: &EditorPalette) {
+        if self.export_studio.open {
+            let (doc_title, words, headings) = self.engine.active_document().map_or_else(
+                || (String::from("Untitled"), 0usize, 0usize),
+                |d| {
+                    let s = crate::markdown::parser::compute_markdown_stats(&d.buffer.text());
+                    let h = textcraft_engine::outline::extract_outline(&d.buffer, &d.syntax_name, &d.title, 200).len();
+                    (d.title.clone(), s.words, h)
+                },
+            );
+            if let Some(ev) = markdown::export_studio::show_markdown_export_studio(ctx, &mut self.export_studio, &doc_title, words, headings, palette)
+            {
+                match ev {
+                    markdown::export_studio::ExportStudioEvent::ExportPdf => self.spawn_export_pdf_dialog(ctx),
+                    markdown::export_studio::ExportStudioEvent::ExportHtml(opts) => self.spawn_export_html_dialog(ctx, opts),
+                }
+            }
+        }
+        if self.refactor_preview.open
+            && let Some(refactor_view::RefactorViewEvent::FilesUpdated { paths, summary }) =
+                refactor_view::show_refactor_preview_overlay(ctx, &mut self.refactor_preview, palette)
+        {
+            self.status_note = summary.clone();
+            self.notifications.push_success(tr("Multi-File Refactor"), summary);
+            for updated_path in paths {
+                if let Some(idx) = self.engine.documents().iter().position(|d| d.path.as_deref() == Some(updated_path.as_path())) {
+                    let enc = self.engine.documents()[idx].encoding;
+                    let doc_id = self.engine.documents()[idx].id;
+                    let _ = self.engine.execute(Command::SwitchTab { index: idx });
+                    self.run_command(Command::ReopenWithEncoding { encoding: enc });
+                    self.git_cache.invalidate(doc_id);
+                }
+            }
         }
     }
 
@@ -509,12 +561,23 @@ impl TextCraftApp {
         });
     }
 
+    pub(crate) fn ensure_markdown_workbench(&mut self) -> &mut MarkdownWorkbench {
+        let side_right = self.prefs.md_toc_side_right;
+        let collapsed = self.prefs.md_toc_collapsed;
+        self.markdown.get_or_insert_with(|| {
+            let mut wb = MarkdownWorkbench::default();
+            wb.toc.side_right = side_right;
+            wb.toc.collapsed = collapsed;
+            Box::new(wb)
+        })
+    }
+
     pub(crate) fn open_release_notes_tab(&mut self, version: &str, notes: &str, html_url: &str) {
         let title = format!("TextCraft {version} — Release Notes.md");
         if let Some(existing_id) = self.engine.documents().iter().find(|d| d.path.is_none() && d.title == title).map(|d| d.id) {
             self.split.open_doc_in_active_pane(existing_id, true);
             self.sync_engine_to_doc(existing_id);
-            let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            let md = self.ensure_markdown_workbench();
             md.set_mode_for(existing_id, MarkdownViewMode::Live);
             return;
         }
@@ -522,43 +585,8 @@ impl TextCraftApp {
         let doc_id = self.engine.open_virtual_document(title, &body, "Markdown", true);
         self.split.open_doc_in_active_pane(doc_id, true);
         self.sync_engine_to_doc(doc_id);
-        let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+        let md = self.ensure_markdown_workbench();
         md.set_mode_for(doc_id, MarkdownViewMode::Live);
-    }
-
-    pub(crate) fn is_dock_panel_visible(&self, panel: DockPanelId) -> bool {
-        if self.prefs.workbench_tier == WorkbenchTier::Minimal {
-            return false;
-        }
-        let Some(st) = self.prefs.dock.panels.iter().find(|p| p.id == panel) else {
-            return false;
-        };
-        match st.mode {
-            DockPanelMode::Floating => st.float_open,
-            DockPanelMode::AutoHide => self.dock_runtime.flyout == Some((st.edge, panel)),
-            DockPanelMode::Docked => self.prefs.dock.active_on(st.edge) == Some(panel),
-        }
-    }
-
-    pub(crate) fn active_markdown_mode(&self) -> MarkdownViewMode {
-        if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
-            return MarkdownViewMode::Source;
-        }
-        let Some(doc) = self.engine.active_document() else {
-            return MarkdownViewMode::Source;
-        };
-        let mode = self.markdown.as_deref().map_or(MarkdownViewMode::Source, |m| m.mode_for(doc.id));
-        if self.prefs.workbench_tier == WorkbenchTier::Minimal && mode == MarkdownViewMode::Split { MarkdownViewMode::Live } else { mode }
-    }
-
-    pub(crate) fn active_has_markdown_controls(&self) -> bool {
-        if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
-            return false;
-        }
-        let Some(doc) = self.engine.active_document() else {
-            return false;
-        };
-        self.markdown.as_deref().map_or_else(|| MarkdownWorkbench::is_markdown_doc(doc), |m| m.has_controls_for(doc))
     }
 
     /// Returns a snapshot of the current [`RootEnv`] for automation drivers.
@@ -579,21 +607,10 @@ impl TextCraftApp {
         self.engine.documents().len()
     }
 
-    /// Returns the number of open split panes.
+    /// Returns the number of active viewports (`1` in minimal single-pane mode).
     #[must_use]
     pub fn pane_count(&self) -> usize {
         self.split.pane_count()
-    }
-
-    /// Splits the active pane in `dir` for automated visual testing.
-    pub fn split_active_for_automation(&mut self, dir: SplitDirection) {
-        self.split_pane_in_direction(self.split.active_pane(), dir);
-    }
-
-    /// Toggles synchronized scrolling across split panes for automated testing.
-    pub fn set_sync_scroll_for_automation(&mut self, enabled: bool) {
-        self.split.sync_scroll = enabled;
-        self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={enabled}"));
     }
 
     /// Opens the built-in Side-by-Side Diff viewer for automated visual testing.
@@ -694,47 +711,22 @@ impl TextCraftApp {
         self.diagnostics.record(LogCategory::UiAction, "find.close", "closed");
     }
 
-    /// Toggles Markdown Split Preview and Single-File Outline panes during headless screenshot automation.
-    pub fn set_preview_and_outline_for_automation(&mut self, preview: bool, outline: bool) {
-        if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
-            if preview {
-                let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                md.set_mode_for(doc_id, MarkdownViewMode::Split);
-            } else if let Some(md) = self.markdown.as_mut() {
-                md.set_mode_for(doc_id, MarkdownViewMode::Source);
-            }
-        }
-        if outline {
-            reveal_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Outline);
-        } else if self.is_dock_panel_visible(DockPanelId::Outline) {
-            toggle_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Outline);
-        }
-    }
-
     /// Switches Markdown mode (`Source`, `Split`, `Live`) during headless screenshot automation.
     pub fn set_markdown_mode_for_automation(&mut self, mode: MarkdownViewMode, focus_mode: bool) {
         if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
-            let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
+            let md = self.ensure_markdown_workbench();
             md.set_mode_for(doc_id, mode);
             md.focus_mode = focus_mode;
         }
     }
 
-    /// Switches the progressive on-demand workbench tier during headless screenshot automation.
-    pub fn set_workbench_tier_for_automation(&mut self, tier: WorkbenchTier) {
-        self.set_workbench_tier(tier);
-    }
-
-    /// Opens a Workspace File Tree root directory during headless screenshot automation.
-    pub fn set_workspace_root_for_automation(&mut self, root: PathBuf) {
-        self.set_workbench_tier(WorkbenchTier::Workspace);
-        let tree = self.workspace_tree.get_or_insert_with(|| Box::new(WorkspaceTreeState::default()));
-        tree.set_root(root);
-    }
-
-    /// Applies a custom [`ToolbarConfig`] during headless screenshot automation.
-    pub fn set_toolbar_config_for_automation(&mut self, cfg: ToolbarConfig) {
-        self.prefs.toolbar = cfg;
+    /// Configures the Live WYSIWYG margin TOC position (`left`/`right`) and collapsed line-minimap state for automation.
+    pub fn set_markdown_toc_for_automation(&mut self, side_right: bool, collapsed: bool) {
+        self.prefs.md_toc_side_right = side_right;
+        self.prefs.md_toc_collapsed = collapsed;
+        let md = self.ensure_markdown_workbench();
+        md.toc.side_right = side_right;
+        md.toc.collapsed = collapsed;
     }
 
     /// Selects the active [`MarkdownStylePreset`] during headless screenshot automation.
@@ -744,8 +736,10 @@ impl TextCraftApp {
 
     /// Requests the active Markdown Split/Live view to scroll to `target_line` during automation.
     pub fn scroll_markdown_to_line_for_automation(&mut self, target_line: usize) {
-        if let Some(md) = self.markdown.as_mut() {
-            md.scroll_to_line(target_line);
+        if let Some(doc_id) = self.engine.active_document().map(|d| d.id)
+            && let Some(md) = self.markdown.as_mut()
+        {
+            md.scroll_to_line(doc_id, target_line);
         }
     }
 
@@ -756,53 +750,6 @@ impl TextCraftApp {
         }
     }
 
-    /// Switches the progressive on-demand workbench tier, lazily allocating or dropping subsystems.
-    pub fn set_workbench_tier(&mut self, tier: WorkbenchTier) {
-        self.prefs.workbench_tier = tier;
-        self.settings_dirty = true;
-        match tier {
-            WorkbenchTier::Minimal => {
-                self.workspace_tree = None;
-                self.outline = None;
-                if let Some(md) = self.markdown.as_mut() {
-                    md.demote_splits_to_live();
-                }
-                if self.split.is_split()
-                    && let Some(active_id) = self.engine.active_document().map(|d| d.id)
-                {
-                    let all_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
-                    self.split.reset_single(&all_ids, active_id);
-                }
-            }
-            WorkbenchTier::Standard => {
-                self.workspace_tree = None;
-            }
-            WorkbenchTier::Workspace => {
-                let tree = self.workspace_tree.get_or_insert_with(|| Box::new(WorkspaceTreeState::default()));
-                if tree.root.is_none() {
-                    let seed = self.prefs.last_workspace_root.clone().filter(|p| p.is_dir()).or_else(|| {
-                        self.engine.active_document().and_then(|d| d.path.as_deref()).and_then(std::path::Path::parent).map(PathBuf::from)
-                    });
-                    if let Some(dir) = seed {
-                        tree.set_root(dir);
-                    }
-                }
-                reveal_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Explorer);
-            }
-        }
-        self.status_note.clear();
-        self.diagnostics.record(LogCategory::UiAction, "workbench.tier", format!("{tier:?}"));
-    }
-
-    pub(crate) fn toggle_outline(&mut self) {
-        if self.prefs.workbench_tier == WorkbenchTier::Minimal {
-            self.status_note = tr("Switch to Standard or Workspace mode for Document Outline").to_owned();
-            return;
-        }
-        toggle_panel(&mut self.prefs.dock, &mut self.dock_runtime, DockPanelId::Outline);
-        self.settings_dirty = true;
-    }
-
     /// Convenience constructor opening `initial_files` with default session persistence enabled.
     #[must_use]
     pub fn open(initial_files: Vec<PathBuf>) -> Self {
@@ -811,11 +758,8 @@ impl TextCraftApp {
     }
 
     pub(crate) fn window_title(&self) -> String {
-        match self.engine.active_document() {
-            Some(doc) if doc.is_dirty() => format!("• {} — {APP_TITLE}", doc.title),
-            Some(doc) => format!("{} — {APP_TITLE}", doc.title),
-            None => APP_TITLE.to_owned(),
-        }
+        let active_doc = self.split.active_doc_id().and_then(|id| self.engine.documents().iter().find(|d| d.id == id));
+        multi_window::format_window_title(active_doc.or_else(|| self.engine.active_document()))
     }
 
     pub(crate) fn doc_index(&self, id: DocumentId) -> Option<usize> {
@@ -934,16 +878,19 @@ impl TextCraftApp {
                     let _ = self.engine.execute(Command::SetEncoding { encoding: self.prefs.default_encoding.resolve() });
                 }
                 if mutates_tab_list && let Some(active_id) = self.engine.active_document().map(|d| d.id) {
-                    let valid_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
-                    self.split.reconcile_documents(&valid_ids, active_id);
+                    self.reconcile_all_windows(active_id);
                 }
-                if updates_active_pane && let Some(active_id) = self.engine.active_document().map(|d| d.id) {
-                    self.split.open_doc_in_active_pane(active_id, true);
+                if updates_active_pane
+                    && let Some(active_id) = self.engine.active_document().map(|d| d.id)
+                    && (self.focused_workspace().contains_doc(active_id)
+                        || (!self.detached_windows.iter().any(|w| w.split.contains_doc(active_id)) && !self.split.contains_doc(active_id)))
+                {
+                    self.focused_workspace_mut().open_doc_in_active_pane(active_id, true);
                 }
                 if is_jump_bookmark
                     && let Some(doc) = self.engine.active_document()
                     && let Ok(pos) = doc.buffer.char_to_position(doc.buffer.selections().primary().head)
-                    && let Some(editor) = self.split.active_editor_mut()
+                    && let Some(editor) = self.focused_workspace_mut().active_editor_mut()
                 {
                     editor.pending_scroll_line = Some(pos.line);
                 }
@@ -1002,6 +949,9 @@ impl ShellApp for TextCraftApp {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
+        if self.close_root_and_promote_detached() {
+            return CloseDecision::Hold;
+        }
         self.flush_persistence_on_exit();
         self.updater.on_exit();
         CloseDecision::Close
@@ -1009,6 +959,11 @@ impl ShellApp for TextCraftApp {
 
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if let Some((pos, size)) = self.pending_root_geometry.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         let display_snap = self.display.update(&ctx, self.prefs.ui_scale.zoom_factor());
         let display_sig = (self.prefs.ui_scale, self.prefs.pixel_sharp_rendering, display_snap.effective_ppp.to_bits());
         if self.frame_init.last_display_sig != Some(display_sig) || display_snap.dpi_changed {
@@ -1035,9 +990,22 @@ impl ShellApp for TextCraftApp {
         self.poll_find_in_files();
         self.poll_external_changes();
         self.handle_dropped_files(&ctx);
-        self.handle_global_shortcuts(&ctx);
 
-        let is_focused = ctx.input(|i| i.focused);
+        let (is_focused, root_primary_down, root_vp_rect) =
+            ctx.input(|i| (i.focused, i.pointer.primary_down(), i.viewport().inner_rect.or(i.viewport().outer_rect)));
+        self.root_primary_down = root_primary_down;
+        if !self.root_parked_capture {
+            self.root_screen_rect = root_vp_rect;
+        }
+        if is_focused && !self.root_parked_capture {
+            self.focused_window = multi_window::WindowSlot::Root;
+            if let Some(root_doc) = self.split.active_doc_id()
+                && root_doc != SETTINGS_DOC_ID
+            {
+                self.sync_engine_to_doc(root_doc);
+            }
+            self.handle_global_shortcuts(&ctx);
+        }
         if self.prefs.auto_save_on_focus_loss
             && self.was_focused
             && !is_focused
@@ -1057,50 +1025,17 @@ impl ShellApp for TextCraftApp {
             .body(workbench_body)
             .show(ui, self);
 
-        // Paint ONE continuous Search-Studio 12px rounded perimeter around the unified master sheet
-        // (top Tab Bar + below-tabs Menu Bar + flush extended sidebars/editor + integrated footer)
-        // and clean up AppShell's legacy TitleBar divider seam on the outer stage margins.
+        // Fuse the pure-white Active Tab seamlessly into the pure-white Menu Bar (Win11 Notepad style),
+        // with smooth concave bottom-left and bottom-right inverted-fillet corners (0px seam at any DPI).
         let body_rect = shell_out.regions.body;
         if body_rect.is_positive() {
             let stage_palette = EditorPalette::resolve_from_env(&self.env, &ctx);
-            let screen = ctx.content_rect();
-            let sheet_rect = egui::Rect::from_min_max(
-                egui::Pos2::new(screen.min.x + app_workspace::SHEET_MARGIN_X, screen.min.y + app_workspace::SHEET_MARGIN_TOP),
-                egui::Pos2::new(
-                    (screen.max.x - app_workspace::SHEET_MARGIN_X).max(screen.min.x + app_workspace::SHEET_MARGIN_X),
-                    (screen.max.y - app_workspace::SHEET_MARGIN_BOTTOM).max(screen.min.y + app_workspace::SHEET_MARGIN_TOP),
-                ),
-            );
-            let seam_painter = ui.painter_at(screen);
-            let left_margin = egui::Rect::from_min_max(
-                egui::Pos2::new(screen.min.x, body_rect.min.y - 1.5),
-                egui::Pos2::new(sheet_rect.min.x, body_rect.min.y + 1.5),
-            );
-            let right_margin = egui::Rect::from_min_max(
-                egui::Pos2::new(sheet_rect.max.x, body_rect.min.y - 1.5),
-                egui::Pos2::new(screen.max.x, body_rect.min.y + 1.5),
-            );
-            seam_painter.rect_filled(left_margin, 0.0, stage_palette.stage_bg);
-            seam_painter.rect_filled(right_margin, 0.0, stage_palette.stage_bg);
-            // Crisp 1px internal hairline between Row 1 (Tab Bar) and Row 2 (Menu Bar).
-            seam_painter.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::Pos2::new(sheet_rect.min.x + 1.0, body_rect.min.y - 1.0),
-                    egui::Pos2::new(sheet_rect.max.x - 1.0, body_rect.min.y + 1.0),
-                ),
-                0.0,
-                stage_palette.island_header_bg,
-            );
-            seam_painter.line_segment(
-                [egui::Pos2::new(sheet_rect.min.x + 1.0, body_rect.min.y), egui::Pos2::new(sheet_rect.max.x - 1.0, body_rect.min.y)],
-                egui::Stroke::new(1.0, stage_palette.card_divider),
-            );
-            crate::ui_kit::paint_smooth_rounded_rect(
-                &seam_painter,
-                sheet_rect,
-                crate::ui_kit::UiRadius::CARD,
-                egui::Color32::TRANSPARENT,
-                egui::Stroke::new(1.0, stage_palette.card_border),
+            paint_connected_tab_seam(
+                &ui.painter_at(ctx.content_rect()),
+                ctx.content_rect(),
+                body_rect.min.y,
+                crate::split::active_primary_tab_bridge(&ctx),
+                &stage_palette,
             );
         }
 
@@ -1114,13 +1049,7 @@ impl ShellApp for TextCraftApp {
             let read_only = active_doc.is_some_and(|d| d.read_only);
             let other_tabs: Vec<(DocumentId, String)> =
                 self.engine.documents().iter().filter(|d| Some(d.id) != active_id).map(|d| (d.id, d.title.clone())).collect();
-            let compare_ctx = SearchCompareContext {
-                active_title: &active_title,
-                active_has_path,
-                active_is_dirty,
-                other_tabs: &other_tabs,
-                is_split: self.split.is_split(),
-            };
+            let compare_ctx = SearchCompareContext { active_title: &active_title, active_has_path, active_is_dirty, other_tabs: &other_tabs };
             if let Some(ev) = show_find_replace_overlay(&ctx, &mut self.find_replace, &mut self.find_in_files, &compare_ctx, read_only, &palette) {
                 handle_find_replace_event(self, &ctx, ev);
             }
@@ -1150,6 +1079,8 @@ impl ShellApp for TextCraftApp {
                 }
             }
         }
+        self.git_cache.poll();
+        self.show_tool_modals(&ctx, &palette);
         if let Some((pane, doc_id)) = self.pending_close {
             let title = self.engine.documents().iter().find(|d| d.id == doc_id).map_or_else(|| String::from("Untitled"), |d| d.title.clone());
             if let Some(decision) = show_unsaved_close_dialog(&ctx, &title, &palette) {
@@ -1214,7 +1145,147 @@ impl ShellApp for TextCraftApp {
                 }
             }
         }
+
+        self.step_and_render_detached_windows(&ctx);
     }
+}
+
+impl TextCraftApp {
+    fn step_and_render_detached_windows(&mut self, ctx: &egui::Context) {
+        if self.live_tab_drag.is_some_and(|d| d.capture_window == multi_window::WindowSlot::Root) {
+            self.step_live_tab_drag(ctx);
+        }
+        self.show_detached_viewports(ctx);
+        if self.live_tab_drag.is_some_and(|d| d.capture_window != multi_window::WindowSlot::Root) {
+            self.step_live_tab_drag(ctx);
+        }
+    }
+
+    fn show_detached_viewports(&mut self, ctx: &egui::Context) {
+        if self.detached_windows.is_empty() {
+            return;
+        }
+        let det_ids: Vec<u64> = self.detached_windows.iter().map(|w| w.id).collect();
+        for det_id in det_ids {
+            let Some((vp_id, builder)) = self.detached_windows.iter().find(|w| w.id == det_id).map(|win| {
+                let active_doc = win.split.active_doc_id().and_then(|id| self.engine.documents().iter().find(|d| d.id == id));
+                let title = multi_window::format_window_title(active_doc);
+                (win.viewport_id, win.viewport_builder(title, self.cached_app_icon.clone()))
+            }) else {
+                continue;
+            };
+            ctx.show_viewport_immediate(vp_id, builder, |det_ui, _| {
+                app_workspace::render_detached_window_ui(det_ui, self, det_id);
+            });
+        }
+        let to_close: Vec<u64> = self.detached_windows.iter().filter(|w| w.close_requested).map(|w| w.id).collect();
+        for det_id in to_close {
+            self.close_detached_window_by_id(det_id);
+        }
+    }
+}
+
+const TAB_CONCAVE_FILLET_RADIUS: f32 = 7.0;
+const TAB_CONCAVE_FILLET_SEGMENTS: usize = 12;
+
+fn concave_fillet_arc_points(is_right: bool, edge_x: f32, rule_y: f32, radius: f32) -> Vec<egui::Pos2> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let cx = if is_right { edge_x + radius } else { edge_x - radius };
+    let cy = rule_y - radius;
+    let mut pts = Vec::with_capacity(TAB_CONCAVE_FILLET_SEGMENTS + 1);
+    for i in 0..=TAB_CONCAVE_FILLET_SEGMENTS {
+        let t = i as f32 / TAB_CONCAVE_FILLET_SEGMENTS as f32;
+        let angle = if is_right { PI - t * FRAC_PI_2 } else { t * FRAC_PI_2 };
+        pts.push(egui::Pos2::new(cx + radius * angle.cos(), cy + radius * angle.sin()));
+    }
+    pts
+}
+
+fn paint_concave_tab_fillet(
+    painter: &egui::Painter,
+    is_right: bool,
+    edge_x: f32,
+    rule_y: f32,
+    seam_bottom_y: f32,
+    radius: f32,
+    palette: &EditorPalette,
+) {
+    if radius < 1.5 {
+        return;
+    }
+    let arc = concave_fillet_arc_points(is_right, edge_x, rule_y, radius);
+    let inner_x = if is_right { edge_x - 1.0 } else { edge_x + 1.0 };
+    let outer_x = if is_right { edge_x + radius } else { edge_x - radius };
+
+    let mut mesh = egui::epaint::Mesh::default();
+    let fill = palette.card_bg;
+    let uv = egui::epaint::WHITE_UV;
+    mesh.vertices.push(egui::epaint::Vertex { pos: egui::Pos2::new(inner_x, seam_bottom_y), uv, color: fill });
+    let mut outline = Vec::with_capacity(arc.len() + 2);
+    outline.push(egui::Pos2::new(inner_x, rule_y - radius));
+    outline.extend_from_slice(&arc);
+    outline.push(egui::Pos2::new(outer_x, seam_bottom_y));
+    for pos in &outline {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *pos, uv, color: fill });
+    }
+    for idx in 1..outline.len() {
+        mesh.indices.extend_from_slice(&[0, idx as u32, (idx + 1) as u32]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(arc, egui::Stroke::new(1.0, palette.card_border)));
+}
+
+pub(crate) fn paint_connected_tab_seam(
+    painter: &egui::Painter,
+    screen: egui::Rect,
+    seam_y: f32,
+    bridge: Option<crate::split::TopActiveTabBridge>,
+    palette: &EditorPalette,
+) {
+    let rule_y = seam_y - 0.5;
+    let seam_bottom_y = seam_y + 1.5;
+    let divider_stroke = egui::Stroke::new(1.0, palette.card_border);
+
+    let Some(bridge) = bridge else {
+        painter.line_segment([egui::Pos2::new(screen.min.x, rule_y), egui::Pos2::new(screen.max.x, rule_y)], divider_stroke);
+        return;
+    };
+
+    let x0 = bridge.x0.clamp(screen.min.x, screen.max.x);
+    let x1 = bridge.x1.clamp(x0, screen.max.x);
+    if x1 <= x0 + 4.0 {
+        painter.line_segment([egui::Pos2::new(screen.min.x, rule_y), egui::Pos2::new(screen.max.x, rule_y)], divider_stroke);
+        return;
+    }
+
+    let lx = x0 + 0.5;
+    let rx = x1 - 0.5;
+    let r_left = TAB_CONCAVE_FILLET_RADIUS.min((lx - screen.min.x).max(0.0));
+    let r_right = TAB_CONCAVE_FILLET_RADIUS.min((screen.max.x - rx).max(0.0));
+
+    if lx - r_left > screen.min.x {
+        painter.line_segment([egui::Pos2::new(screen.min.x, rule_y), egui::Pos2::new(lx - r_left, rule_y)], divider_stroke);
+    }
+    if rx + r_right < screen.max.x {
+        painter.line_segment([egui::Pos2::new(rx + r_right, rule_y), egui::Pos2::new(screen.max.x, rule_y)], divider_stroke);
+    }
+
+    let bridge_top = bridge.tab_bottom_y.min(seam_y) - 2.0;
+    let center_top = bridge_top.min(rule_y - r_left.max(r_right));
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::Pos2::new(lx + 0.4, center_top), egui::Pos2::new(rx - 0.4, seam_bottom_y)),
+        0.0,
+        palette.card_bg,
+    );
+    if bridge_top < rule_y - r_left {
+        painter.line_segment([egui::Pos2::new(lx, bridge_top), egui::Pos2::new(lx, rule_y - r_left)], divider_stroke);
+    }
+    if bridge_top < rule_y - r_right {
+        painter.line_segment([egui::Pos2::new(rx, bridge_top), egui::Pos2::new(rx, rule_y - r_right)], divider_stroke);
+    }
+
+    paint_concave_tab_fillet(painter, false, lx, rule_y, seam_bottom_y, r_left, palette);
+    paint_concave_tab_fillet(painter, true, rx, rule_y, seam_bottom_y, r_right, palette);
 }
 
 #[cfg(test)]
@@ -1391,23 +1462,33 @@ mod tests {
             recent_files: &[],
             diff_open: false,
             editor_config: crate::editor_view::EditorConfig::default(),
-            is_split: false,
-            sync_scroll: false,
             active_mode: craft_theme::ModeChoice::Dark,
             high_contrast: false,
             active_theme_id: &theme_id,
             macro_recording: false,
             has_macro: false,
             live_filter_open: false,
-            outline_open: false,
             markdown_preview_open: false,
             markdown_live_open: false,
             markdown_style: crate::storage::MarkdownStylePreset::GitHub,
             rainbow_csv_enabled: true,
-            workbench_tier: crate::storage::WorkbenchTier::Standard,
         };
         let menus = crate::menu_bar::build_top_menus(&snap);
         assert_eq!(menus.len(), 4);
         assert!(menus[3].items.iter().any(|row| matches!(row, crate::menu_bar::MenuRow::Submenu { children, .. } if !children.is_empty())));
+    }
+
+    #[test]
+    fn concave_tab_fillets_meet_vertical_edge_and_horizontal_seam_tangently() {
+        let left = super::concave_fillet_arc_points(false, 120.5, 39.5, 7.0);
+        assert_eq!(left.len(), super::TAB_CONCAVE_FILLET_SEGMENTS + 1);
+        assert!((left[0].x - 120.5).abs() < 1e-4 && (left[0].y - 32.5).abs() < 1e-4);
+        let l_end = left[left.len() - 1];
+        assert!((l_end.x - 113.5).abs() < 1e-4 && (l_end.y - 39.5).abs() < 1e-4);
+
+        let right = super::concave_fillet_arc_points(true, 260.5, 39.5, 7.0);
+        assert!((right[0].x - 260.5).abs() < 1e-4 && (right[0].y - 32.5).abs() < 1e-4);
+        let r_end = right[right.len() - 1];
+        assert!((r_end.x - 267.5).abs() < 1e-4 && (r_end.y - 39.5).abs() < 1e-4);
     }
 }

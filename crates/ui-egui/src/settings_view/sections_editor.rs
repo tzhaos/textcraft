@@ -6,6 +6,7 @@ use crate::editor_view::CursorStyle;
 use crate::fonts::available_mono_fonts;
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
+use crate::storage::MarkdownStylePreset;
 
 use super::controls::{
     DropdownSpec, StepperEvent, StepperSpec, card_dropdown_row, card_setting_row, card_switch_row, grouped_card, matches_filter,
@@ -156,6 +157,39 @@ pub(super) fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: 
         });
     }
 
+    let show_markdown = matches_filter(
+        filter,
+        &["markdown", "md", "style", "github", "antigravity", "prose", "preview", "live", "wysiwyg", "渲染", "风格", "极简阅读", "即时"],
+    );
+    if show_markdown {
+        grouped_card(ui, "Markdown", palette, |ui| {
+            let mut first = true;
+            let md_style_opts = ["Antigravity", "GitHub", tr("Minimal Prose")];
+            let cur_md_style = match snap.prefs.markdown_style {
+                MarkdownStylePreset::Antigravity => 0,
+                MarkdownStylePreset::GitHub => 1,
+                MarkdownStylePreset::MinimalProse => 2,
+            };
+            card_setting_row(
+                ui,
+                &mut first,
+                palette,
+                tr("Markdown Style"),
+                tr("Choose the visual typography and card theme for Markdown Split Preview and Live WYSIWYG."),
+                |ui| {
+                    if let Some(picked) = render_segmented_control(ui, "settings_md_style", &md_style_opts, cur_md_style, palette) {
+                        let next = match picked {
+                            1 => MarkdownStylePreset::GitHub,
+                            2 => MarkdownStylePreset::MinimalProse,
+                            _ => MarkdownStylePreset::Antigravity,
+                        };
+                        actions.push(SettingsAction::SetMarkdownStyle(next));
+                    }
+                },
+            );
+        });
+    }
+
     let show_guides = matches_filter(
         filter,
         &[
@@ -212,6 +246,62 @@ pub(super) fn render_editor_cards(ui: &mut Ui, snap: &SettingsSnapshot, filter: 
                 )
             {
                 actions.push(SettingsAction::SetShowGutter(gutter));
+            }
+
+            if matches_filter(filter, &["sticky", "scope", "header", "scroll", "粘性", "标题", "作用域"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_sticky_scroll",
+                    tr("Sticky Scroll Headers"),
+                    tr("Pin enclosing function, struct, or heading scopes to the top edge while scrolling."),
+                    snap.editor.sticky_scroll,
+                )
+            {
+                actions.push(SettingsAction::SetStickyScroll(on));
+            }
+
+            if matches_filter(filter, &["minimap", "overview", "map", "迷你地图", "缩略图"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_minimap",
+                    tr("Code Minimap"),
+                    tr("Show a whisper-thin right-edge code overview map with click-to-scroll."),
+                    snap.editor.show_minimap,
+                )
+            {
+                actions.push(SettingsAction::SetShowMinimap(on));
+            }
+
+            if matches_filter(filter, &["git", "gutter", "diff", "hunk", "差异", "变更"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_git_gutter",
+                    tr("Git Gutter Diff"),
+                    tr("Show added/modified/deleted bars in the gutter with click-to-peek and hunk revert."),
+                    snap.editor.show_git_gutter,
+                )
+            {
+                actions.push(SettingsAction::SetShowGitGutter(on));
+            }
+
+            if matches_filter(filter, &["git", "blame", "author", "commit", "提交", "作者"])
+                && let Some(on) = card_switch_row(
+                    ui,
+                    &mut first,
+                    palette,
+                    "settings_git_blame",
+                    tr("Git Inline Blame"),
+                    tr("Display subtle ghost author and commit summary at the end of the active line."),
+                    snap.editor.show_git_blame,
+                )
+            {
+                actions.push(SettingsAction::SetShowGitBlame(on));
             }
 
             if matches_filter(filter, &["relative", "line numbers", "gutter", "editor", "相对行号", "行号"])

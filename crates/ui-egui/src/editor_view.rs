@@ -14,11 +14,16 @@ use egui::{Align2, Color32, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_matching_bracket, fold_range_at};
 use textcraft_engine::DocumentId;
+use textcraft_engine::git::{GitFileDiff, GitLineBlame};
 use textcraft_search::MatchSpan;
 use textcraft_syntax::{HighlightRole, HighlightSpan, LOG_LANGUAGE_NAME, LineHighlighter, highlight_log_line, is_language_ready};
 
 use crate::context_menus::{EditorContextAction, EditorContextOpts, show_editor_context_menu};
 use crate::display::{RefreshRateMode, hairline_stroke_width, request_adaptive_repaint, smooth_damp_step, snap_to_pixel, snap_to_pixel_center};
+use crate::editor_overlays::{
+    GitPeekAction, MINIMAP_WIDTH, MinimapInput, compute_sticky_scopes, paint_ghost_blame, paint_git_gutter_bars, show_git_hunk_peek,
+    show_sticky_scroll_header, show_whisper_minimap,
+};
 use crate::palette::EditorPalette;
 
 const BOOKMARK_ZONE_WIDTH: f32 = 14.0;
@@ -118,6 +123,14 @@ pub struct EditorConfig {
     pub pixel_sharp_rendering: bool,
     /// Presentation & animation pacing profile (`Adaptive`, `UltraSmooth`, `PowerSaver`).
     pub refresh_rate_mode: RefreshRateMode,
+    /// Show pure-Rust Git gutter diff bars & click-to-peek hunks when inside a `.git` repository (`v2.0`).
+    pub show_git_gutter: bool,
+    /// Show subtle ghost end-of-line Git blame annotation on the active caret line (`v2.0`).
+    pub show_git_blame: bool,
+    /// Freeze up to 2 enclosing structural scope headers at the top of the editor viewport (`v2.0`).
+    pub sticky_scroll: bool,
+    /// Show the whisper-thin right-edge Code Minimap (off by default in Pure Minimal Mode, `v2.0`).
+    pub show_minimap: bool,
 }
 
 impl Default for EditorConfig {
@@ -147,6 +160,10 @@ impl Default for EditorConfig {
             smooth_scrolling: true,
             pixel_sharp_rendering: true,
             refresh_rate_mode: RefreshRateMode::Adaptive,
+            show_git_gutter: true,
+            show_git_blame: false,
+            sticky_scroll: true,
+            show_minimap: false,
         }
     }
 }
@@ -552,6 +569,8 @@ pub struct EditorViewState {
     column_anchor: Option<Position>,
     /// Virtual `(line, col)` head while dragging or stepping a rectangular column selection.
     column_head: Option<Position>,
+    /// Active Inline Git Hunk Peek popover `(doc_id, hunk_idx, anchor_pos)`.
+    pub git_peek: Option<(DocumentId, usize, Pos2)>,
 }
 
 /// Inputs bundled for one [`show_editor_view`] frame.
@@ -586,6 +605,10 @@ pub struct EditorFrame<'a> {
     pub visible_line_filter: Option<&'a [usize]>,
     /// Optional delimiter (`','` or `'\t'`) enabling Rainbow CSV/TSV column coloring on visible lines.
     pub rainbow_csv_delimiter: Option<char>,
+    /// Optional live line-level Git diff marks & hunks (`v2.0`).
+    pub git_diff: Option<&'a GitFileDiff>,
+    /// Optional per-line Git blame annotations (`v2.0`).
+    pub git_blame: &'a [Option<GitLineBlame>],
 }
 
 struct LineMetrics {
@@ -886,6 +909,21 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
             let text_y = snap(raw_text_y);
             text_painter.galley(Pos2::new(text_origin_x, text_y), Arc::clone(&galley), frame.palette.text_normal);
 
+            // Subtle v2.0 ghost end-of-line Git blame on the active caret line.
+            if frame.config.show_git_blame
+                && has_caret_on_line
+                && let Some(Some(blame)) = frame.git_blame.get(line_idx)
+            {
+                paint_ghost_blame(
+                    &text_painter,
+                    text_origin_x + galley.size().x,
+                    line_y + row_height * 0.5,
+                    blame,
+                    frame.config.font_size,
+                    frame.palette,
+                );
+            }
+
             if let Some(hidden) = proj.folded_hidden {
                 paint_fold_pill(&text_painter, text_origin_x + galley.size().x + 8.0, line_y, row_height, hidden, &font_id, frame.palette);
             } else if line_truncated {
@@ -932,9 +970,23 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
         if frame.config.show_gutter {
             paint_opaque_gutter(ui, &painter, &geometry, &rows, primary_pos.line, &font_id, frame);
         }
-        if frame.config.show_overview_marks && total_buffer_lines > 1 {
-            paint_overview_marks(ui, frame, total_buffer_lines, visible_rows, primary_pos.line);
-        }
+        paint_editor_overlays(
+            ui,
+            &EditorOverlayParams {
+                frame,
+                rows: &rows,
+                gutter_rect,
+                gutter_width,
+                base_clip,
+                font_id: &font_id,
+                large_file,
+                total_buffer_lines,
+                visible_rows,
+                active_line: primary_pos.line,
+            },
+            state,
+            &mut actions,
+        );
 
         handle_pointer_input(ui, &response, &geometry, frame, &rows, state, &mut actions);
         update_editor_cursor(ui, &response, &geometry, &rows);
@@ -949,6 +1001,93 @@ pub fn show_editor_view(ui: &mut Ui, frame: &EditorFrame<'_>, state: &mut Editor
     });
 
     EditorOutput { actions, activated, scroll_y }
+}
+
+struct EditorOverlayParams<'a> {
+    frame: &'a EditorFrame<'a>,
+    rows: &'a [VisibleRow],
+    gutter_rect: Rect,
+    gutter_width: f32,
+    base_clip: Rect,
+    font_id: &'a FontId,
+    large_file: bool,
+    total_buffer_lines: usize,
+    visible_rows: usize,
+    active_line: usize,
+}
+
+fn paint_editor_overlays(ui: &mut Ui, p: &EditorOverlayParams<'_>, state: &mut EditorViewState, actions: &mut Vec<EditorAction>) {
+    let frame = p.frame;
+    if frame.config.show_gutter
+        && frame.config.show_git_gutter
+        && let Some(git_diff) = frame.git_diff
+    {
+        let row_spans: Vec<(usize, f32, f32)> = p.rows.iter().map(|r| (r.line_idx, r.line_y, r.line_height)).collect();
+        if let Some((hunk_idx, anchor)) = paint_git_gutter_bars(ui, p.gutter_rect, &row_spans, git_diff, frame.palette) {
+            if state.git_peek.is_some_and(|(d, h, _)| d == frame.doc_id && h == hunk_idx) {
+                state.git_peek = None;
+            } else {
+                state.git_peek = Some((frame.doc_id, hunk_idx, anchor));
+            }
+        }
+    }
+
+    if frame.config.sticky_scroll && !p.large_file && !frame.config.word_wrap && state.top_visible_line > 0 {
+        let scopes = compute_sticky_scopes(frame.buffer, state.top_visible_line, 2);
+        let minimap_reserve = if frame.config.show_minimap { MINIMAP_WIDTH } else { 0.0 };
+        let sticky_vp =
+            Rect::from_min_max(p.base_clip.min, Pos2::new((p.base_clip.max.x - minimap_reserve).max(p.base_clip.min.x + 80.0), p.base_clip.max.y));
+        if let Some(jump_ln) = show_sticky_scroll_header(ui, sticky_vp, p.gutter_width, &scopes, p.font_id, frame.palette) {
+            state.pending_scroll_line = Some(jump_ln);
+        }
+    }
+
+    if frame.config.show_minimap && !p.large_file && p.total_buffer_lines > 1 && p.base_clip.width() > 360.0 {
+        let mm_rect = Rect::from_min_max(Pos2::new(p.base_clip.max.x - MINIMAP_WIDTH, p.base_clip.min.y), p.base_clip.max);
+        let mm_in = MinimapInput {
+            doc_id: frame.doc_id,
+            buffer: frame.buffer,
+            total_lines: p.total_buffer_lines,
+            top_visible_line: state.top_visible_line,
+            visible_rows: p.visible_rows,
+            bookmarks: frame.bookmarks,
+            search_matches: frame.search_matches,
+            git_diff: frame.git_diff,
+            palette: frame.palette,
+        };
+        if let Some(target_line) = show_whisper_minimap(ui, mm_rect, &mm_in) {
+            state.pending_scroll_line = Some(target_line);
+        }
+    } else if frame.config.show_overview_marks && p.total_buffer_lines > 1 {
+        paint_overview_marks(ui, frame, p.total_buffer_lines, p.visible_rows, p.active_line);
+    }
+
+    if let Some((peek_doc, hunk_idx, anchor)) = state.git_peek
+        && peek_doc == frame.doc_id
+        && let Some(git_diff) = frame.git_diff
+    {
+        if let Some(hunk) = git_diff.hunks.get(hunk_idx) {
+            if let Some(peek_act) = show_git_hunk_peek(ui.ctx(), anchor, hunk_idx, git_diff.hunks.len(), hunk, frame.palette) {
+                match peek_act {
+                    GitPeekAction::RevertHunk(_) => {
+                        if !frame.read_only {
+                            let full_text = frame.buffer.text();
+                            let (start, end, text) = hunk.revert_char_range(&full_text);
+                            actions.push(EditorAction::ReplaceRange { start, end, text });
+                        }
+                        state.git_peek = None;
+                    }
+                    GitPeekAction::CopyOriginal(orig) => {
+                        ui.ctx().copy_text(orig);
+                        state.git_peek = None;
+                    }
+                    GitPeekAction::Close => state.git_peek = None,
+                }
+            }
+        } else {
+            state.git_peek = None;
+        }
+    }
 }
 
 fn paint_opaque_gutter(

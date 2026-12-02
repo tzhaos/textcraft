@@ -4363,8 +4363,15 @@ checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
 dependencies = [
  "bitflags 2.13.2",
  "memchr",
+ "pulldown-cmark-escape",
  "unicase",
 ]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "pxfm"
@@ -5267,7 +5274,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "craft-ui",
  "textcraft-ui-egui",
@@ -5275,7 +5282,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-buffer"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "proptest",
  "ropey",
@@ -5285,7 +5292,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-cli"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "serde_json",
  "textcraft-buffer",
@@ -5297,7 +5304,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-encoding"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "chardetng",
  "craft-atomic",
@@ -5311,13 +5318,18 @@ dependencies = [
 
 [[package]]
 name = "textcraft-engine"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "craft-atomic",
  "craft-pdf",
+ "html-escape",
+ "ignore",
+ "pulldown-cmark",
+ "regex",
  "ropey",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
  "textcraft-buffer",
  "textcraft-encoding",
@@ -5329,7 +5341,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-mcp"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "craft-mcp-server",
  "serde",
@@ -5344,7 +5356,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-search"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "aho-corasick",
  "ignore",
@@ -5361,7 +5373,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-syntax"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "syntect",
@@ -5369,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-ui-egui"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "craft-atomic",
@@ -6678,7 +6690,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "png",
  "resvg",

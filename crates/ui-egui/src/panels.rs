@@ -60,8 +60,6 @@ pub struct SearchCompareContext<'a> {
     pub active_is_dirty: bool,
     /// Other open tabs `(DocumentId, title)` available to compare against.
     pub other_tabs: &'a [(DocumentId, String)],
-    /// Whether a multi-pane split layout is currently active.
-    pub is_split: bool,
 }
 
 /// State for the centered movable Search / Replace / Mark / Compare Studio.
@@ -260,8 +258,6 @@ pub enum FindReplaceEvent {
     CompareWithDisk,
     /// Compare active document with another open tab.
     CompareWithTab(DocumentId),
-    /// Compare visible split panes.
-    CompareSplitPanes,
     /// Open native file picker to compare active document against any file on disk.
     CompareWithFileDialog,
     /// Forward a multi-file search event from the `In Files` tab.
@@ -853,14 +849,11 @@ fn render_compare_tab(
         }
     });
 
-    // Option 1: Compare with Disk + Split Panes + File Picker.
+    // Option 1: Compare with Disk + File Picker.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
         if paint_action_btn(ui, tr("Compare with Disk"), compare.active_is_dirty && compare.active_has_path, compare.active_has_path, palette) {
             event = Some(FindReplaceEvent::CompareWithDisk);
-        }
-        if paint_action_btn(ui, tr("Compare Split Panes"), false, compare.is_split, palette) {
-            event = Some(FindReplaceEvent::CompareSplitPanes);
         }
         if paint_action_btn(ui, tr("Compare with File…"), !compare.active_has_path, true, palette) {
             event = Some(FindReplaceEvent::CompareWithFileDialog);

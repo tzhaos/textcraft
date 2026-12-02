@@ -10,12 +10,10 @@ use textcraft_encoding::TextEncoding;
 use textcraft_engine::Command;
 use textcraft_syntax::available_languages;
 
-use crate::display::{hairline_stroke_width, snap_to_pixel, snap_to_pixel_center};
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt};
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
-use crate::storage::WorkbenchTier;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
@@ -85,8 +83,8 @@ pub struct StatusBarSnapshot<'a> {
     pub word_wrap: bool,
     /// Active editor zoom percentage (e.g. `100`).
     pub zoom_pct: u32,
-    /// Number of bookmarks in the active document.
-    pub bookmark_count: usize,
+    /// Bookmarked `(zero_based_line, preview)` pairs in the active document (empty when none).
+    pub bookmarks: &'a [(usize, String)],
     /// Whether macro recording is currently active.
     pub macro_recording: bool,
     /// Transient status notification text (may be empty).
@@ -97,10 +95,10 @@ pub struct StatusBarSnapshot<'a> {
     pub notification_drawer_open: bool,
     /// Active background task progress (`Some(0.0..=1.0)` or `Some(-1.0)` indeterminate).
     pub active_task_progress: Option<f32>,
-    /// Active progressive workbench mode (`Minimal`, `Standard`, or `Workspace`).
-    pub workbench_tier: WorkbenchTier,
-    /// Optional Markdown `(words, reading_minutes)` stats surfaced in breathing-room Minimal mode.
+    /// Optional Markdown `(words, reading_minutes)` stats surfaced in the minimal footer.
     pub markdown_stats: Option<(usize, usize)>,
+    /// Optional Git `(branch, added_lines, deleted_lines)` summary chip (`v2.0`).
+    pub git_branch: Option<(&'a str, usize, usize)>,
 }
 
 /// User interaction emitted by the bottom status bar.
@@ -114,8 +112,8 @@ pub enum StatusBarEvent {
     ToggleFollowTail,
     /// Open or close the Notification Center drawer.
     ToggleNotificationCenter,
-    /// Switch active workbench capability tier (`Minimal`, `Standard`, or `Workspace`).
-    SetWorkbenchTier(WorkbenchTier),
+    /// Jump directly to zero-based `line` from the status-bar Bookmarks popup.
+    JumpToLine(usize),
 }
 
 const STATUS_BAR_HEIGHT: f32 = 30.0;
@@ -130,10 +128,8 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
         return None;
     }
 
-    // Integrated rounded footer band inside the unified 12px master sheet: bottom corners hug the
-    // sheet's `UiRadius::CARD` radius, with a crisp 1px internal divider above.
-    let footer_rounding = egui::CornerRadius { nw: 0, ne: 0, sw: UiRadius::CARD as u8, se: UiRadius::CARD as u8 };
-    ui.painter().rect_filled(slot_rect, footer_rounding, palette.island_header_bg);
+    // Edge-to-edge cool-gray footer matching the tab strip and sidebars, hosting crisp white micro-pills.
+    ui.painter().rect_filled(slot_rect, 0.0, palette.stage_bg);
     ui.painter().line_segment(
         [egui::Pos2::new(slot_rect.min.x, slot_rect.min.y + 0.5), egui::Pos2::new(slot_rect.max.x, slot_rect.min.y + 0.5)],
         egui::Stroke::new(1.0, palette.card_divider),
@@ -148,62 +144,50 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
     let mut right_x = inner_rect.max.x.round();
     let mut event: Option<StatusBarEvent> = None;
 
-    // Right-aligned Search-Studio micro-pills (no heavy `|` pipes; airy 6px gaps between pills).
+    // Right-aligned compact FigCraft controls: Bell, Zoom, EOL, Encoding, Wrap.
     if show_notification_bell_button(ui, &mut right_x, center_y, snap, palette) {
         event = Some(StatusBarEvent::ToggleNotificationCenter);
     }
 
-    if snap.workbench_tier != WorkbenchTier::Minimal {
-        right_x -= 6.0;
-        let zoom_label = format!("{}%", snap.zoom_pct);
-        paint_right_pill_chip(ui, &mut right_x, center_y, &zoom_label, 42.0, palette);
+    right_x -= 6.0;
+    let zoom_label = format!("{}%", snap.zoom_pct);
+    paint_right_pill_chip(ui, &mut right_x, center_y, &zoom_label, 42.0, palette);
 
-        right_x -= 5.0;
-        let wrap_label = if snap.word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
-        let wrap_min_w = ui.fonts_mut(|f| {
-            let font = UiType::proportional(UiType::STATUS);
-            let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), font.clone(), palette.text_normal).size().x;
-            let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), font, palette.text_normal).size().x;
-            (a.max(b) + STATUS_PILL_PAD_X * 2.0).round()
-        });
-        let wrap_btn = show_pill_button(
-            ui,
-            &mut right_x,
-            center_y,
-            &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: snap.word_wrap },
-            palette,
-        );
-        if wrap_btn.clicked() {
-            event = Some(StatusBarEvent::ToggleWordWrap);
-        }
-
-        right_x -= 5.0;
-        if let Some(cmd) = show_language_picker(ui, &mut right_x, center_y, snap.language, palette) {
-            event = Some(StatusBarEvent::RunCommand(cmd));
-        }
-
-        right_x -= 5.0;
-        if let Some(cmd) = show_eol_picker(ui, &mut right_x, center_y, snap.line_ending, palette) {
-            event = Some(StatusBarEvent::RunCommand(cmd));
-        }
-
-        right_x -= 5.0;
-        if let Some(cmd) = show_encoding_picker(ui, &mut right_x, center_y, snap.encoding, snap.has_path, palette) {
-            event = Some(StatusBarEvent::RunCommand(cmd));
-        }
-
-        right_x -= 12.0;
-        let lines_s = snap.lines.to_string();
-        let chars_s = snap.chars.to_string();
-        let stats_label = tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)]);
-        paint_right_text(ui, &mut right_x, center_y, &stats_label, 0.0, palette.text_muted);
-
-        right_x -= 10.0;
-        let caret_label = format_caret_label(snap);
-        paint_right_text(ui, &mut right_x, center_y, &caret_label, 0.0, palette.text_normal);
+    right_x -= 5.0;
+    if let Some(cmd) = show_eol_picker(ui, &mut right_x, center_y, snap.line_ending, palette) {
+        event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    // Left-aligned status badges & transient notifications, cleanly clipped before trailing items.
+    right_x -= 5.0;
+    if let Some(cmd) = show_encoding_picker(ui, &mut right_x, center_y, snap.encoding, snap.has_path, palette) {
+        event = Some(StatusBarEvent::RunCommand(cmd));
+    }
+
+    right_x -= 5.0;
+    if let Some(cmd) = show_language_picker(ui, &mut right_x, center_y, snap.language, palette) {
+        event = Some(StatusBarEvent::RunCommand(cmd));
+    }
+
+    right_x -= 5.0;
+    let wrap_label = if snap.word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
+    let wrap_min_w = ui.fonts_mut(|f| {
+        let font = UiType::proportional(UiType::STATUS);
+        let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), font.clone(), palette.text_normal).size().x;
+        let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), font, palette.text_normal).size().x;
+        (a.max(b) + STATUS_PILL_PAD_X * 2.0).round()
+    });
+    let wrap_btn = show_pill_button(
+        ui,
+        &mut right_x,
+        center_y,
+        &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: snap.word_wrap },
+        palette,
+    );
+    if wrap_btn.clicked() {
+        event = Some(StatusBarEvent::ToggleWordWrap);
+    }
+
+    // Left-aligned FigCraft semantic micro-pills + document telemetry (Git / Multi-cursor / Caret / Stats / Note).
     let left_limit = (right_x - 16.0).max(inner_rect.min.x);
     if let Some(left_ev) = show_leading_items(ui, inner_rect, left_limit, center_y, snap, palette) {
         event = Some(left_ev);
@@ -216,14 +200,23 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
 fn format_caret_label(snap: &StatusBarSnapshot<'_>) -> String {
     let line_s = (snap.caret.line + 1).to_string();
     let col_s = (snap.caret.col + 1).to_string();
-    if snap.cursor_count > 1 {
-        let cursors_s = snap.cursor_count.to_string();
-        tr_fmt("{cursors} cursors · Ln {line}, Col {col}", &[("cursors", &cursors_s), ("line", &line_s), ("col", &col_s)])
-    } else if snap.selection_len == 0 {
+    if snap.selection_len == 0 {
         tr_fmt("Ln {line}, Col {col}", &[("line", &line_s), ("col", &col_s)])
     } else {
         let sel_s = snap.selection_len.to_string();
         tr_fmt("Ln {line}, Col {col} ({sel} sel)", &[("line", &line_s), ("col", &col_s), ("sel", &sel_s)])
+    }
+}
+
+fn format_stats_label(snap: &StatusBarSnapshot<'_>) -> String {
+    if let Some((words, mins)) = snap.markdown_stats {
+        let w_s = words.to_string();
+        let m_s = mins.to_string();
+        tr_fmt("{words} words · {min} min", &[("words", &w_s), ("min", &m_s)])
+    } else {
+        let lines_s = snap.lines.to_string();
+        let chars_s = snap.chars.to_string();
+        tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)])
     }
 }
 
@@ -278,13 +271,33 @@ fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &PillBt
     resp
 }
 
-fn paint_right_text(ui: &Ui, right_x: &mut f32, center_y: f32, text: &str, min_w: f32, color: egui::Color32) {
+struct LeftTelemetryCursor {
+    x: f32,
+    limit: f32,
+    center_y: f32,
+}
+
+fn paint_left_telemetry(ui: &Ui, cur: &mut LeftTelemetryCursor, text: &str, color: egui::Color32, add_divider: bool, palette: &EditorPalette) {
+    if text.is_empty() || cur.x + 16.0 >= cur.limit {
+        return;
+    }
+    if add_divider && cur.x + 14.0 < cur.limit {
+        ui.painter().line_segment(
+            [egui::Pos2::new(cur.x + 3.0, cur.center_y - 5.5), egui::Pos2::new(cur.x + 3.0, cur.center_y + 5.5)],
+            egui::Stroke::new(1.0, palette.card_border),
+        );
+        cur.x += 12.0;
+    }
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), UiType::proportional(UiType::STATUS), color));
-    let w = galley.size().x.max(min_w);
-    let x = *right_x - w;
-    *right_x = x;
-    let text_pos = egui::Pos2::new(x + (w - galley.size().x) * 0.5, center_y - galley.size().y * 0.5);
-    ui.painter().galley(text_pos, galley, color);
+    let w = galley.size().x;
+    if cur.x + w > cur.limit {
+        let clip = egui::Rect::from_min_max(egui::Pos2::new(cur.x, cur.center_y - 12.0), egui::Pos2::new(cur.limit, cur.center_y + 12.0));
+        ui.painter().with_clip_rect(clip).galley(egui::Pos2::new(cur.x, cur.center_y - galley.size().y * 0.5), galley, color);
+        cur.x = cur.limit;
+    } else {
+        ui.painter().galley(egui::Pos2::new(cur.x, cur.center_y - galley.size().y * 0.5), galley, color);
+        cur.x += w + 8.0;
+    }
 }
 
 fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, snap: &StatusBarSnapshot<'_>, palette: &EditorPalette) -> bool {
@@ -464,6 +477,89 @@ fn show_encoding_picker(
     show_dropdown_popup(ui.ctx(), &cfg, &entries, palette)
 }
 
+#[derive(Clone, Copy)]
+enum BookmarkPopupChoice {
+    Jump(usize),
+    ClearAll,
+}
+
+fn show_bookmarks_status_pill(
+    ui: &mut Ui,
+    left_x: &mut f32,
+    center_y: f32,
+    left_limit: f32,
+    bookmarks: &[(usize, String)],
+    palette: &EditorPalette,
+) -> Option<StatusBarEvent> {
+    let bm_s = bookmarks.len().to_string();
+    let label = tr_fmt("{count} bm", &[("count", &bm_s)]);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), UiType::proportional(UiType::CHIP), palette.text_normal));
+    let w = (galley.size().x + 26.0).round();
+    if *left_x + w > left_limit {
+        return None;
+    }
+    let rect =
+        egui::Rect::from_min_size(egui::Pos2::new(*left_x, (center_y - STATUS_PILL_HEIGHT * 0.5).round()), egui::Vec2::new(w, STATUS_PILL_HEIGHT));
+    *left_x = rect.max.x + 8.0;
+
+    let id_salt = "status_bookmarks_menu";
+    let is_open = is_dropdown_open(ui.ctx(), id_salt);
+    let resp = ui.interact(rect, ui.make_persistent_id("status_bookmarks_pill_btn"), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if is_open {
+        let border = egui::Color32::from_rgba_unmultiplied(
+            palette.accent_solid.r(),
+            palette.accent_solid.g(),
+            palette.accent_solid.b(),
+            if palette.is_dark { 96 } else { 72 },
+        );
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+    } else if resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
+    } else {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
+    }
+    let ink = if is_open { palette.accent_text } else { palette.text_normal };
+    paint_lucide_icon(ui.ctx(), ui.painter(), egui::Pos2::new(rect.min.x + 10.0, rect.center().y), 11.5, LucideIcon::Bookmark, ink);
+    let text_pos = egui::Pos2::new(rect.min.x + 19.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley, ink);
+    show_codex_tooltip_placed(ui, &resp, tr("Bookmarks"), Some("F2"), TooltipPlacement::Above, palette);
+    if resp.clicked() {
+        toggle_dropdown(ui.ctx(), id_salt);
+    }
+    if !is_dropdown_open(ui.ctx(), id_salt) {
+        return None;
+    }
+
+    let mut entries = Vec::with_capacity(bookmarks.len() + 3);
+    entries.push(DropdownEntry::Heading(tr("Bookmarks").to_owned()));
+    for (line, preview) in bookmarks.iter().take(40) {
+        let trimmed = preview.trim();
+        let short: String = trimmed.chars().take(42).collect();
+        let row_label = if short.is_empty() { format!("L{}", line + 1) } else { format!("L{}  {short}", line + 1) };
+        entries.push(DropdownEntry::Item { label: row_label, value: BookmarkPopupChoice::Jump(*line), checked: false });
+    }
+    entries.push(DropdownEntry::Divider);
+    entries.push(DropdownEntry::Item { label: tr("Clear All Bookmarks").to_owned(), value: BookmarkPopupChoice::ClearAll, checked: false });
+
+    let cfg = DropdownConfig {
+        id_salt,
+        anchor_rect: rect,
+        placement: PopupPlacement::Above,
+        highlight: RowHighlight::Accent,
+        min_width: 220.0,
+        searchable: false,
+        search_placeholder: "",
+    };
+    match show_dropdown_popup(ui.ctx(), &cfg, &entries, palette)? {
+        BookmarkPopupChoice::Jump(line) => Some(StatusBarEvent::JumpToLine(line)),
+        BookmarkPopupChoice::ClearAll => Some(StatusBarEvent::RunCommand(Command::ClearBookmarks)),
+    }
+}
+
 fn show_leading_items(
     ui: &mut Ui,
     inner_rect: egui::Rect,
@@ -506,36 +602,34 @@ fn show_leading_items(
         Some(resp)
     };
 
-    // Left-aligned workbench mode switcher pill (`Minimal` / `Standard` / `Workspace`).
-    if let Some(next_tier) = show_workbench_tier_pill(ui, &mut left_x, center_y, left_limit, snap.workbench_tier, palette) {
-        event = Some(StatusBarEvent::SetWorkbenchTier(next_tier));
-    }
-
-    if snap.workbench_tier == WorkbenchTier::Minimal && left_x + 48.0 < left_limit {
-        let ppp = ui.ctx().pixels_per_point();
-        let sep_x = snap_to_pixel_center(left_x + 1.0, ppp);
-        ui.painter().line_segment(
-            [egui::Pos2::new(sep_x, snap_to_pixel(center_y - 5.5, ppp)), egui::Pos2::new(sep_x, snap_to_pixel(center_y + 5.5, ppp))],
-            egui::Stroke::new(hairline_stroke_width(ppp), palette.gutter_divider),
+    if let Some((branch, added, deleted)) = snap.git_branch {
+        let label = if added > 0 || deleted > 0 { format!("{branch} +{added} -{deleted}") } else { branch.to_owned() };
+        let border = egui::Color32::from_rgba_unmultiplied(
+            palette.accent_solid.r(),
+            palette.accent_solid.g(),
+            palette.accent_solid.b(),
+            if palette.is_dark { 86 } else { 64 },
         );
-        left_x += 10.0;
-        let metric = if let Some((words, mins)) = snap.markdown_stats {
-            let w_s = words.to_string();
-            let m_s = mins.to_string();
-            tr_fmt("{words} words · {min} min", &[("words", &w_s), ("min", &m_s)])
-        } else {
-            let lines_s = snap.lines.to_string();
-            let chars_s = snap.chars.to_string();
-            tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)])
-        };
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(metric, UiType::proportional(UiType::STATUS), palette.text_muted));
-        let metric_w = galley.size().x;
-        let clip_rect = egui::Rect::from_min_max(egui::Pos2::new(left_x, inner_rect.min.y), egui::Pos2::new(left_limit, inner_rect.max.y));
-        let pos = egui::Pos2::new(left_x, center_y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(clip_rect).galley(pos, galley, palette.text_muted);
-        left_x += metric_w + 12.0;
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(label, UiType::proportional(UiType::CHIP), palette.accent_text));
+        let w = (galley.size().x + 26.0).round();
+        if left_x + w <= left_limit {
+            let h = 20.0;
+            let rect = egui::Rect::from_min_size(egui::Pos2::new(left_x, (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
+            left_x = rect.max.x + 8.0;
+            paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+            // Crisp pure-Rust vector git-branch glyph (zero font-fallback tofu box!)
+            let ix = rect.min.x + 9.0;
+            let iy = rect.center().y;
+            let st = egui::Stroke::new(1.2, palette.accent_text);
+            ui.painter().line_segment([egui::Pos2::new(ix, iy - 4.0), egui::Pos2::new(ix, iy + 4.0)], st);
+            ui.painter().line_segment([egui::Pos2::new(ix, iy + 1.0), egui::Pos2::new(ix + 4.5, iy - 2.5)], st);
+            ui.painter().circle_filled(egui::Pos2::new(ix, iy - 4.0), 1.6, palette.accent_text);
+            ui.painter().circle_filled(egui::Pos2::new(ix, iy + 4.0), 1.6, palette.accent_text);
+            ui.painter().circle_filled(egui::Pos2::new(ix + 4.5, iy - 2.5), 1.6, palette.accent_text);
+            let text_pos = egui::Pos2::new(rect.min.x + 18.0, rect.center().y - galley.size().y * 0.5);
+            ui.painter().galley(text_pos, galley, palette.accent_text);
+        }
     }
-
     if snap.follow_tail {
         let (fill, stroke, fg) = if palette.is_dark {
             (egui::Color32::from_rgb(20, 62, 52), egui::Color32::from_rgb(56, 152, 124), egui::Color32::from_rgb(166, 240, 214))
@@ -556,116 +650,35 @@ fn show_leading_items(
         };
         let _ = paint_chip(ui, &mut left_x, "status_macro_chip", tr("REC"), fill, stroke, fg, false);
     }
-    if snap.workbench_tier != WorkbenchTier::Minimal && snap.large_file {
+    if snap.large_file {
         let (fill, stroke, fg) = (palette.accent_soft, palette.caret, palette.accent_text);
         let _ = paint_chip(ui, &mut left_x, "status_lf_chip", tr("Large File"), fill, stroke, fg, false);
     }
-    if snap.workbench_tier != WorkbenchTier::Minimal && snap.bookmark_count > 0 && left_x + 40.0 < left_limit {
-        let bm_s = snap.bookmark_count.to_string();
-        let text = tr_fmt("{count} bm", &[("count", &bm_s)]);
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, UiType::proportional(UiType::STATUS), palette.text_muted));
-        let pos = egui::Pos2::new(left_x, center_y - galley.size().y * 0.5);
-        left_x += galley.size().x + 10.0;
-        ui.painter().galley(pos, galley, palette.text_muted);
-    }
-    if !snap.status_note.is_empty() && left_x + 24.0 < left_limit {
-        let clip_rect = egui::Rect::from_min_max(egui::Pos2::new(left_x, inner_rect.min.y), egui::Pos2::new(left_limit, inner_rect.max.y));
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(snap.status_note.to_owned(), UiType::proportional(UiType::STATUS), palette.text_muted));
-        let pos = egui::Pos2::new(left_x, center_y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(clip_rect).galley(pos, galley, palette.text_muted);
-    }
-    event
-}
-
-fn show_workbench_tier_pill(
-    ui: &mut Ui,
-    left_x: &mut f32,
-    center_y: f32,
-    left_limit: f32,
-    tier: WorkbenchTier,
-    palette: &EditorPalette,
-) -> Option<WorkbenchTier> {
-    let label = match tier {
-        WorkbenchTier::Minimal => tr("Minimal"),
-        WorkbenchTier::Standard => tr("Standard"),
-        WorkbenchTier::Workspace => tr("Workspace"),
-    };
-    let font = UiType::proportional(UiType::STATUS);
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, palette.text_normal));
-    let w = (galley.size().x + 28.0).round();
-    if *left_x + w > left_limit {
-        return None;
-    }
-    let rect =
-        egui::Rect::from_min_size(egui::Pos2::new(*left_x, (center_y - STATUS_PILL_HEIGHT * 0.5).round()), egui::Vec2::new(w, STATUS_PILL_HEIGHT));
-    *left_x = rect.max.x + 8.0;
-
-    let id_salt = "status_tier_menu";
-    let is_open = is_dropdown_open(ui.ctx(), id_salt);
-    let resp = ui.interact(rect, ui.make_persistent_id("status_tier_pill_btn"), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if is_open {
+    if snap.cursor_count > 1 {
+        let cursors_s = snap.cursor_count.to_string();
+        let label = tr_fmt("{cursors} cursors", &[("cursors", &cursors_s)]);
         let border = egui::Color32::from_rgba_unmultiplied(
             palette.accent_solid.r(),
             palette.accent_solid.g(),
             palette.accent_solid.b(),
-            if palette.is_dark { 96 } else { 72 },
+            if palette.is_dark { 86 } else { 64 },
         );
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
-    } else if resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
-    } else {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
+        let _ = paint_chip(ui, &mut left_x, "status_multicursor_chip", &label, palette.accent_soft, border, palette.accent_text, false);
     }
-    let icon_color = if is_open || resp.hovered() { palette.accent_text } else { palette.text_muted };
-    let icon_c = egui::Pos2::new(rect.min.x + 11.0, center_y);
-    let st = egui::Stroke::new(1.2, icon_color);
-    let box_r = egui::Rect::from_center_size(icon_c, egui::Vec2::new(10.0, 9.0));
-    ui.painter().rect_stroke(box_r, egui::CornerRadius::same(2), st, egui::StrokeKind::Inside);
-    match tier {
-        WorkbenchTier::Minimal => {}
-        WorkbenchTier::Standard => {
-            ui.painter().line_segment([egui::Pos2::new(icon_c.x + 1.5, box_r.min.y + 1.0), egui::Pos2::new(icon_c.x + 1.5, box_r.max.y - 1.0)], st);
-        }
-        WorkbenchTier::Workspace => {
-            ui.painter().line_segment([egui::Pos2::new(icon_c.x - 1.8, box_r.min.y + 1.0), egui::Pos2::new(icon_c.x - 1.8, box_r.max.y - 1.0)], st);
-            ui.painter().line_segment([egui::Pos2::new(icon_c.x + 2.0, box_r.min.y + 1.0), egui::Pos2::new(icon_c.x + 2.0, box_r.max.y - 1.0)], st);
-        }
+    if !snap.bookmarks.is_empty()
+        && left_x + 48.0 < left_limit
+        && let Some(bm_ev) = show_bookmarks_status_pill(ui, &mut left_x, center_y, left_limit, snap.bookmarks, palette)
+    {
+        event = Some(bm_ev);
     }
-    let text_color = if is_open || resp.hovered() { palette.text_normal } else { palette.text_muted };
-    let text_pos = egui::Pos2::new(rect.min.x + 20.0, center_y - galley.size().y * 0.5);
-    ui.painter().galley(text_pos, galley, text_color);
-    if !is_open {
-        show_codex_tooltip_placed(ui, &resp, tr("Switch Workbench Mode"), None, TooltipPlacement::Above, palette);
+    // FigCraft left-aligned document telemetry (`Ln X, Col Y  |  N lines · M chars  |  status`).
+    let mut cur = LeftTelemetryCursor { x: left_x, limit: left_limit, center_y };
+    let caret_label = format_caret_label(snap);
+    paint_left_telemetry(ui, &mut cur, &caret_label, palette.text_normal, false, palette);
+    let stats_label = format_stats_label(snap);
+    paint_left_telemetry(ui, &mut cur, &stats_label, palette.text_muted, true, palette);
+    if !snap.status_note.is_empty() && cur.x + 28.0 < cur.limit {
+        paint_left_telemetry(ui, &mut cur, snap.status_note, palette.text_muted, true, palette);
     }
-
-    if resp.clicked() {
-        toggle_dropdown(ui.ctx(), id_salt);
-    }
-    if is_dropdown_open(ui.ctx(), id_salt) {
-        let entries = vec![
-            DropdownEntry::Heading(tr("Workbench Mode").to_owned()),
-            DropdownEntry::Item { label: tr("Minimal Mode").to_owned(), checked: tier == WorkbenchTier::Minimal, value: WorkbenchTier::Minimal },
-            DropdownEntry::Item { label: tr("Standard Mode").to_owned(), checked: tier == WorkbenchTier::Standard, value: WorkbenchTier::Standard },
-            DropdownEntry::Item {
-                label: tr("Workspace Mode").to_owned(),
-                checked: tier == WorkbenchTier::Workspace,
-                value: WorkbenchTier::Workspace,
-            },
-        ];
-        let cfg = DropdownConfig {
-            id_salt,
-            anchor_rect: rect,
-            placement: PopupPlacement::Above,
-            highlight: RowHighlight::Soft,
-            min_width: 184.0,
-            searchable: false,
-            search_placeholder: "",
-        };
-        return show_dropdown_popup(ui.ctx(), &cfg, &entries, palette);
-    }
-    None
+    event
 }

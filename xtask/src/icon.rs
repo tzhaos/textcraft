@@ -29,6 +29,30 @@ pub fn run_icon_build() -> bool {
     }
 }
 
+/// Renders an arbitrary SVG into a 256×256 PNG and a multi-resolution Dark/Light preview sheet
+/// without modifying the repository's committed icon assets.
+pub fn run_icon_preview(svg_path: &str, out_png: &str, out_sheet: &str) -> bool {
+    let run = || -> Result<(), String> {
+        let svg_bytes = fs::read(svg_path).map_err(|e| format!("failed to read {svg_path}: {e}"))?;
+        let options = usvg::Options::default();
+        let tree = usvg::Tree::from_data(&svg_bytes, &options).map_err(|e| format!("invalid SVG {svg_path}: {e}"))?;
+        if let Some(parent) = Path::new(out_png).parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
+        }
+        let png_bytes = render_svg_png(&tree, 256)?;
+        fs::write(out_png, png_bytes).map_err(|e| format!("failed to write {out_png}: {e}"))?;
+        write_preview_sheet_to(&tree, out_sheet)?;
+        Ok(())
+    };
+    match run() {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("icon preview error: {error}");
+            false
+        }
+    }
+}
+
 fn build_icons() -> Result<(), String> {
     let svg_bytes = fs::read(SVG_SOURCE).map_err(|e| format!("failed to read {SVG_SOURCE}: {e}"))?;
     let options = usvg::Options::default();
@@ -136,6 +160,10 @@ fn encode_ico_png_entries(entries: &[(u32, Vec<u8>)]) -> Result<Vec<u8>, String>
 }
 
 fn write_preview_sheet(tree: &usvg::Tree) -> Result<(), String> {
+    write_preview_sheet_to(tree, PREVIEW_OUTPUT)
+}
+
+fn write_preview_sheet_to(tree: &usvg::Tree, out_path: &str) -> Result<(), String> {
     const W: u32 = 760;
     const H: u32 = 620;
     let mut canvas = vec![0u8; (W * H * 4) as usize];
@@ -160,11 +188,11 @@ fn write_preview_sheet(tree: &usvg::Tree) -> Result<(), String> {
         x_cursor += size + 30;
     }
 
-    if let Some(parent) = Path::new(PREVIEW_OUTPUT).parent() {
+    if let Some(parent) = Path::new(out_path).parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create preview dir: {e}"))?;
     }
     let png_bytes = encode_rgba_png(&canvas, W, H)?;
-    fs::write(PREVIEW_OUTPUT, png_bytes).map_err(|e| format!("failed to write {PREVIEW_OUTPUT}: {e}"))?;
+    fs::write(out_path, png_bytes).map_err(|e| format!("failed to write {out_path}: {e}"))?;
     Ok(())
 }
 

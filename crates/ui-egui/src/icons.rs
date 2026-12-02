@@ -67,8 +67,10 @@ pub enum LucideIcon {
     PanelTop,
     PanelBottom,
     X,
+    ChevronLeft,
     ChevronRight,
     ChevronDown,
+    ArrowLeftRight,
     Palette,
     Bell,
     Lock,
@@ -129,8 +131,10 @@ impl LucideIcon {
         Self::PanelTop,
         Self::PanelBottom,
         Self::X,
+        Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
+        Self::ArrowLeftRight,
         Self::Palette,
         Self::Bell,
         Self::Lock,
@@ -244,8 +248,10 @@ impl LucideIcon {
             Self::PanelTop => r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/>"#,
             Self::PanelBottom => r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/>"#,
             Self::X => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
+            Self::ChevronLeft => r#"<path d="m15 18-6-6 6-6"/>"#,
             Self::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
             Self::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Self::ArrowLeftRight => r#"<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>"#,
             Self::Palette => {
                 r#"<circle cx="13.5" cy="6.5" r=".5" fill="white"/><circle cx="17.5" cy="10.5" r=".5" fill="white"/><circle cx="8.5" cy="7.5" r=".5" fill="white"/><circle cx="6.5" cy="12.5" r=".5" fill="white"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>"#
             }

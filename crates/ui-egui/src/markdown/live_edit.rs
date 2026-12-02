@@ -7,8 +7,11 @@ use textcraft_engine::{Document, DocumentId};
 use crate::fonts::{md_bold_font, md_italic_font};
 use crate::i18n::tr;
 use crate::palette::EditorPalette;
+use crate::storage::MarkdownStylePreset;
 use crate::ui_kit::{UiRadius, UiType, paint_smooth_rounded_rect};
 
+pub(super) use super::live_layouter::map_rendered_char_to_raw;
+use super::live_layouter::{TyporaLayoutSpec, build_typora_code_layout_job, build_typora_inline_layout_job};
 use super::parser::{MdBlockKind, MdNode, TableAlign, beautify_math};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +30,7 @@ pub(super) enum LiveBlockMode {
 }
 
 pub(super) struct ActiveLiveEdit {
+    pub(super) pane_id: u64,
     pub(super) doc_id: DocumentId,
     pub(super) start_line: usize,
     pub(super) end_line: usize,
@@ -96,12 +100,13 @@ pub(super) fn collect_live_items(nodes: &[MdNode], total_lines: usize) -> Vec<Li
     items
 }
 
-pub(super) fn open_edit_for_node(doc: &Document, node: &MdNode, cursor: LiveCursorPos) -> ActiveLiveEdit {
+pub(super) fn open_edit_for_node(pane_id: u64, doc: &Document, node: &MdNode, cursor: LiveCursorPos) -> ActiveLiveEdit {
     match &node.kind {
         MdBlockKind::CodeBlock { lang, code } => {
             let open_line = doc.buffer.line_without_eol(node.start_line).unwrap_or_default();
             let fence = if open_line.trim_start().starts_with("~~~") { String::from("~~~") } else { String::from("```") };
             ActiveLiveEdit {
+                pane_id,
                 doc_id: doc.id,
                 start_line: node.start_line,
                 end_line: node.end_line,
@@ -113,6 +118,7 @@ pub(super) fn open_edit_for_node(doc: &Document, node: &MdNode, cursor: LiveCurs
             }
         }
         MdBlockKind::MathBlock(formula) => ActiveLiveEdit {
+            pane_id,
             doc_id: doc.id,
             start_line: node.start_line,
             end_line: node.end_line,
@@ -123,6 +129,7 @@ pub(super) fn open_edit_for_node(doc: &Document, node: &MdNode, cursor: LiveCurs
             is_virtual_blank: false,
         },
         MdBlockKind::Table { headers, alignments, rows } => ActiveLiveEdit {
+            pane_id,
             doc_id: doc.id,
             start_line: node.start_line,
             end_line: node.end_line,
@@ -134,12 +141,13 @@ pub(super) fn open_edit_for_node(doc: &Document, node: &MdNode, cursor: LiveCurs
         },
         _ => {
             let raw = extract_line_range_text(doc, node.start_line, node.end_line);
-            build_edit_from_raw(doc.id, node.start_line, node.end_line, raw, Some(cursor))
+            build_edit_from_raw(pane_id, doc.id, node.start_line, node.end_line, raw, Some(cursor))
         }
     }
 }
 
 pub(super) fn build_edit_from_raw(
+    pane_id: u64,
     doc_id: DocumentId,
     start_line: usize,
     end_line: usize,
@@ -148,6 +156,7 @@ pub(super) fn build_edit_from_raw(
 ) -> ActiveLiveEdit {
     let is_blank = raw.trim().is_empty();
     ActiveLiveEdit {
+        pane_id,
         doc_id,
         start_line,
         end_line,
@@ -204,10 +213,11 @@ pub(super) fn show_active_live_block(
     edit: &mut ActiveLiveEdit,
     content_w: f32,
     base_font_size: f32,
+    style: MarkdownStylePreset,
     palette: &EditorPalette,
 ) -> (Rect, InlineEditOutcome) {
     match edit.mode {
-        LiveBlockMode::Inline => show_inline_live_editor(ui, edit, content_w, base_font_size, palette),
+        LiveBlockMode::Inline => show_inline_live_editor(ui, edit, content_w, base_font_size, style, palette),
         LiveBlockMode::Code { .. } => show_code_live_editor(ui, edit, content_w, base_font_size, palette),
         LiveBlockMode::Math => show_math_live_editor(ui, edit, content_w, base_font_size, palette),
         LiveBlockMode::Table { .. } => show_table_live_editor(ui, edit, content_w, base_font_size, palette),
@@ -219,9 +229,10 @@ fn show_inline_live_editor(
     edit: &mut ActiveLiveEdit,
     content_w: f32,
     base_font_size: f32,
+    style: MarkdownStylePreset,
     palette: &EditorPalette,
 ) -> (Rect, InlineEditOutcome) {
-    let edit_id = ui.make_persistent_id(("md_live_inline_edit", edit.doc_id, edit.start_line));
+    let edit_id = ui.make_persistent_id(("md_live_inline_edit", edit.pane_id, edit.doc_id, edit.start_line));
     let (caret_idx, sel_range) = read_text_edit_selection(ui.ctx(), edit_id, &edit.text);
     edit.selection = sel_range;
 
@@ -229,25 +240,22 @@ fn show_inline_live_editor(
     let is_quote = edit.text.trim_start().starts_with('>');
     let is_list = detect_list_line_prefix(line_containing_char(&edit.text, caret_idx).0).is_some();
 
+    let slash_query = super::slash_menu::detect_slash_query(&edit.text).map(str::to_owned);
     let had_cursor_req = edit.cursor_req.is_some();
-    let mut outcome = intercept_inline_keys(ui.ctx(), edit, edit_id, caret_idx, is_list, is_quote);
-
-    let scale = (base_font_size / 14.0).clamp(0.7, 3.5);
-    let font = if let Some(lvl) = heading_lvl {
-        let sz = match lvl {
-            1 => 25.0 * scale,
-            2 => 19.5 * scale,
-            3 => 16.5 * scale,
-            4 => 14.8 * scale,
-            _ => 13.8 * scale,
-        };
-        md_bold_font(ui.ctx(), sz)
-    } else {
-        UiType::proportional(base_font_size.max(10.0))
-    };
+    let mut outcome =
+        if slash_query.is_some() { InlineEditOutcome::None } else { intercept_inline_keys(ui.ctx(), edit, edit_id, caret_idx, is_list, is_quote) };
 
     if let Some(lvl) = heading_lvl {
-        ui.add_space(if lvl <= 2 { 14.0 } else { 10.0 });
+        let top_space = match (style, lvl) {
+            (MarkdownStylePreset::Antigravity, 1 | 2) => 18.0,
+            (MarkdownStylePreset::Antigravity, 3) => 14.0,
+            (MarkdownStylePreset::MinimalProse, 1) => 18.0,
+            (MarkdownStylePreset::MinimalProse, 2) => 16.0,
+            (_, 1) => 14.0,
+            (_, 2) => 16.0,
+            _ => 10.0,
+        };
+        ui.add_space(top_space);
     }
 
     let start_pos = ui.cursor().min;
@@ -259,22 +267,34 @@ fn show_inline_live_editor(
             bottom: 8,
         })
     } else {
-        Frame::NONE.inner_margin(Margin::symmetric(0, 2))
+        Frame::NONE.inner_margin(Margin::ZERO)
     };
 
     let inner_w = if is_quote { (content_w - 26.0).max(160.0) } else { content_w };
     let hint_text =
         if edit.text.is_empty() && edit.start_line == 0 { tr("Start writing Markdown… (# Heading, **bold**, - list, ```code)") } else { "" };
 
+    let sel_bytes = (char_to_byte(&edit.text, edit.selection.0), char_to_byte(&edit.text, edit.selection.1));
+    let ctx_clone = ui.ctx().clone();
+    let palette_copy = *palette;
+    let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+        let job = build_typora_inline_layout_job(
+            buf.as_str(),
+            &TyporaLayoutSpec { ctx: &ctx_clone, base_font_size, wrap_width, sel_bytes, style, palette: &palette_copy },
+        );
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+
     let frame_resp = frame.show(ui, |ui| {
         ui.set_min_width(inner_w);
         let rows = edit.text.split('\n').count().clamp(1, 24);
         let te = TextEdit::multiline(&mut edit.text)
             .id(edit_id)
-            .font(font)
+            .layouter(&mut layouter)
             .desired_width(inner_w)
             .desired_rows(rows)
             .frame(Frame::NONE)
+            .margin(Margin::ZERO)
             .hint_text(RichText::new(hint_text).color(palette.gutter_text));
         let out = te.show(ui);
         apply_cursor_request(ui.ctx(), edit_id, &edit.text, &mut edit.cursor_req, &out.response);
@@ -289,39 +309,41 @@ fn show_inline_live_editor(
     });
 
     let block_rect = frame_resp.response.rect;
+    if let Some(ref sq) = slash_query
+        && let Some(snippet) = super::slash_menu::show_slash_command_menu(ui.ctx(), block_rect, sq, palette)
+    {
+        edit.text = snippet.to_owned();
+        edit.cursor_req = Some(LiveCursorPos::End);
+        outcome = InlineEditOutcome::Changed;
+    }
     if is_quote {
         let bar = Rect::from_min_size(block_rect.min, Vec2::new(3.0, block_rect.height()));
         ui.painter().rect_filled(bar, 1.5, palette.accent_solid);
-    } else {
-        // Subtle Typora-like left-margin indicator & optional H1–H6 tag without shifting text.
-        let bar = Rect::from_min_max(
-            Pos2::new(start_pos.x - 10.0, block_rect.min.y + 3.0),
-            Pos2::new(start_pos.x - 8.0, (block_rect.max.y - 3.0).max(block_rect.min.y + 10.0)),
+    } else if let Some(lvl) = heading_lvl {
+        // Quiet Typora-style `H1`–`H6` margin badge without drawing any jarring box around paragraphs.
+        ui.painter().text(
+            Pos2::new(start_pos.x - 10.0, block_rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("H{lvl}"),
+            FontId::monospace(10.5),
+            palette.gutter_text,
         );
-        ui.painter().rect_filled(bar, 1.0, palette.accent_solid);
-        if let Some(lvl) = heading_lvl {
-            ui.painter().text(
-                Pos2::new(start_pos.x - 15.0, block_rect.center().y),
-                Align2::RIGHT_CENTER,
-                format!("H{lvl}"),
-                FontId::monospace(10.5),
-                palette.gutter_text,
-            );
-        }
     }
 
     if let Some(lvl) = heading_lvl {
-        if lvl <= 2 {
-            ui.add_space(4.0);
+        if lvl <= 2 && style == MarkdownStylePreset::GitHub {
+            ui.add_space(5.0);
             let r = ui.available_rect_before_wrap();
             ui.painter()
                 .line_segment([Pos2::new(r.min.x, r.min.y), Pos2::new(r.min.x + content_w, r.min.y)], Stroke::new(1.0, palette.gutter_divider));
+            ui.add_space(9.0);
+        } else if lvl <= 2 {
             ui.add_space(8.0);
         } else {
-            ui.add_space(5.0);
+            ui.add_space(6.0);
         }
     } else {
-        ui.add_space(10.0);
+        ui.add_space(if style == MarkdownStylePreset::MinimalProse { 13.0 } else { 10.0 });
     }
 
     if had_cursor_req {
@@ -347,16 +369,23 @@ fn intercept_inline_keys(
         let (line, start) = line_containing_char(&edit.text, caret_idx);
         (line.to_owned(), start)
     };
+    let total_chars = edit.text.chars().count();
     let on_first_line = !char_slice(&edit.text, 0, caret_idx).contains('\n');
-    let on_last_line = !char_slice(&edit.text, caret_idx, edit.text.chars().count()).contains('\n');
+    let on_last_line = !char_slice(&edit.text, caret_idx, total_chars).contains('\n');
     let no_selection = edit.selection.0 == edit.selection.1;
 
-    // 1. ArrowUp at first line -> previous block.
-    if on_first_line && no_selection && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+    // 1. ArrowUp on first line OR ArrowLeft at char 0 -> seamlessly enter previous block at its end.
+    if no_selection
+        && ((on_first_line && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)))
+            || (caret_idx == 0 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft))))
+    {
         return InlineEditOutcome::NavigatePrev;
     }
-    // 2. ArrowDown at last line -> next block.
-    if on_last_line && no_selection && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+    // 2. ArrowDown on last line OR ArrowRight at end -> seamlessly enter next block at its start.
+    if no_selection
+        && ((on_last_line && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)))
+            || (caret_idx >= total_chars && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight))))
+    {
         return InlineEditOutcome::NavigateNext;
     }
     // 3. Backspace at position 0 -> strip prefix / delete empty / merge with previous block.
@@ -439,7 +468,7 @@ fn show_code_live_editor(
     base_font_size: f32,
     palette: &EditorPalette,
 ) -> (Rect, InlineEditOutcome) {
-    let edit_id = ui.make_persistent_id(("md_live_code_edit", edit.doc_id, edit.start_line));
+    let edit_id = ui.make_persistent_id(("md_live_code_edit", edit.pane_id, edit.doc_id, edit.start_line));
     let (caret_idx, sel_range) = read_text_edit_selection(ui.ctx(), edit_id, &edit.text);
     edit.selection = sel_range;
 
@@ -466,7 +495,7 @@ fn show_code_live_editor(
     let box_w = content_w.max(180.0);
     let card = Frame::NONE
         .fill(palette.gutter_bg)
-        .stroke(Stroke::new(1.2, palette.accent_solid))
+        .stroke(Stroke::new(1.0, palette.card_border))
         .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
         .inner_margin(Margin::ZERO);
     let frame_resp = card.show(ui, |ui| {
@@ -506,12 +535,23 @@ fn show_code_live_editor(
             });
         });
 
+        let active_lang = match &edit.mode {
+            LiveBlockMode::Code { lang, .. } => lang.clone(),
+            _ => String::new(),
+        };
+        let code_font_sz = (base_font_size - 1.5).max(10.5);
+        let palette_copy = *palette;
+        let mut code_layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+            let job = build_typora_code_layout_job(&active_lang, buf.as_str(), wrap_width, code_font_sz, &palette_copy);
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+
         Frame::NONE.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
             let code_w = (box_w - 24.0).max(120.0);
             let rows = edit.text.split('\n').count().clamp(2, 28);
             let out = TextEdit::multiline(&mut edit.text)
                 .id(edit_id)
-                .font(FontId::monospace((base_font_size - 1.5).max(10.5)))
+                .layouter(&mut code_layouter)
                 .desired_width(code_w)
                 .desired_rows(rows)
                 .code_editor()
@@ -537,7 +577,7 @@ fn show_math_live_editor(
     base_font_size: f32,
     palette: &EditorPalette,
 ) -> (Rect, InlineEditOutcome) {
-    let edit_id = ui.make_persistent_id(("md_live_math_edit", edit.doc_id, edit.start_line));
+    let edit_id = ui.make_persistent_id(("md_live_math_edit", edit.pane_id, edit.doc_id, edit.start_line));
     let had_cursor_req = edit.cursor_req.is_some();
     let mut outcome = InlineEditOutcome::None;
     if ui.ctx().memory(|m| m.has_focus(edit_id)) && ui.ctx().input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
@@ -546,7 +586,7 @@ fn show_math_live_editor(
     let box_w = content_w.max(180.0);
     let card = Frame::NONE
         .fill(palette.gutter_bg)
-        .stroke(Stroke::new(1.2, palette.accent_solid))
+        .stroke(Stroke::new(1.0, palette.card_border))
         .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
         .inner_margin(Margin::symmetric(14, 10));
     let frame_resp = card.show(ui, |ui| {
@@ -609,7 +649,7 @@ fn show_table_live_editor(
 
     let card = Frame::NONE
         .fill(palette.card_bg)
-        .stroke(Stroke::new(1.2, palette.accent_solid))
+        .stroke(Stroke::new(1.0, palette.card_border))
         .corner_radius(CornerRadius::same(UiRadius::CONTROL as u8))
         .inner_margin(Margin::symmetric(8, 8));
     let frame_resp = card.show(ui, |ui| {
@@ -645,7 +685,7 @@ fn show_table_live_editor(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (c_idx, h) in headers.iter_mut().enumerate() {
-                let cid = ui.make_persistent_id(("md_live_tbl_h", edit.doc_id, edit.start_line, c_idx));
+                let cid = ui.make_persistent_id(("md_live_tbl_h", edit.pane_id, edit.doc_id, edit.start_line, c_idx));
                 let r = ui.add(TextEdit::singleline(h).id(cid).font(md_bold_font(ui.ctx(), cell_font.size)).desired_width(cell_w));
                 if edit.cursor_req.is_some() && *focused_cell == (0, c_idx) {
                     r.request_focus();
@@ -668,7 +708,7 @@ fn show_table_live_editor(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (c_idx, cell) in row.iter_mut().take(cols).enumerate() {
-                    let cid = ui.make_persistent_id(("md_live_tbl_c", edit.doc_id, edit.start_line, r_idx, c_idx));
+                    let cid = ui.make_persistent_id(("md_live_tbl_c", edit.pane_id, edit.doc_id, edit.start_line, r_idx, c_idx));
                     let r = ui.add(TextEdit::singleline(cell).id(cid).font(cell_font.clone()).desired_width(cell_w));
                     if r.has_focus() {
                         *focused_cell = (r_idx + 1, c_idx);

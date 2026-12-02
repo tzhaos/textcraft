@@ -22,10 +22,10 @@ use crate::i18n::tr;
 use crate::markdown::{MarkdownFormatAction, MarkdownViewMode, MarkdownWorkbench};
 use crate::menu_bar::MenuAction;
 use crate::panels::SearchStudioTab;
-use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, SettingsSection, accent_rgba_for_preset, is_recording_shortcut};
+use crate::settings_view::{SETTINGS_DOC_ID, SettingsAction, accent_rgba_for_preset, is_recording_shortcut};
 use crate::shortcuts::ShortcutContext;
-use crate::split::{PaneId, SplitDirection};
-use crate::storage::{ExternalChangePolicy, PersistedSettings, WorkbenchTier};
+use crate::split::PaneId;
+use crate::storage::{ExternalChangePolicy, PersistedSettings};
 use crate::workers::ASYNC_DIFF_THRESHOLD_BYTES;
 
 impl TextCraftApp {
@@ -67,7 +67,7 @@ impl TextCraftApp {
     }
 
     pub(crate) fn handle_mouse_wheel_zoom(&mut self, ctx: &egui::Context) {
-        if self.split.active_doc_id() == Some(SETTINGS_DOC_ID) {
+        if self.focused_workspace().active_doc_id() == Some(SETTINGS_DOC_ID) {
             self.zoom_wheel_accum = 0.0;
             return;
         }
@@ -122,7 +122,6 @@ impl TextCraftApp {
         match action {
             MenuAction::Command(cmd) => self.run_command(cmd),
             MenuAction::OpenDialog => self.spawn_open_dialog(ctx),
-            MenuAction::OpenFolderDialog => self.spawn_open_folder_dialog(ctx),
             MenuAction::OpenRecent(path) => self.open_file_smart(ctx, path),
             MenuAction::ClearRecent => {
                 self.recent_files.clear();
@@ -138,21 +137,48 @@ impl TextCraftApp {
             }
             MenuAction::SaveAsDialog => self.spawn_save_as_dialog(ctx),
             MenuAction::ExportPdfDialog => self.spawn_export_pdf_dialog(ctx),
+            MenuAction::OpenExportStudio => {
+                self.export_studio.open = true;
+            }
+            MenuAction::OpenRefactorPreview => {
+                let root = self
+                    .engine
+                    .active_document()
+                    .and_then(|d| d.path.as_deref())
+                    .and_then(|p| {
+                        textcraft_engine::git::find_git_root(p).map(|g| g.work_root).or_else(|| p.parent().map(std::path::Path::to_path_buf))
+                    })
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_default();
+                let seed_find = self.find_replace.query.clone();
+                let seed_repl = self.find_replace.replacement.clone();
+                self.refactor_preview.open_with(root, seed_find, seed_repl);
+            }
+            MenuAction::ToggleGitGutter => {
+                self.editor_config.show_git_gutter = !self.editor_config.show_git_gutter;
+                self.settings_dirty = true;
+            }
+            MenuAction::ToggleGitBlame => {
+                self.editor_config.show_git_blame = !self.editor_config.show_git_blame;
+                self.settings_dirty = true;
+            }
+            MenuAction::ToggleStickyScroll => {
+                self.editor_config.sticky_scroll = !self.editor_config.sticky_scroll;
+                self.settings_dirty = true;
+            }
+            MenuAction::ToggleMinimap => {
+                self.editor_config.show_minimap = !self.editor_config.show_minimap;
+                self.settings_dirty = true;
+            }
             MenuAction::OpenSettings => {
                 self.diff_session = None;
-                self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
+                self.focused_workspace_mut().open_doc_in_active_pane(SETTINGS_DOC_ID, true);
                 self.diagnostics.record(LogCategory::UiAction, "settings.open", "tab");
             }
-            MenuAction::OpenToolbarSettings => {
-                self.diff_session = None;
-                self.settings_section = SettingsSection::Toolbar;
-                self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
-                self.diagnostics.record(LogCategory::UiAction, "settings.open", "toolbar");
-            }
-            MenuAction::SetWorkbenchTier(tier) => self.set_workbench_tier(tier),
             MenuAction::CloseActiveTab => {
-                if let Some(doc_id) = self.split.active_doc_id() {
-                    self.request_close_tab(self.split.active_pane(), doc_id);
+                let pane = self.focused_workspace().active_pane();
+                if let Some(doc_id) = self.focused_workspace().active_doc_id() {
+                    self.request_close_tab(pane, doc_id);
                 }
             }
             MenuAction::OpenFind { replace } => {
@@ -201,7 +227,7 @@ impl TextCraftApp {
                     let last_line = doc.buffer.len_lines().saturating_sub(1);
                     let eof = doc.buffer.len_chars();
                     let _ = self.engine.execute(Command::SetSelection { selection: Selection::caret(eof) });
-                    if let Some(editor) = self.split.active_editor_mut() {
+                    if let Some(editor) = self.focused_workspace_mut().active_editor_mut() {
                         editor.pending_scroll_line = Some(last_line);
                     }
                 }
@@ -223,25 +249,22 @@ impl TextCraftApp {
                     self.live_filter.open_fresh();
                 }
             }
-            MenuAction::ToggleOutline => self.toggle_outline(),
             MenuAction::ToggleMarkdownPreview => {
                 if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
-                    let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                    let next = if self.prefs.workbench_tier == WorkbenchTier::Minimal {
-                        if md.mode_for(doc_id) == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live }
-                    } else if md.mode_for(doc_id) == MarkdownViewMode::Split {
-                        MarkdownViewMode::Source
-                    } else {
-                        MarkdownViewMode::Split
-                    };
-                    md.set_mode_for(doc_id, next);
+                    let pane_id = self.focused_workspace().active_pane().0;
+                    let md = self.ensure_markdown_workbench();
+                    let next =
+                        if md.mode_for_pane(pane_id, doc_id) == MarkdownViewMode::Split { MarkdownViewMode::Source } else { MarkdownViewMode::Split };
+                    md.set_mode_for_pane(pane_id, doc_id, next);
                 }
             }
             MenuAction::ToggleMarkdownLive => {
                 if let Some(doc_id) = self.engine.active_document().map(|d| d.id) {
-                    let md = self.markdown.get_or_insert_with(|| Box::new(MarkdownWorkbench::default()));
-                    let next = if md.mode_for(doc_id) == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live };
-                    md.set_mode_for(doc_id, next);
+                    let pane_id = self.focused_workspace().active_pane().0;
+                    let md = self.ensure_markdown_workbench();
+                    let next =
+                        if md.mode_for_pane(pane_id, doc_id) == MarkdownViewMode::Live { MarkdownViewMode::Source } else { MarkdownViewMode::Live };
+                    md.set_mode_for_pane(pane_id, doc_id, next);
                 }
             }
             MenuAction::SetMarkdownStyle(style) => {
@@ -253,29 +276,8 @@ impl TextCraftApp {
                 self.prefs.rainbow_csv_enabled = !self.prefs.rainbow_csv_enabled;
                 self.settings_dirty = true;
             }
-            MenuAction::SplitPane(dir) => self.split_pane_in_direction(self.split.active_pane(), dir),
-            MenuAction::ToggleSyncScroll => {
-                self.split.sync_scroll = !self.split.sync_scroll;
-                self.prefs.sync_scroll = self.split.sync_scroll;
-                self.settings_dirty = true;
-                self.status_note =
-                    if self.split.sync_scroll { String::from("Split sync scroll enabled") } else { String::from("Split sync scroll disabled") };
-                self.diagnostics.record(LogCategory::UiAction, "split.sync_scroll", format!("enabled={}", self.split.sync_scroll));
-            }
-            MenuAction::FocusNextPane => self.focus_next_pane(true),
-            MenuAction::FocusPrevPane => self.focus_next_pane(false),
-            MenuAction::CloseActivePane => self.close_split_pane(self.split.active_pane()),
-            MenuAction::ResetSinglePane => {
-                if let Some(active_id) = self.engine.active_document().map(|d| d.id) {
-                    let all_ids: Vec<DocumentId> = self.engine.documents().iter().map(|d| d.id).collect();
-                    self.split.reset_single(&all_ids, active_id);
-                    self.status_note = String::from("Returned to single-pane layout");
-                    self.diagnostics.record(LogCategory::UiAction, "split.reset", "single_pane");
-                }
-            }
             MenuAction::CompareWithDisk => self.compare_active_with_disk(),
             MenuAction::CompareWithTab(other_id) => self.compare_active_with_tab(other_id),
-            MenuAction::CompareSplitPanes => self.compare_split_panes(),
             MenuAction::JumpDiffHunk { forward } => {
                 if let Some(session) = self.diff_session.as_mut() {
                     session.jump_hunk(forward);
@@ -366,34 +368,6 @@ impl TextCraftApp {
                 self.status_note = err.to_string();
                 self.diagnostics.record(LogCategory::Error, "macro.play_eof", err.to_string());
             }
-        }
-    }
-
-    pub(crate) fn split_pane_in_direction(&mut self, pane: PaneId, dir: SplitDirection) {
-        if self.prefs.workbench_tier == WorkbenchTier::Minimal {
-            self.status_note = tr("Switch to Standard or Workspace mode for Split View").to_owned();
-            return;
-        }
-        let Some(doc_id) = self.split.active_doc_id().or_else(|| self.engine.active_document().map(|d| d.id)) else {
-            return;
-        };
-        let _ = self.split.split_pane(pane, dir, doc_id);
-        self.status_note = format!("Split view ({} groups)", self.split.pane_count());
-        self.diagnostics.record(LogCategory::UiAction, "split.open", format!("dir={dir:?} panes={}", self.split.pane_count()));
-    }
-
-    pub(crate) fn close_split_pane(&mut self, pane: PaneId) {
-        if let Some(doc_id) = self.split.close_pane(pane) {
-            self.sync_engine_to_doc(doc_id);
-            self.status_note = format!("Closed pane ({} remaining)", self.split.pane_count());
-            self.diagnostics.record(LogCategory::UiAction, "split.close", format!("panes={}", self.split.pane_count()));
-        }
-    }
-
-    pub(crate) fn focus_next_pane(&mut self, forward: bool) {
-        if let Some(doc_id) = self.split.focus_cycle(forward) {
-            self.sync_engine_to_doc(doc_id);
-            self.diagnostics.record(LogCategory::UiAction, "split.focus", format!("pane={:?}", self.split.active_pane()));
         }
     }
 
@@ -515,16 +489,17 @@ impl TextCraftApp {
         match cmd {
             PaletteCommand::NewTab => self.apply_menu_action(ctx, MenuAction::Command(Command::NewTab)),
             PaletteCommand::OpenFile => self.apply_menu_action(ctx, MenuAction::OpenDialog),
-            PaletteCommand::OpenFolder => self.apply_menu_action(ctx, MenuAction::OpenFolderDialog),
             PaletteCommand::OpenSettings => self.apply_menu_action(ctx, MenuAction::OpenSettings),
-            PaletteCommand::CustomizeToolbar => self.apply_menu_action(ctx, MenuAction::OpenToolbarSettings),
-            PaletteCommand::ModeMinimal => self.apply_menu_action(ctx, MenuAction::SetWorkbenchTier(WorkbenchTier::Minimal)),
-            PaletteCommand::ModeStandard => self.apply_menu_action(ctx, MenuAction::SetWorkbenchTier(WorkbenchTier::Standard)),
-            PaletteCommand::ModeWorkspace => self.apply_menu_action(ctx, MenuAction::SetWorkbenchTier(WorkbenchTier::Workspace)),
             PaletteCommand::Save => self.apply_menu_action(ctx, MenuAction::SaveSmart),
             PaletteCommand::SaveAs => self.apply_menu_action(ctx, MenuAction::SaveAsDialog),
             PaletteCommand::SaveAll => self.apply_menu_action(ctx, MenuAction::Command(Command::SaveAll)),
             PaletteCommand::ExportPdf => self.apply_menu_action(ctx, MenuAction::ExportPdfDialog),
+            PaletteCommand::OpenExportStudio => self.apply_menu_action(ctx, MenuAction::OpenExportStudio),
+            PaletteCommand::OpenRefactorPreview => self.apply_menu_action(ctx, MenuAction::OpenRefactorPreview),
+            PaletteCommand::ToggleGitGutter => self.apply_menu_action(ctx, MenuAction::ToggleGitGutter),
+            PaletteCommand::ToggleGitBlame => self.apply_menu_action(ctx, MenuAction::ToggleGitBlame),
+            PaletteCommand::ToggleStickyScroll => self.apply_menu_action(ctx, MenuAction::ToggleStickyScroll),
+            PaletteCommand::ToggleMinimap => self.apply_menu_action(ctx, MenuAction::ToggleMinimap),
             PaletteCommand::CloseTab => self.apply_menu_action(ctx, MenuAction::CloseActiveTab),
             PaletteCommand::Find => self.apply_menu_action(ctx, MenuAction::OpenFind { replace: false }),
             PaletteCommand::Replace => self.apply_menu_action(ctx, MenuAction::OpenFind { replace: true }),
@@ -544,13 +519,7 @@ impl TextCraftApp {
             PaletteCommand::NextBookmark => self.apply_menu_action(ctx, MenuAction::JumpBookmark { forward: true }),
             PaletteCommand::PrevBookmark => self.apply_menu_action(ctx, MenuAction::JumpBookmark { forward: false }),
             PaletteCommand::ClearBookmarks => self.apply_menu_action(ctx, MenuAction::Command(Command::ClearBookmarks)),
-            PaletteCommand::Split(dir) => self.apply_menu_action(ctx, MenuAction::SplitPane(dir)),
-            PaletteCommand::ToggleSyncScroll => self.apply_menu_action(ctx, MenuAction::ToggleSyncScroll),
-            PaletteCommand::FocusNextPane => self.apply_menu_action(ctx, MenuAction::FocusNextPane),
-            PaletteCommand::CloseActivePane => self.apply_menu_action(ctx, MenuAction::CloseActivePane),
-            PaletteCommand::ResetSinglePane => self.apply_menu_action(ctx, MenuAction::ResetSinglePane),
             PaletteCommand::CompareWithDisk => self.apply_menu_action(ctx, MenuAction::CompareWithDisk),
-            PaletteCommand::CompareSplitPanes => self.apply_menu_action(ctx, MenuAction::CompareSplitPanes),
             PaletteCommand::CloseDiff => self.apply_menu_action(ctx, MenuAction::CloseDiff),
             PaletteCommand::ToggleWordWrap => self.apply_menu_action(ctx, MenuAction::ToggleWordWrap),
             PaletteCommand::ToggleFollowTail => self.apply_menu_action(ctx, MenuAction::ToggleFollowTail),
@@ -594,7 +563,6 @@ impl TextCraftApp {
             PaletteCommand::FormatToml => self.apply_menu_action(ctx, MenuAction::Command(Command::FormatToml)),
             PaletteCommand::OpenQuickSwitcher => self.apply_menu_action(ctx, MenuAction::OpenQuickSwitcher),
             PaletteCommand::ToggleLiveFilter => self.apply_menu_action(ctx, MenuAction::ToggleLiveFilter),
-            PaletteCommand::ToggleOutline => self.apply_menu_action(ctx, MenuAction::ToggleOutline),
             PaletteCommand::ToggleMarkdownPreview => self.apply_menu_action(ctx, MenuAction::ToggleMarkdownPreview),
             PaletteCommand::ToggleMarkdownLive => self.apply_menu_action(ctx, MenuAction::ToggleMarkdownLive),
             PaletteCommand::ToggleRainbowCsv => self.apply_menu_action(ctx, MenuAction::ToggleRainbowCsv),
@@ -692,11 +660,6 @@ impl TextCraftApp {
                 self.prefs.show_status_bar = on;
                 self.settings_dirty = true;
             }
-            SettingsAction::SetWorkbenchTier(tier) => self.set_workbench_tier(tier),
-            SettingsAction::SetToolbarConfig(cfg) => {
-                self.prefs.toolbar = cfg;
-                self.settings_dirty = true;
-            }
             SettingsAction::SetMarkdownStyle(style) => {
                 self.prefs.markdown_style = style;
                 self.settings_dirty = true;
@@ -776,6 +739,22 @@ impl TextCraftApp {
                 self.editor_config.show_overview_marks = on;
                 self.settings_dirty = true;
             }
+            SettingsAction::SetShowGitGutter(on) => {
+                self.editor_config.show_git_gutter = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetShowGitBlame(on) => {
+                self.editor_config.show_git_blame = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetStickyScroll(on) => {
+                self.editor_config.sticky_scroll = on;
+                self.settings_dirty = true;
+            }
+            SettingsAction::SetShowMinimap(on) => {
+                self.editor_config.show_minimap = on;
+                self.settings_dirty = true;
+            }
             SettingsAction::SetShowIndentGuides(on) => {
                 self.editor_config.show_indent_guides = on;
                 self.settings_dirty = true;
@@ -849,16 +828,6 @@ impl TextCraftApp {
                 self.settings_dirty = true;
                 self.status_note = tr("Cleared recent files").to_owned();
             }
-            SettingsAction::SetSyncScroll(on) => {
-                self.prefs.sync_scroll = on;
-                self.split.sync_scroll = on;
-                self.settings_dirty = true;
-            }
-            SettingsAction::SetDragToSplit(on) => {
-                self.prefs.drag_to_split = on;
-                self.split.drag_to_split = on;
-                self.settings_dirty = true;
-            }
             SettingsAction::SetLargeFileThresholdMib(mib) => {
                 self.editor_config.large_file_threshold_mib = mib.clamp(4, 128);
                 self.settings_dirty = true;
@@ -915,10 +884,7 @@ impl TextCraftApp {
                 self.editor_config.font_revision = self.editor_config.font_revision.wrapping_add(1);
                 self.prefs = defaults.prefs;
                 self.sync_updater_prefs();
-                self.set_workbench_tier(self.prefs.workbench_tier);
                 self.keymap = defaults.keymap;
-                self.split.sync_scroll = self.prefs.sync_scroll;
-                self.split.drag_to_split = self.prefs.drag_to_split;
                 self.font_family = defaults.font_family;
                 self.accent_preset = defaults.accent_preset;
                 self.env = self.env.clone().accent(accent_rgba_for_preset(&self.accent_preset));
@@ -969,17 +935,19 @@ impl TextCraftApp {
     }
 
     pub(crate) fn request_close_tab(&mut self, pane: PaneId, doc_id: DocumentId) {
+        let slot = self.slot_for_pane(pane);
         if doc_id == SETTINGS_DOC_ID {
-            let _ = self.split.close_tab_in_pane(pane, doc_id);
+            if let Some(ws) = self.workspace_for_slot_mut(slot) {
+                let _ = ws.close_tab_in_pane(pane, doc_id);
+            }
             return;
         }
         if let Some((key, entry)) = self.engine.capture_file_state(doc_id) {
             self.file_states.record(key, entry);
             self.file_states_dirty = true;
         }
-        let is_last_view = self.split.doc_view_count(doc_id) <= 1;
         let is_dirty = self.engine.documents().iter().find(|d| d.id == doc_id).is_some_and(textcraft_engine::Document::is_dirty);
-        if is_last_view && is_dirty && !self.prefs.close_without_prompt_keep_drafts {
+        if is_dirty && !self.prefs.close_without_prompt_keep_drafts {
             self.sync_engine_to_doc(doc_id);
             self.pending_close = Some((pane, doc_id));
         } else {
@@ -988,27 +956,23 @@ impl TextCraftApp {
     }
 
     pub(crate) fn force_close_tab(&mut self, pane: PaneId, doc_id: DocumentId) {
-        if self.split.close_tab_in_pane(pane, doc_id) {
+        let slot = self.slot_for_pane(pane);
+        let should_close_engine = self.workspace_for_slot_mut(slot).is_some_and(|ws| ws.close_tab_in_pane(pane, doc_id));
+        if should_close_engine {
+            if let Some(ws) = self.workspace_for_slot_mut(slot) {
+                let _ = ws.remove_tab_only(doc_id);
+            }
+            if let crate::multi_window::WindowSlot::Detached(det_id) = slot {
+                self.detached_windows.retain(|w| w.id != det_id || w.hidden_capture_holder || w.split.tab_count() > 0);
+            }
             if let Some(md) = self.markdown.as_mut() {
                 md.remove_doc(doc_id);
             }
             if let Some(index) = self.doc_index(doc_id) {
                 self.run_command(Command::CloseTab { index });
             }
-        } else if let Some(active) = self.split.active_doc_id() {
+        } else if let Some(active) = self.workspace_for_slot(slot).and_then(crate::split::SplitWorkspace::active_doc_id) {
             self.sync_engine_to_doc(active);
-        }
-    }
-
-    pub(crate) fn compare_split_panes(&mut self) {
-        let Some(active_id) = self.split.active_doc_id() else {
-            return;
-        };
-        if let Some(other) = self.engine.documents().iter().find(|d| d.id != active_id && self.split.doc_view_count(d.id) > 0) {
-            let other_id = other.id;
-            self.compare_active_with_tab(other_id);
-        } else {
-            self.status_note = String::from("Open two different files in split panes to compare them");
         }
     }
 }

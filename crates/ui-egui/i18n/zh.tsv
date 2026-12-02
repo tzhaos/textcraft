@@ -819,3 +819,71 @@
 	Insert Block	插入块
 	Pin Tab	置顶标签页
 	Unpin Tab	取消置顶
+	Contents	目录
+	Collapse to Lines	收起为线条
+	Expand Outline	展开目录
+	Move Outline Left	移至左侧
+	Move Outline Right	移至右侧
+	Move to New Window	移至新窗口
+	Merge into Another Window	合并到另一窗口
+	Export Studio (PDF / HTML)…	导出工作台（PDF / HTML）…
+	Export Studio (Styled PDF / HTML)…	导出工作台（样式化 PDF / HTML）…
+	Markdown Export Studio	Markdown 导出工作台
+	Output Format	输出格式
+	Standalone HTML	单文件 HTML
+	Vector PDF 1.7	矢量 PDF 1.7
+	Typography Theme	排版主题
+	Academic	学术论文
+	Include Table of Contents	自动生成目录大纲
+	Include Document Header & Footer	包含页眉文件名与页码
+	Soft-Wrap Long Code Lines	超长代码行自动软换行
+	Export Styled HTML…	导出单文件 HTML…
+	Export PDF 1.7…	导出矢量 PDF 1.7…
+	Exported Styled HTML	已导出样式化 HTML
+	HTML Export Failed	HTML 导出失败
+	Multi-File Refactor Preview…	跨文件重构预览…
+	Multi-File Refactor & Atomic Replace Preview…	跨文件原子重构与批量替换预览…
+	Multi-File Refactor Preview	跨文件重构预览
+	Multi-File Refactor	跨文件重构
+	Preview	扫描预览
+	Apply Atomically	原子应用替换
+	Rollback Last	一键撤销上次重构
+	Enter search & replacement text and click Preview to review multi-file diffs.	输入查找与替换内容后点击「扫描预览」，即可逐文件核对红绿差异并原子应用。
+	Git Gutter Diff	Git 槽边差异提示
+	Git Inline Blame	Git 行尾 Blame 注释
+	Sticky Scroll Headers	粘性作用域标题（Sticky Scroll）
+	Code Minimap	极简代码迷你地图
+	Toggle Git Gutter Diff Indicators	切换 Git 槽边差异色条
+	Toggle Git Inline Blame	切换 Git 行尾 Blame 注释
+	Toggle Sticky Scroll Scope Headers	切换粘性作用域标题
+	Toggle Code Minimap	切换右侧极简迷你地图
+	Pin enclosing function, struct, or heading scopes to the top edge while scrolling.	滚动时在画布顶部固定最多 2 层所属函数、结构体或标题作用域。
+	Show a whisper-thin right-edge code overview map with click-to-scroll.	在画布右侧显示克制的极简代码缩略图，支持点击与拖拽快速定位。
+	Show added/modified/deleted bars in the gutter with click-to-peek and hunk revert.	在行号槽边缘显示 Git 新增/修改/删除色条，点击即可行内预览并还原变更块。
+	Display subtle ghost author and commit summary at the end of the active line.	在当前光标行末尾以淡雅文字展示提交作者、时间与说明。
+	Git Change Peek · HEAD vs Working	Git 变更块预览 · HEAD vs 工作区
+	Revert Hunk	还原此变更
+	Copy Original	复制原稿
+	Outline section	大纲自动收录
+	Semantic Alert Callout	语义提示框 Callout
+	NOTE / TIP / WARNING	NOTE / TIP / WARNING
+	Mermaid Flowchart	Mermaid 流程图
+	Pure-Rust vector diagram	纯 Rust 矢量渲染
+	Display Math Block	数学公式块
+	Centered LaTeX $$...$$	LaTeX $$...$$ 居中
+	GFM Aligned Table	GFM 对齐表格
+	3×3 editable table	3×3 可编辑列对齐
+	Fenced Code Block	语法高亮代码块
+	Syntax highlighted + Copy	syntect + 一键复制
+	Interactive Task List	交互式任务清单
+	Clickable checkboxes	点击勾选可撤销
+	Footnote Reference	脚注引用
+	Hoverable inline note	行内角标脚注
+	{cursors} cursors	{cursors} 光标
+	Live Paper Preview	实时版式预览
+	Theme, accent color, interface density, and high-DPI display tuning.	主题配色、深靛蓝强调色、界面密度与高分屏渲染调优。
+	Typography, Markdown live style, Git overlays, Sticky Scroll, and editing ergonomics.	字体排版、Markdown 风格、Git 槽边差异、粘性标题与编辑交互。
+	Default encoding, line endings, save hygiene, session recovery, and large-file protection.	新建默认编码、换行符、保存清理、会话恢复与大文件保护阈值。
+	Click any shortcut pill to record a new keybinding with live conflict detection.	点击任意快捷键胶囊直接按键录制，实时检测并提示键位冲突。
+	Windows Explorer integration, multi-threaded updates, and workspace reset.	Windows 资源管理器右键菜单、多线程断点续传更新与配置重置。
+	Errors Only	仅 ERROR

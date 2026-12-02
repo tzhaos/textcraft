@@ -612,7 +612,7 @@ fn render_notification_card(ui: &mut Ui, item: &NotificationItem, width: f32, in
         .stroke(Stroke::new(1.0, palette.card_border))
         .corner_radius(CornerRadius::same(UiRadius::CARD as u8))
         .shadow(shadow)
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin { left: if in_drawer { 12 } else { 15 }, right: 12, top: 10, bottom: 10 })
         .show(ui, |ui| {
             ui.set_width(width - 24.0);
             ui.horizontal_top(|ui| {
@@ -668,6 +668,18 @@ fn render_notification_card(ui: &mut Ui, item: &NotificationItem, width: f32, in
             });
         })
         .response;
+
+    if !in_drawer {
+        let rail_color = match item.tone {
+            NotificationTone::Success => palette.diff_add_fg,
+            NotificationTone::Warning => palette.warn_fg,
+            NotificationTone::Error => palette.diff_del_fg,
+            NotificationTone::Info | NotificationTone::Progress => palette.accent_solid,
+        };
+        let rail =
+            Rect::from_min_max(Pos2::new(resp.rect.min.x + 1.0, resp.rect.min.y + 8.0), Pos2::new(resp.rect.min.x + 4.0, resp.rect.max.y - 8.0));
+        ui.painter().rect_filled(rail, CornerRadius::same(2), rail_color);
+    }
 
     CardOutcome { hovered: resp.hovered(), dismissed, action }
 }

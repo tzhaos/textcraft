@@ -97,10 +97,12 @@ pub fn show_dropdown_trigger(ui: &mut Ui, id_salt: &str, label: &str, palette: &
     }
 
     let is_open = is_dropdown_open(ui.ctx(), id_salt);
-    let fill = if is_open || resp.hovered() { palette.control_hover_fill } else { palette.control_fill };
-    let stroke_color = if is_open { palette.caret } else { palette.control_border };
+    let fill = if is_open || resp.hovered() { palette.card_row_hover_bg } else { palette.card_bg };
+    let stroke_color = if is_open { palette.accent_solid } else { palette.card_border };
 
     let painter = ui.painter();
+    let shadow_col = Color32::from_black_alpha(if palette.is_dark { 26 } else { 9 });
+    paint_smooth_rounded_rect(painter, rect.translate(Vec2::new(0.0, 1.0)), UiRadius::CONTROL, shadow_col, Stroke::NONE);
     paint_smooth_rounded_rect(painter, rect, UiRadius::CONTROL, fill, Stroke::new(1.0, stroke_color));
 
     let text_pos = Pos2::new(rect.min.x + left_pad, rect.center().y - galley.size().y * 0.5);

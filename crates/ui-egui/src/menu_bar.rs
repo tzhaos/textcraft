@@ -13,8 +13,7 @@ use crate::editor_view::EditorConfig;
 use crate::i18n::tr;
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
-use crate::split::SplitDirection;
-use crate::storage::{MarkdownStylePreset, WorkbenchTier};
+use crate::storage::MarkdownStylePreset;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
 use crate::ui_kit::{
     UiRadius, UiType, clean_menu_label, compute_rect_popup_pos, compute_submenu_pos, paint_checkmark, paint_right_chevron, paint_smooth_rounded_rect,
@@ -46,8 +45,6 @@ pub enum MenuAction {
     Command(Command),
     /// Open native file picker dialog.
     OpenDialog,
-    /// Open native folder picker dialog (activates Workspace Mode).
-    OpenFolderDialog,
     /// Open a recently accessed file path.
     OpenRecent(PathBuf),
     /// Clear the MRU recent-files list.
@@ -58,12 +55,20 @@ pub enum MenuAction {
     SaveAsDialog,
     /// Export the active document as a paginated PDF 1.7 file via `craft-pdf`.
     ExportPdfDialog,
+    /// Open the v1.9 Styled Markdown Export Studio (PDF 1.7 & Standalone HTML).
+    OpenExportStudio,
+    /// Open the v2.0 Project-Wide Multi-File Refactor & Atomic Replace Preview.
+    OpenRefactorPreview,
+    /// Toggle v2.0 pure-Rust Git gutter diff bars & click-to-peek hunks.
+    ToggleGitGutter,
+    /// Toggle v2.0 ghost end-of-line Git blame annotation on the active line.
+    ToggleGitBlame,
+    /// Toggle v2.0 Sticky Scroll enclosing scope headers.
+    ToggleStickyScroll,
+    /// Toggle v2.0 Whisper right-edge Code Minimap.
+    ToggleMinimap,
     /// Open or focus the Settings tab (`Ctrl+,`).
     OpenSettings,
-    /// Open Settings directly on the Toolbar customization section.
-    OpenToolbarSettings,
-    /// Switch the progressive on-demand workbench tier (`Minimal` / `Standard` / `Workspace`).
-    SetWorkbenchTier(WorkbenchTier),
     /// Close the active document tab (`Ctrl+W`).
     CloseActiveTab,
     /// Open Find (or Find & Replace) floating bar.
@@ -96,8 +101,6 @@ pub enum MenuAction {
     CycleMruTab,
     /// Toggle the non-destructive Live Line Filter bar (`Ctrl+Alt+F`).
     ToggleLiveFilter,
-    /// Toggle the lightweight Single-File Document Outline drawer (`Ctrl+Shift+O`).
-    ToggleOutline,
     /// Toggle the live Markdown split preview pane (`Ctrl+Shift+V`).
     ToggleMarkdownPreview,
     /// Toggle single-canvas Markdown Live WYSIWYG mode.
@@ -106,24 +109,10 @@ pub enum MenuAction {
     SetMarkdownStyle(MarkdownStylePreset),
     /// Toggle Rainbow CSV/TSV column coloring.
     ToggleRainbowCsv,
-    /// Split the active pane in `SplitDirection`.
-    SplitPane(SplitDirection),
-    /// Toggle synchronized scrolling across split panes.
-    ToggleSyncScroll,
-    /// Cycle focus to the next split pane (`F6`).
-    FocusNextPane,
-    /// Cycle focus to the previous split pane (`Shift+F6`).
-    FocusPrevPane,
-    /// Close the currently focused split pane.
-    CloseActivePane,
-    /// Collapse all split panes back into a single pane.
-    ResetSinglePane,
     /// Compare active document buffer with its saved copy on disk.
     CompareWithDisk,
     /// Compare active document with another open tab.
     CompareWithTab(DocumentId),
-    /// Compare the documents shown in two split panes.
-    CompareSplitPanes,
     /// Jump to next/previous diff hunk (`F7` / `Shift+F7`).
     JumpDiffHunk { forward: bool },
     /// Close the built-in diff viewer.
@@ -166,10 +155,6 @@ pub struct MenuBarSnapshot<'a> {
     pub diff_open: bool,
     /// Current editor formatting and visibility settings.
     pub editor_config: EditorConfig,
-    /// Whether split view currently has more than one pane.
-    pub is_split: bool,
-    /// Whether split panes scroll in sync.
-    pub sync_scroll: bool,
     /// Current light/dark/system mode.
     pub active_mode: ModeChoice,
     /// Whether high-contrast mode is enabled.
@@ -182,8 +167,6 @@ pub struct MenuBarSnapshot<'a> {
     pub has_macro: bool,
     /// Whether the non-destructive Live Line Filter bar is open.
     pub live_filter_open: bool,
-    /// Whether the single-file Document Outline drawer is open.
-    pub outline_open: bool,
     /// Whether the live Markdown split preview pane is open.
     pub markdown_preview_open: bool,
     /// Whether Markdown Live WYSIWYG mode is active.
@@ -192,8 +175,6 @@ pub struct MenuBarSnapshot<'a> {
     pub markdown_style: MarkdownStylePreset,
     /// Whether Rainbow CSV/TSV column highlighting is enabled.
     pub rainbow_csv_enabled: bool,
-    /// Active progressive on-demand workbench tier (`Minimal` / `Standard` / `Workspace`).
-    pub workbench_tier: WorkbenchTier,
 }
 
 /// One compact vector icon button inside a horizontal [`MenuRow::IconStrip`].
@@ -284,13 +265,13 @@ fn build_file_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>>
     vec![
         MenuRow::action(tr("&New Tab"), "Ctrl+N", MenuAction::Command(Command::NewTab)),
         MenuRow::action(tr("&Open…"), "Ctrl+O", MenuAction::OpenDialog),
-        MenuRow::action(tr("Open Folder…"), "", MenuAction::OpenFolderDialog),
         MenuRow::submenu(tr("Recent Files"), !snap.recent_files.is_empty(), recent_children),
         MenuRow::Divider,
         MenuRow::action(tr("&Save"), "Ctrl+S", MenuAction::SaveSmart),
         MenuRow::action(tr("Save &As…"), "Ctrl+Shift+S", MenuAction::SaveAsDialog),
         MenuRow::action(tr("Save A&ll"), "", MenuAction::Command(Command::SaveAll)),
         MenuRow::action(tr("Export as PDF…"), "", MenuAction::ExportPdfDialog),
+        MenuRow::action(tr("Export Studio (PDF / HTML)…"), "", MenuAction::OpenExportStudio),
         MenuRow::Divider,
         MenuRow::action(tr("Se&ttings…"), "Ctrl+,", MenuAction::OpenSettings),
         MenuRow::action(tr("Check for Updates…"), "", MenuAction::CheckForUpdates),
@@ -424,6 +405,7 @@ fn build_search_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction
         MenuRow::action(tr("&Find…"), "Ctrl+F", MenuAction::OpenFind { replace: false }),
         MenuRow::action(tr("&Replace…"), "Ctrl+H", MenuAction::OpenFind { replace: true }),
         MenuRow::action(tr("Find in F&iles…"), "Ctrl+Shift+F", MenuAction::OpenFindInFiles),
+        MenuRow::action(tr("Multi-File Refactor Preview…"), "", MenuAction::OpenRefactorPreview),
         MenuRow::check(tr("Live Line Filter…"), "Ctrl+Alt+F", snap.live_filter_open, MenuAction::ToggleLiveFilter),
         MenuRow::Divider,
         MenuRow::action(tr("&Go to Line…"), "Ctrl+G", MenuAction::OpenGoToLine),
@@ -477,53 +459,10 @@ fn build_view_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>>
     vec![
         MenuRow::action(tr("Command &Palette…"), "Ctrl+Shift+P", MenuAction::OpenCommandPalette),
         MenuRow::action(tr("Quick Switch File / Tab…"), "Ctrl+P", MenuAction::OpenQuickSwitcher),
-        MenuRow::submenu(
-            tr("Workbench Mode"),
-            true,
-            vec![
-                MenuRow::check(
-                    tr("Minimal Mode"),
-                    "",
-                    snap.workbench_tier == WorkbenchTier::Minimal,
-                    MenuAction::SetWorkbenchTier(WorkbenchTier::Minimal),
-                ),
-                MenuRow::check(
-                    tr("Standard Mode"),
-                    "",
-                    snap.workbench_tier == WorkbenchTier::Standard,
-                    MenuAction::SetWorkbenchTier(WorkbenchTier::Standard),
-                ),
-                MenuRow::check(
-                    tr("Workspace Mode"),
-                    "",
-                    snap.workbench_tier == WorkbenchTier::Workspace,
-                    MenuAction::SetWorkbenchTier(WorkbenchTier::Workspace),
-                ),
-            ],
-        ),
-        MenuRow::action(tr("Customize Toolbar…"), "", MenuAction::OpenToolbarSettings),
         MenuRow::submenu(tr("Appearance & Theme"), true, theme_items),
         MenuRow::Divider,
-        MenuRow::Action {
-            label: clean_menu_label(tr("Document Outline")),
-            shortcut: "Ctrl+Shift+O",
-            checked: snap.outline_open,
-            enabled: snap.workbench_tier != WorkbenchTier::Minimal,
-            value: MenuAction::ToggleOutline,
-        },
-        MenuRow::Action {
-            label: clean_menu_label(tr("Markdown Live Preview")),
-            shortcut: if snap.workbench_tier == WorkbenchTier::Minimal { "" } else { "Ctrl+Shift+V" },
-            checked: snap.markdown_preview_open,
-            enabled: snap.workbench_tier != WorkbenchTier::Minimal,
-            value: MenuAction::ToggleMarkdownPreview,
-        },
-        MenuRow::check(
-            tr("Markdown Live WYSIWYG"),
-            if snap.workbench_tier == WorkbenchTier::Minimal { "Ctrl+Shift+V" } else { "" },
-            snap.markdown_live_open,
-            MenuAction::ToggleMarkdownLive,
-        ),
+        MenuRow::check(tr("Markdown Live Preview"), "Ctrl+Shift+V", snap.markdown_preview_open, MenuAction::ToggleMarkdownPreview),
+        MenuRow::check(tr("Markdown Live WYSIWYG"), "", snap.markdown_live_open, MenuAction::ToggleMarkdownLive),
         MenuRow::submenu(
             tr("Markdown Style"),
             true,
@@ -552,6 +491,10 @@ fn build_view_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>>
         MenuRow::Divider,
         MenuRow::check(tr("&Word Wrap"), "", cfg.word_wrap, MenuAction::ToggleWordWrap),
         MenuRow::check(tr("&Line Numbers"), "", cfg.show_gutter, MenuAction::ToggleGutter),
+        MenuRow::check(tr("Sticky Scroll Headers"), "", cfg.sticky_scroll, MenuAction::ToggleStickyScroll),
+        MenuRow::check(tr("Code Minimap"), "", cfg.show_minimap, MenuAction::ToggleMinimap),
+        MenuRow::check(tr("Git Gutter Diff"), "", cfg.show_git_gutter, MenuAction::ToggleGitGutter),
+        MenuRow::check(tr("Git Inline Blame"), "", cfg.show_git_blame, MenuAction::ToggleGitBlame),
         MenuRow::check(tr("Show &Whitespace"), "", cfg.show_whitespace, MenuAction::ToggleWhitespace),
         MenuRow::check(tr("Insert &Spaces for Tab"), "", cfg.expand_tabs, MenuAction::ToggleExpandTabs),
         MenuRow::Action {
@@ -563,27 +506,11 @@ fn build_view_menu_items(snap: &MenuBarSnapshot<'_>) -> Vec<MenuRow<MenuAction>>
         },
         MenuRow::Divider,
         MenuRow::submenu(
-            tr("Split View"),
-            snap.workbench_tier != WorkbenchTier::Minimal,
-            vec![
-                MenuRow::action(tr("Split &Right"), "Ctrl+\\", MenuAction::SplitPane(SplitDirection::Right)),
-                MenuRow::action(tr("Split &Down"), "Ctrl+Shift+\\", MenuAction::SplitPane(SplitDirection::Down)),
-                MenuRow::action(tr("Split &Left"), "", MenuAction::SplitPane(SplitDirection::Left)),
-                MenuRow::action(tr("Split &Up"), "", MenuAction::SplitPane(SplitDirection::Up)),
-                MenuRow::Divider,
-                MenuRow::check(tr("Sync Scroll Across Panes"), "", snap.sync_scroll, MenuAction::ToggleSyncScroll),
-                MenuRow::action_enabled(tr("Focus Next Pane"), "F6", snap.is_split, MenuAction::FocusNextPane),
-                MenuRow::action_enabled(tr("Close Active Pane"), "", snap.is_split, MenuAction::CloseActivePane),
-                MenuRow::action_enabled(tr("Reset to Single Pane"), "", snap.is_split, MenuAction::ResetSinglePane),
-            ],
-        ),
-        MenuRow::submenu(
             tr("Compare (Diff)"),
             true,
             vec![
                 MenuRow::action_enabled(tr("Compare with Disk (Unsaved Changes)"), "", snap.active_has_path, MenuAction::CompareWithDisk),
                 MenuRow::submenu(tr("Compare with Tab"), !compare_tab_children.is_empty(), compare_tab_children),
-                MenuRow::action_enabled(tr("Compare Split Panes"), "", snap.is_split, MenuAction::CompareSplitPanes),
                 MenuRow::Divider,
                 MenuRow::action_enabled(tr("Next Diff Hunk"), "F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: true }),
                 MenuRow::action_enabled(tr("Previous Diff Hunk"), "Shift+F7", snap.diff_open, MenuAction::JumpDiffHunk { forward: false }),
