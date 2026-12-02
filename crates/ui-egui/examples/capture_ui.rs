@@ -240,7 +240,7 @@ fn main() -> ExitCode {
         let notifs = driver.app_mut().notifications_mut_for_automation();
         notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
         notifs.upsert(
-            NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.2.0", "Downloading and verifying release package…")
+            NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v2.0.0", "Downloading and verifying release package…")
                 .with_key("textcraft_updater")
                 .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                 .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
@@ -262,7 +262,7 @@ fn main() -> ExitCode {
     {
         let notifs = driver.app_mut().notifications_mut_for_automation();
         notifs.upsert(
-            NotificationSpec::new(NotificationTone::Success, "新版本 v1.2.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+            NotificationSpec::new(NotificationTone::Success, "新版本 v2.0.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
                 .with_key("textcraft_updater")
                 .with_persistent(true)
                 .with_actions(vec![
@@ -456,7 +456,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         if is_zh {
             notifs.push_success("PDF 导出完成", "已导出 4 页到 PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v1.5.0", "正在下载并准备校验更新包…")
+                NotificationSpec::new(NotificationTone::Progress, "正在下载 TextCraft v2.0.0", "正在下载并准备校验更新包…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("取消", NotificationActionId::UpdateCancelDownload)]),
@@ -464,7 +464,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         } else {
             notifs.push_success("PDF exported", "Exported 4 page(s) to PDF");
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v1.5.0", "Downloading and verifying release package…")
+                NotificationSpec::new(NotificationTone::Progress, "Downloading TextCraft v2.0.0", "Downloading and verifying release package…")
                     .with_key("textcraft_updater")
                     .with_progress(Some(0.47), "6.2 MB / 13.3 MB · 47%")
                     .with_actions(vec![NotificationAction::secondary("Cancel", NotificationActionId::UpdateCancelDownload)]),
@@ -481,7 +481,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
         let notifs = driver.app_mut().notifications_mut_for_automation();
         if is_zh {
             notifs.upsert(
-                NotificationSpec::new(NotificationTone::Success, "新版本 v1.5.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
+                NotificationSpec::new(NotificationTone::Success, "新版本 v2.0.0 已就绪", "已通过 SHA-256 完整性校验，重启 TextCraft 即可完成安装。")
                     .with_key("textcraft_updater")
                     .with_persistent(true)
                     .with_actions(vec![
@@ -493,7 +493,7 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
             notifs.upsert(
                 NotificationSpec::new(
                     NotificationTone::Success,
-                    "Update v1.5.0 ready to install",
+                    "Update v2.0.0 ready to install",
                     "Verified with SHA-256. Restart TextCraft to complete the update.",
                 )
                 .with_key("textcraft_updater")
@@ -555,6 +555,11 @@ fn capture_locale_gallery(dir: &std::path::Path, lang: LanguagePref) -> Result<(
     md_driver.app_mut().set_markdown_mode_for_automation(MarkdownViewMode::Live, true);
     md_driver.settle(3);
     md_driver.capture_png(&dir.join("tour-markdown-live.png")).map_err(|e| e.to_string())?;
+
+    // 9. Two-Pane Markdown Export Studio (Live A4 Preview + PDF 1.7 / Standalone HTML5).
+    md_driver.app_mut().open_export_studio_for_automation();
+    md_driver.settle(3);
+    md_driver.capture_png(&dir.join("tour-export-studio.png")).map_err(|e| e.to_string())?;
     if is_zh {
         // Click directly inside `**Antigravity 视觉美学**` to verify Typora caret-aware token folding live!
         md_driver.click_at(195.0, 158.0);

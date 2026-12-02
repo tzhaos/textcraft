@@ -103,15 +103,16 @@ pub fn show_refactor_preview_overlay(ctx: &egui::Context, state: &mut MultiFileR
     let modal_h = (screen.height() - 100.0).clamp(380.0, 660.0);
     let pos = Pos2::new(screen.center().x - modal_w * 0.5, screen.center().y - modal_h * 0.5);
 
-    Area::new(Id::NULL.with("textcraft_refactor_dim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    let dim_area = Area::new(Id::NULL.with("textcraft_refactor_dim")).order(Order::Middle).fade_in(false).fixed_pos(screen.min).show(ctx, |ui| {
         let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(if palette.is_dark { 110 } else { 42 }));
         if resp.clicked() {
             state.open = false;
         }
     });
+    ctx.move_to_top(dim_area.response.layer_id);
 
-    Area::new(Id::NULL.with("textcraft_refactor_card")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    let card_area = Area::new(Id::NULL.with("textcraft_refactor_card")).order(Order::Foreground).fade_in(false).fixed_pos(pos).show(ctx, |ui| {
         Frame::new()
             .fill(palette.card_bg)
             .stroke(Stroke::new(1.0, palette.card_border))
@@ -330,6 +331,7 @@ pub fn show_refactor_preview_overlay(ctx: &egui::Context, state: &mut MultiFileR
                 });
             });
     });
+    ctx.move_to_top(card_area.response.layer_id);
 
     event
 }

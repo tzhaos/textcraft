@@ -42,7 +42,7 @@ pub fn show_titlebar_workbench_controls(
     let modes: [(MarkdownViewMode, &str, &str, Option<&str>); 3] = [
         (MarkdownViewMode::Source, tr("Source"), tr("Source Mode"), None),
         (MarkdownViewMode::Split, tr("Split"), tr("Split Preview"), Some("Ctrl+Shift+V")),
-        (MarkdownViewMode::Live, tr("Live WYSIWYG"), tr("Live WYSIWYG"), None),
+        (MarkdownViewMode::Live, tr("Live"), tr("Live WYSIWYG"), None),
     ];
     let seg_widths: [f32; 3] = ui.fonts_mut(|f| {
         let mut out = [0.0_f32; 3];

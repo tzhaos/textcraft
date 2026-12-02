@@ -76,15 +76,17 @@ pub fn show_markdown_export_studio(
     let pos = Pos2::new(screen.center().x - modal_w * 0.5, screen.center().y - modal_h * 0.5);
 
     // Subtle dim backdrop
-    Area::new(Id::NULL.with("textcraft_export_studio_dim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
-        let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(if palette.is_dark { 116 } else { 44 }));
-        if resp.clicked() {
-            state.open = false;
-        }
-    });
+    let dim_area =
+        Area::new(Id::NULL.with("textcraft_export_studio_dim")).order(Order::Middle).fade_in(false).fixed_pos(screen.min).show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(if palette.is_dark { 116 } else { 44 }));
+            if resp.clicked() {
+                state.open = false;
+            }
+        });
+    ctx.move_to_top(dim_area.response.layer_id);
 
-    Area::new(Id::NULL.with("textcraft_export_studio_card")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    let card_area = Area::new(Id::NULL.with("textcraft_export_studio_card")).order(Order::Foreground).fade_in(false).fixed_pos(pos).show(ctx, |ui| {
         Frame::new()
             .fill(palette.card_bg)
             .stroke(Stroke::new(1.0, palette.card_border))
@@ -110,6 +112,7 @@ pub fn show_markdown_export_studio(
                 event = render_export_config_pane(&mut cfg_ui, inner_cfg.width(), state, doc_title, word_count, heading_count, palette);
             });
     });
+    ctx.move_to_top(card_area.response.layer_id);
 
     event
 }

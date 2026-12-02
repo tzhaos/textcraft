@@ -645,6 +645,11 @@ impl TextCraftApp {
         self.split.open_doc_in_active_pane(SETTINGS_DOC_ID, true);
     }
 
+    /// Opens the two-pane Markdown Export Studio overlay for automated visual testing.
+    pub fn open_export_studio_for_automation(&mut self) {
+        self.export_studio.open = true;
+    }
+
     /// Selects a specific Settings sidebar category for automated visual testing.
     pub fn set_settings_section_for_automation(&mut self, section: SettingsSection) {
         self.settings_section = section;

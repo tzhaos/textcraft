@@ -38,50 +38,50 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-search-notifications.png" alt="居中可拖动搜索浮窗与实时下载进度通知" width="100%">
+      <img src="docs/images/zh/tour-editor-light.png" alt="极简浅色模式编辑器、7px 凹圆角融合标签页与纯 Rust Git 分支感知" width="100%">
       <br>
-      <strong>居中可拖动搜索浮窗 &amp; 实时进度通知。</strong> 5 标签非模态浮窗（查找、替换、标记、对比、多文件）配合右下角轻量 Toast 队列，实时展示更新下载进度（<code>MB / MB · %</code>）与取消按钮。
+      <strong>极简冷灰浅色 &amp; 7px 融合标签页。</strong> 顶栏标签以 7px 外凹圆角 0px 无缝融入纯白菜单栏，支持 60–240 Hz 丝滑重排与拖出独立多窗口、粘性作用域标题与纯 Rust Git 槽边差异感知。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/zh/tour-settings.png" alt="左侧垂直导航设置中心、深靛蓝强调色与高刷渲染调优" width="100%">
+      <br>
+      <strong>左侧导航设置中心 &amp; ArtCraft 套件主题。</strong> 224px 垂直侧栏内置实时搜索与 3px 靛蓝指示条，支持跨屏 DPI 物理像素对齐、60–240+ Hz 自适应流畅度、快捷键录制与完整中英文界面。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/zh/tour-search-notifications.png" alt="居中可拖动搜索浮窗与左侧语义色条实时进度通知" width="100%">
+      <br>
+      <strong>居中可拖动搜索浮窗 &amp; 实时进度通知。</strong> 5 标签非模态浮窗（查找、替换、标记、对比、多文件）配合右下角带左侧语义色条的 Toast 队列，实时展示更新下载进度（<code>MB / MB · %</code>）与取消按钮。
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/zh/tour-compare-center.png" alt="快速对比标签页与状态栏通知中心抽屉" width="100%">
       <br>
-      <strong>一键文件对比 &amp; 通知中心。</strong> 在浮窗内直接与磁盘原稿、任意已打开标签页、分屏两侧或本地任意文件发起 Diff；点击状态栏右下角铃铛即可随时回看通知历史与就绪更新。
+      <strong>一键文件对比 &amp; 通知中心。</strong> 在浮窗内直接与磁盘原稿、任意已打开标签页或本地任意文件发起 Diff；点击状态栏右下角铃铛即可随时回看通知历史与 SHA-256 校验就绪的更新。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-diff.png" alt="内置并排差异对比视图" width="100%">
+      <img src="docs/images/zh/tour-diff.png" alt="黑曜石深色内置并排差异对比视图" width="100%">
       <br>
       <strong>内置并排差异对比。</strong> 字符级行内变更高亮、双侧同步滚动与 <code>F7</code> / <code>Shift+F7</code> 差异块快速跳转，开箱即用无需额外插件。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-split.png" alt="灵活的多方向分屏工作区" width="100%">
+      <img src="docs/images/zh/tour-export-studio.png" alt="双栏 Markdown 导出工作台与实时 A4 版式预览" width="100%">
       <br>
-      <strong>灵活的多方向分屏。</strong> 支持向左、向右、向下自由拆分与拖放分屏手势、双栏同步滚动，每个分屏拥有独立标签栏。
+      <strong>双栏 Markdown 导出工作台。</strong> 左侧实时 A4 纸张版式预览联动右侧配置面板，一键输出纯 Rust 矢量 PDF 1.7（<code>craft-pdf</code>）或零 CDN 单文件 HTML5（支持 <code>Antigravity</code> / <code>GitHub</code> / <code>学术论文</code> 主题）。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-settings.png" alt="外观设置、深靛蓝强调色与显示流畅度" width="100%">
+      <img src="docs/images/zh/tour-preview.png" alt="Antigravity 风格 Markdown 分屏预览、Alerts 提示框与语法高亮代码卡" width="100%">
       <br>
-      <strong>ArtCraft 套件主题 &amp; 自适应 DPI/高刷。</strong> 默认深靛蓝强调色，支持跨屏每显示器 DPI 物理像素对齐、60–240+ Hz 刷新率自适应、交互式快捷键录制与原生简体中文界面。
+      <strong>Antigravity 风格 Markdown 分屏预览。</strong> 打开 <code>.txt</code> 零额外开销，打开 <code>.md</code> 按需激活：真粗体/斜体、5 种语义 Alerts 卡片、<code>syntect</code> 代码高亮与一键复制、纯 Rust 矢量 Mermaid 流程图、GFM 脚注与对齐表格。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-preview-outline.png" alt="Antigravity 风格 Markdown 分屏预览、Alerts 提示框、语法高亮代码卡与文档大纲" width="100%">
+      <img src="docs/images/zh/tour-markdown-live.png" alt="单画布实时 Markdown 编辑与可收起线条目录" width="100%">
       <br>
-      <strong>Antigravity 风格 Markdown &amp; 文档大纲（按需加载）。</strong> 打开 <code>.txt</code> 零额外开销，打开 <code>.md</code> 按需激活：真粗体/斜体、5 种语义 Alerts 卡片、<code>syntect</code> 代码高亮与一键复制、比例对齐表格、本地 PNG 配图、可勾选复选框与单文件大纲。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-markdown-live.png" alt="Typora 风格单视图 Markdown 所见即所得与可自定义矢量工具栏" width="100%">
-      <br>
-      <strong>Typora 风格所见即所得 &amp; 可自定义矢量工具栏。</strong> 27 个纯 Rust 像素对齐矢量图标，支持 <code>源码</code> / <code>分屏</code> / <code>实时</code> 一键切换，并可在 <code>设置 -&gt; 工具栏</code> 精细调节悬浮/停靠位置、三档尺寸、配色方案与六组功能开关。
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/zh/tour-workspace.png" alt="工作区模式按需加载文件夹树与状态栏模式切换器" width="100%">
-      <br>
-      <strong>极简 / 标准 / 工作区三层按需架构。</strong> 状态栏左下角随时切换：<code>极简模式</code> 专注单窗编辑，<code>标准模式</code> 提供分屏与大纲（零文件树内存），<code>工作区模式</code> 按需挂载单层懒加载文件夹树，切出即刻释放内存。
+      <strong>单画布实时 Markdown &amp; 线条目录。</strong> 顶部 <code>源码 | 分屏 | 实时</code> 分段切换，支持光标感知语法折叠、<code>/</code> 斜杠块级命令菜单、专注模式、可收起边栏线条目录与混合右键快捷工具箱。
     </td>
   </tr>
 </table>

@@ -38,50 +38,50 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/en/tour-search-notifications.png" alt="Centered movable Search Studio and live download progress toast" width="100%">
+      <img src="docs/images/en/tour-editor-light.png" alt="Pure Minimal Light mode editor with 7px concave connected tabs and Git branch chip" width="100%">
+      <br>
+      <strong>Pure Minimal Light &amp; Connected Tabs.</strong> Cool-slate titlebar tabs fused seamlessly into a pure-white menu bar with 7px concave fillets, smooth 60–240 Hz tab reorder &amp; multi-window tear-off, Sticky Scroll headers, and pure-Rust Git status.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/en/tour-settings.png" alt="FigCraft-aligned Left-Sidebar Settings Center with Deep Indigo accent and Display & Fluidity" width="100%">
+      <br>
+      <strong>Left-Sidebar Settings &amp; ArtCraft Themes.</strong> 224px vertical navigation with live search, Deep Indigo default accent, per-monitor DPI pixel snapping, 60–240+ Hz adaptive fluidity, interactive Shortcuts recorder, and full English / Simplified Chinese UI.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/en/tour-search-notifications.png" alt="Centered movable Search Studio and semantic-rail live progress toast" width="100%">
       <br>
       <strong>Centered Search Studio &amp; Live Notifications.</strong> A movable, modeless 5-tab studio (Find, Replace, Mark, Compare, In Files) paired with a non-blocking Toast stack showing live download progress (<code>MB / MB · %</code>).
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/en/tour-compare-center.png" alt="Compare tab and Notification Center drawer" width="100%">
       <br>
-      <strong>Instant Compare &amp; Notification Center.</strong> Diff against disk, any open tab, split panes, or local files — plus a status-bar bell drawer keeping update readiness and history one click away.
+      <strong>Instant Compare &amp; Notification Center.</strong> Diff against disk, any open tab, or local files — plus a status-bar bell drawer keeping SHA-256 verified updates and notification history one click away.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/en/tour-diff.png" alt="Built-in side-by-side diff viewer" width="100%">
+      <img src="docs/images/en/tour-diff.png" alt="Built-in side-by-side diff viewer in Obsidian Dark" width="100%">
       <br>
       <strong>Side-by-Side Diff Viewer.</strong> Inline character-level change highlights, synchronized scrolling, and <code>F7</code> / <code>Shift+F7</code> hunk navigation built straight into the workspace.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/en/tour-split.png" alt="Multi-directional split workspace" width="100%">
+      <img src="docs/images/en/tour-export-studio.png" alt="Two-Pane Markdown Export Studio with Live A4 Paper Preview" width="100%">
       <br>
-      <strong>Flexible Split Panes.</strong> Split left, right, or down with drag-to-split gestures, synchronized scrolling, and independent tab strips in every pane.
+      <strong>Two-Pane Markdown Export Studio.</strong> Live A4 layout preview paired with 1-click Pure-Rust PDF 1.7 (<code>craft-pdf</code>) and zero-CDN Standalone HTML5 export across <code>Antigravity</code>, <code>GitHub</code>, and <code>Academic</code> typography themes.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/en/tour-settings.png" alt="Settings Appearance with Deep Indigo accent and Display & Fluidity" width="100%">
+      <img src="docs/images/en/tour-preview.png" alt="Antigravity-grade Markdown Split Preview with Alerts, Syntect code cards, and aligned tables" width="100%">
       <br>
-      <strong>ArtCraft Suite Themes &amp; Adaptive DPI/Hz.</strong> Deep Indigo default accent, per-monitor DPI pixel snapping, 60–240+ Hz adaptive fluidity, interactive Shortcuts editor, and full English / Simplified Chinese UI.
+      <strong>Antigravity-Grade Markdown Split Preview.</strong> Lazily activated only on <code>.md</code> files (zero overhead on <code>.txt</code>): true Bold/Italic typography, 5 semantic Alerts, <code>syntect</code> code cards with 1-click Copy, pure-Rust Mermaid flowcharts, GFM footnotes, and aligned tables.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/en/tour-preview-outline.png" alt="Antigravity-grade Markdown Split Preview with Alerts, Syntect code cards, aligned tables, and Outline" width="100%">
+      <img src="docs/images/en/tour-markdown-live.png" alt="Single-canvas Markdown Live editing with collapsible margin table of contents" width="100%">
       <br>
-      <strong>Antigravity-Grade Markdown &amp; Outline.</strong> Lazily activated only on <code>.md</code> files (zero overhead on <code>.txt</code>): true Bold/Italic typography, 5 semantic Alerts, <code>syntect</code> code cards with 1-click Copy, aligned tables, local PNG images, interactive checkboxes, and Single-File Outline.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/en/tour-markdown-live.png" alt="Typora-style single-canvas Markdown Live WYSIWYG mode with floating vector toolbar" width="100%">
-      <br>
-      <strong>Typora-Style Live WYSIWYG &amp; Customizable Vector Toolbar.</strong> Switch seamlessly between <code>Source</code>, <code>Split</code>, and <code>Live</code> with a 27-icon pure-Rust floating/docked toolbar customizable in <code>Settings -&gt; Toolbar</code> (position, size, colors &amp; 6 feature groups).
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/en/tour-workspace.png" alt="Workspace Mode with on-demand lazy Folder File Tree and status-bar mode switcher" width="100%">
-      <br>
-      <strong>Three-Tier On-Demand Modes (Minimal / Standard / Workspace).</strong> Stay distraction-free in <code>Minimal</code>, split &amp; outline in <code>Standard</code> (zero file-tree RAM), or switch to <code>Workspace</code> for a lazy single-level Folder File Tree — reclaimed automatically on downgrade.
+      <strong>Single-Canvas Live Markdown &amp; Margin TOC.</strong> Switch effortlessly between <code>Source</code>, <code>Split</code>, and <code>Live</code> with caret-aware inline token folding, <code>/</code> slash block commands, Focus mode, collapsible margin outline, and a hybrid right-click formatting toolbox.
     </td>
   </tr>
 </table>
