@@ -294,14 +294,7 @@ fn show_integrated_status_bar(ui: &mut Ui, status_rect: egui::Rect, app: &mut Te
         return;
     };
     let sel = doc.buffer.selections().primary();
-    let markdown_stats = slot_has_markdown_controls(app, slot)
-        .then(|| {
-            app.markdown.as_deref().map(|m| {
-                let s = m.stats_for(doc.id);
-                (s.words, s.read_minutes)
-            })
-        })
-        .flatten();
+    let markdown_words = slot_has_markdown_controls(app, slot).then(|| app.markdown.as_deref().map(|m| m.stats_for(doc.id).words)).flatten();
     let bookmarks: Vec<(usize, String)> = if doc.bookmarks.is_empty() {
         Vec::new()
     } else {
@@ -328,7 +321,7 @@ fn show_integrated_status_bar(ui: &mut Ui, status_rect: egui::Rect, app: &mut Te
         unread_notifications: app.notifications.unread_count(),
         notification_drawer_open: app.notifications.is_drawer_open(),
         active_task_progress: app.notifications.active_progress(),
-        markdown_stats,
+        markdown_words,
         git_branch: if app.editor_config.show_git_gutter { app.git_cache.branch_summary(doc.id) } else { None },
     };
 

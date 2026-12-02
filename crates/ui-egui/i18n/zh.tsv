@@ -887,3 +887,44 @@
 	Click any shortcut pill to record a new keybinding with live conflict detection.	点击任意快捷键胶囊直接按键录制，实时检测并提示键位冲突。
 	Windows Explorer integration, multi-threaded updates, and workspace reset.	Windows 资源管理器右键菜单、多线程断点续传更新与配置重置。
 	Errors Only	仅 ERROR
+	{words} words · {chars} chars	{words} 字 · {chars} 字符
+	Saved document	已保存文档
+	Created new tab	已新建标签页
+	Closed tab	已关闭标签页
+	Closed tab and opened fresh untitled tab	已关闭标签页并新建空白文档
+	Switched active tab	已切换标签页
+	Reordered tab	已调整标签顺序
+	Queued background tab	已加入后台加载队列
+	Reopened file with encoding	已按新编码重新打开文件
+	Updated document text	已更新文档内容
+	Updated selection	已更新选区
+	Updated syntax language	已切换语法高亮语言
+	Cleared bookmarks	已清空书签
+	No bookmarks in document	当前文档没有书签
+	Toggled line comment	已切换行注释
+	Unfolded all blocks	已展开全部折叠块
+	Line is not foldable	当前行不可折叠
+	Joined lines	已合并行
+	Numbered lines	已添加行号
+	Reversed line order	已反转行序
+	Formatted TOML	已格式化 TOML
+	No duplicate lines found	未发现重复行
+	No lines needed alignment	无需对齐
+	Enter a search query first	请先输入查找内容
+	No matching lines to extract	没有可提取的匹配行
+	Closed diff viewer	已关闭差异对比
+	Copied full file path	已复制完整文件路径
+	Copied file name	已复制文件名
+	No macro recorded yet	尚未录制宏
+	Save the file first to compare with disk	请先保存文件后再与磁盘版本对比
+	Replaced {count} occurrence(s)	已替换 {count} 处匹配
+	Removed {count} duplicate line(s)	已移除 {count} 行重复内容
+	Bookmarked {count} matching line(s)	已为 {count} 行匹配添加书签
+	Extracted {count} matching line(s) into new tab	已提取 {count} 行匹配到新标签页
+	Recorded macro ({steps} step(s))	已录制宏（共 {steps} 步）
+	Played macro {count}x	已回放宏 {count} 次
+	Played macro {count}x to EOF	已连续回放宏 {count} 次直至文末
+	Diff: +{add} -{del} lines	差异：+{add} -{del} 行
+	Compare failed: {err}	对比失败：{err}
+	Could not open file: {err}	无法打开文件：{err}
+	PDF export failed: {err}	PDF 导出失败：{err}

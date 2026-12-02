@@ -3,6 +3,17 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [2.0.1] - 2026-12-02
+
+### Changed & Fixed — Cleaner Markdown Mode Model, Full Status Localization & Visual Polish
+- **2-State Markdown Switcher + Source-Mode Preview Toggle (`toolbar.rs`)**:
+  - Streamlined the MenuBar right-side Markdown switcher to `[Source | Live]` (`源码 | 实时`), moving Split Preview into a dedicated contextual toggle button (`Ctrl+Shift+V`) inside Source mode (sharing the exact 24×24 trailing slot with Live mode's Focus toggle for zero layout shift).
+- **Status Bar Clarity & Complete Operation Status Localization (`status_bar.rs`, `i18n.rs`, `zh.tsv`)**:
+  - Replaced Markdown's arbitrary reading-time estimate (`· 1 min`) with clean `{words} words · {chars} chars` (`{words} 字 · {chars} 字符`) telemetry.
+  - Routed all engine and UI operation status notes (`Opened file`, `Saved document`, `Closed diff viewer`, `Diff: +A -D lines`, macro & replace counts, etc.) through live `translate_status_note(...)` localization with 41 new Simplified Chinese catalog entries.
+- **Instant Opaque Modals & Refreshed v2.0 Bilingual Screenshots (`export_studio.rs`, `refactor_view.rs`, `docs/images/`)**:
+  - Disabled default `egui::Area` fade-in flicker on the Export Studio and Multi-File Refactor overlays so they open crisply opaque on frame 1, and refreshed all 18 EN/ZH README screenshots.
+
 ## [2.0.0] - 2026-12-02
 
 ### Added — Full FigCraft v2.0 UI Alignment, Rich Markdown Suite, Pure-Rust Git Awareness & Atomic Multi-File Refactor

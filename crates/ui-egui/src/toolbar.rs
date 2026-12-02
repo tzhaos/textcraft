@@ -1,6 +1,9 @@
-//! Fixed header Markdown view controls (`[Source | Split | Live]  [Focus]`)
-//! anchored at the far right of the pure-white integrated MenuBar when editing Markdown,
-//! aligned with FigCraft `M1 [v1.8]` / `P1 Design System`.
+//! Fixed header Markdown view controls (`[Source | Live]  [Preview / Focus]`)
+//! anchored at the far right of the pure-white integrated MenuBar when editing Markdown.
+//!
+//! Editing has two primary modes — **Source** and **Live**. Split Preview is a toggleable
+//! side pane belonging to **Source** mode (not a separate third mode), while **Focus Mode**
+//! occupies the same trailing button slot in **Live** mode for zero layout shift.
 
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
@@ -26,8 +29,8 @@ pub enum WorkbenchViewControlEvent {
     ToggleFocusMode,
 }
 
-/// Renders FigCraft-aligned labeled Markdown view controls (`[Source | Split | Live] [Focus]`)
-/// inside the MenuBar's trailing slot.
+/// Renders the 2-state Markdown mode switcher (`[Source | Live]`) plus the contextual
+/// trailing toggle button (Split Preview in Source mode; Focus Mode in Live mode).
 pub fn show_titlebar_workbench_controls(
     ui: &mut Ui,
     _bar_center_y: f32,
@@ -39,23 +42,18 @@ pub fn show_titlebar_workbench_controls(
     }
 
     let font = UiType::proportional(11.5);
-    let modes: [(MarkdownViewMode, &str, &str, Option<&str>); 3] = [
-        (MarkdownViewMode::Source, tr("Source"), tr("Source Mode"), None),
-        (MarkdownViewMode::Split, tr("Split"), tr("Split Preview"), Some("Ctrl+Shift+V")),
-        (MarkdownViewMode::Live, tr("Live"), tr("Live WYSIWYG"), None),
-    ];
-    let seg_widths: [f32; 3] = ui.fonts_mut(|f| {
-        let mut out = [0.0_f32; 3];
-        for (idx, (_, lbl, _, _)) in modes.iter().enumerate() {
+    let modes: [(bool, &str, &str); 2] = [(false, tr("Source"), tr("Source Mode")), (true, tr("Live"), tr("Live WYSIWYG"))];
+    let seg_widths: [f32; 2] = ui.fonts_mut(|f| {
+        let mut out = [0.0_f32; 2];
+        for (idx, (_, lbl, _)) in modes.iter().enumerate() {
             let tw = f.layout_no_wrap((*lbl).to_owned(), font.clone(), palette.text_normal).size().x;
-            out[idx] = (tw + 18.0).ceil().max(42.0);
+            out[idx] = (tw + 18.0).ceil().max(44.0);
         }
         out
     });
     let seg_gap = 2.0;
-    let mode_w = seg_widths.iter().sum::<f32>() + seg_gap * 2.0 + 4.0;
-    let show_focus = snap.md_mode == MarkdownViewMode::Live;
-    let total_w = mode_w + if show_focus { 32.0 } else { 0.0 };
+    let mode_w = seg_widths.iter().sum::<f32>() + seg_gap + 4.0;
+    let total_w = mode_w + 32.0;
 
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w + 4.0, 24.0), Sense::hover());
     if ui.is_sizing_pass() {
@@ -67,15 +65,18 @@ pub fn show_titlebar_workbench_controls(
     let ctrl_h = bar_rect.height().min(24.0);
     let mut cursor_right = bar_rect.max.x - 4.0;
 
-    // 1. Optional Focus Mode icon button anchored on the far right (matching FigCraft M1).
-    if show_focus {
-        let rect = Rect::from_center_size(Pos2::new(cursor_right - 12.0, center_y), Vec2::new(24.0, ctrl_h));
-        let resp = ui.interact(rect, ui.make_persistent_id("titlebar_focus_btn"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Focus Mode")));
+    // 1. Contextual trailing icon button (fixed 24x24 slot -> zero layout jump between Source & Live):
+    //    - In Source mode: toggle side-by-side Preview pane (`Source` <-> `Split`).
+    //    - In Live mode: toggle Focus Mode.
+    let trailing_rect = Rect::from_center_size(Pos2::new(cursor_right - 12.0, center_y), Vec2::new(24.0, ctrl_h));
+    let is_live = snap.md_mode == MarkdownViewMode::Live;
+    if is_live {
+        let resp = ui.interact(trailing_rect, ui.make_persistent_id("titlebar_focus_btn"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, snap.focus_mode, tr("Focus Mode")));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        paint_header_floating_icon_btn_bg(ui.painter(), rect, snap.focus_mode, resp.hovered(), palette);
+        paint_header_floating_icon_btn_bg(ui.painter(), trailing_rect, snap.focus_mode, resp.hovered(), palette);
         let color = if snap.focus_mode {
             palette.accent_text
         } else if resp.hovered() {
@@ -83,18 +84,42 @@ pub fn show_titlebar_workbench_controls(
         } else {
             palette.text_muted
         };
-        paint_lucide_icon(ui.ctx(), ui.painter(), rect.center(), 14.0, LucideIcon::Focus, color);
+        paint_lucide_icon(ui.ctx(), ui.painter(), trailing_rect.center(), 14.0, LucideIcon::Focus, color);
         show_codex_tooltip_placed(ui, &resp, tr("Focus Mode"), None, TooltipPlacement::Below, palette);
         if resp.clicked() {
             event = Some(WorkbenchViewControlEvent::ToggleFocusMode);
         }
-        cursor_right = rect.min.x - 8.0;
+    } else {
+        let preview_open = snap.md_mode == MarkdownViewMode::Split;
+        let resp = ui.interact(trailing_rect, ui.make_persistent_id("titlebar_md_preview_btn"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, preview_open, tr("Split Preview")));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint_header_floating_icon_btn_bg(ui.painter(), trailing_rect, preview_open, resp.hovered(), palette);
+        let color = if preview_open {
+            palette.accent_text
+        } else if resp.hovered() {
+            palette.text_normal
+        } else {
+            palette.text_muted
+        };
+        paint_lucide_icon(ui.ctx(), ui.painter(), trailing_rect.center(), 14.0, LucideIcon::Columns2, color);
+        show_codex_tooltip_placed(ui, &resp, tr("Split Preview"), Some("Ctrl+Shift+V"), TooltipPlacement::Below, palette);
+        if resp.clicked() {
+            let next = if preview_open { MarkdownViewMode::Source } else { MarkdownViewMode::Split };
+            event = Some(WorkbenchViewControlEvent::SetMarkdownMode(next));
+        }
     }
+    cursor_right = trailing_rect.min.x - 8.0;
 
-    // 2. Labeled 3-state segmented Markdown switcher (`Source | Split | Live`).
+    // 2. Clean 2-state segmented Markdown mode switcher (`Source | Live`).
     let seg_rect = Rect::from_center_size(Pos2::new(cursor_right - mode_w * 0.5, center_y), Vec2::new(mode_w, ctrl_h));
-    if let Some(next_mode) = show_mode_segmented_capsule(ui, seg_rect, &modes, &seg_widths, snap.md_mode, &font, palette) {
-        event = Some(WorkbenchViewControlEvent::SetMarkdownMode(next_mode));
+    if let Some(pick_live) = show_mode_segmented_capsule(ui, seg_rect, &modes, &seg_widths, is_live, &font, palette)
+        && pick_live != is_live
+    {
+        let next = if pick_live { MarkdownViewMode::Live } else { MarkdownViewMode::Source };
+        event = Some(WorkbenchViewControlEvent::SetMarkdownMode(next));
     }
 
     event
@@ -119,16 +144,16 @@ fn paint_header_floating_icon_btn_bg(painter: &egui::Painter, rect: Rect, active
     }
 }
 
-/// FigCraft-aligned labeled segmented pill switcher (`Source | Split | Live`) over cool-slate track.
+/// 2-state segmented pill switcher (`Source | Live`) over cool-slate track.
 fn show_mode_segmented_capsule(
     ui: &mut Ui,
     rect: Rect,
-    modes: &[(MarkdownViewMode, &str, &str, Option<&str>); 3],
-    widths: &[f32; 3],
-    active_mode: MarkdownViewMode,
+    modes: &[(bool, &str, &str); 2],
+    widths: &[f32; 2],
+    is_live_active: bool,
     font: &egui::FontId,
     palette: &EditorPalette,
-) -> Option<MarkdownViewMode> {
+) -> Option<bool> {
     let mut picked = None;
     paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::CONTROL, palette.stage_bg, Stroke::new(1.0, palette.card_divider));
     let inner = rect.shrink(2.0);
@@ -142,11 +167,11 @@ fn show_mode_segmented_capsule(
             if palette.is_dark { 116 } else { 92 },
         ),
     );
-    for (idx, &(mode, label, tip, shortcut)) in modes.iter().enumerate() {
+    for (idx, &(target_live, label, tip)) in modes.iter().enumerate() {
         let w = widths[idx];
         let seg_rect = Rect::from_min_size(Pos2::new(x, inner.min.y), Vec2::new(w, inner.height()));
         x += w + 2.0;
-        let is_active = active_mode == mode;
+        let is_active = is_live_active == target_live;
         let resp = ui.interact(seg_rect, ui.make_persistent_id(("titlebar_md_mode", idx)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, is_active, tip));
         if resp.hovered() {
@@ -166,9 +191,9 @@ fn show_mode_segmented_capsule(
             palette.text_muted
         };
         ui.painter().text(seg_rect.center(), Align2::CENTER_CENTER, label, font.clone(), color);
-        show_codex_tooltip_placed(ui, &resp, tip, shortcut, TooltipPlacement::Below, palette);
+        show_codex_tooltip_placed(ui, &resp, tip, None, TooltipPlacement::Below, palette);
         if resp.clicked() {
-            picked = Some(mode);
+            picked = Some(target_live);
         }
     }
     picked

@@ -11,7 +11,7 @@ use textcraft_engine::Command;
 use textcraft_syntax::available_languages;
 
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
-use crate::i18n::{tr, tr_fmt};
+use crate::i18n::{tr, tr_fmt, translate_status_note};
 use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
 use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
@@ -95,8 +95,8 @@ pub struct StatusBarSnapshot<'a> {
     pub notification_drawer_open: bool,
     /// Active background task progress (`Some(0.0..=1.0)` or `Some(-1.0)` indeterminate).
     pub active_task_progress: Option<f32>,
-    /// Optional Markdown `(words, reading_minutes)` stats surfaced in the minimal footer.
-    pub markdown_stats: Option<(usize, usize)>,
+    /// Optional Markdown word count surfaced in the footer.
+    pub markdown_words: Option<usize>,
     /// Optional Git `(branch, added_lines, deleted_lines)` summary chip (`v2.0`).
     pub git_branch: Option<(&'a str, usize, usize)>,
 }
@@ -209,13 +209,12 @@ fn format_caret_label(snap: &StatusBarSnapshot<'_>) -> String {
 }
 
 fn format_stats_label(snap: &StatusBarSnapshot<'_>) -> String {
-    if let Some((words, mins)) = snap.markdown_stats {
+    let chars_s = snap.chars.to_string();
+    if let Some(words) = snap.markdown_words {
         let w_s = words.to_string();
-        let m_s = mins.to_string();
-        tr_fmt("{words} words · {min} min", &[("words", &w_s), ("min", &m_s)])
+        tr_fmt("{words} words · {chars} chars", &[("words", &w_s), ("chars", &chars_s)])
     } else {
         let lines_s = snap.lines.to_string();
-        let chars_s = snap.chars.to_string();
         tr_fmt("{lines} lines · {chars} chars", &[("lines", &lines_s), ("chars", &chars_s)])
     }
 }
@@ -678,7 +677,8 @@ fn show_leading_items(
     let stats_label = format_stats_label(snap);
     paint_left_telemetry(ui, &mut cur, &stats_label, palette.text_muted, true, palette);
     if !snap.status_note.is_empty() && cur.x + 28.0 < cur.limit {
-        paint_left_telemetry(ui, &mut cur, snap.status_note, palette.text_muted, true, palette);
+        let localized = translate_status_note(snap.status_note);
+        paint_left_telemetry(ui, &mut cur, &localized, palette.text_muted, true, palette);
     }
     event
 }

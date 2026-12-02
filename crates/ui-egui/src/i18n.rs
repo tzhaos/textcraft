@@ -1,6 +1,7 @@
 //! Internationalization (English `en` & Simplified Chinese `zh`) powered directly by
 //! ArtCraft's official `craft-i18n` crate and embedded TSV catalogs.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -114,6 +115,54 @@ pub fn tr_str(source: &str) -> &str {
 pub fn tr_fmt(source: &str, args: &[(&str, &str)]) -> String {
     let template = catalog().t(active_lang(), source);
     craft_i18n::fmt(template, args)
+}
+
+/// Translates any engine or UI operation status note (static or parameterized) into the active UI language.
+#[must_use]
+pub fn translate_status_note(note: &str) -> Cow<'_, str> {
+    if note.is_empty() {
+        return Cow::Borrowed(note);
+    }
+    let direct = tr_str(note);
+    if direct != note {
+        return Cow::Borrowed(direct);
+    }
+    if let Some(count) = note.strip_prefix("Replaced ").and_then(|s| s.strip_suffix(" occurrence(s)")) {
+        return Cow::Owned(tr_fmt("Replaced {count} occurrence(s)", &[("count", count)]));
+    }
+    if let Some(count) = note.strip_prefix("Removed ").and_then(|s| s.strip_suffix(" duplicate line(s)")) {
+        return Cow::Owned(tr_fmt("Removed {count} duplicate line(s)", &[("count", count)]));
+    }
+    if let Some(count) = note.strip_prefix("Bookmarked ").and_then(|s| s.strip_suffix(" matching line(s)")) {
+        return Cow::Owned(tr_fmt("Bookmarked {count} matching line(s)", &[("count", count)]));
+    }
+    if let Some(count) = note.strip_prefix("Extracted ").and_then(|s| s.strip_suffix(" matching line(s) into new tab")) {
+        return Cow::Owned(tr_fmt("Extracted {count} matching line(s) into new tab", &[("count", count)]));
+    }
+    if let Some(steps) = note.strip_prefix("Recorded macro (").and_then(|s| s.strip_suffix(" step(s))")) {
+        return Cow::Owned(tr_fmt("Recorded macro ({steps} step(s))", &[("steps", steps)]));
+    }
+    if let Some(count) = note.strip_prefix("Played macro ").and_then(|s| s.strip_suffix("x to EOF")) {
+        return Cow::Owned(tr_fmt("Played macro {count}x to EOF", &[("count", count)]));
+    }
+    if let Some(count) = note.strip_prefix("Played macro ").and_then(|s| s.strip_suffix('x')) {
+        return Cow::Owned(tr_fmt("Played macro {count}x", &[("count", count)]));
+    }
+    if let Some(rest) = note.strip_prefix("Diff: +").and_then(|s| s.strip_suffix(" lines"))
+        && let Some((add, del)) = rest.split_once(" -")
+    {
+        return Cow::Owned(tr_fmt("Diff: +{add} -{del} lines", &[("add", add), ("del", del)]));
+    }
+    if let Some(err) = note.strip_prefix("Compare failed: ") {
+        return Cow::Owned(tr_fmt("Compare failed: {err}", &[("err", err)]));
+    }
+    if let Some(err) = note.strip_prefix("Could not open file: ") {
+        return Cow::Owned(tr_fmt("Could not open file: {err}", &[("err", err)]));
+    }
+    if let Some(err) = note.strip_prefix("PDF export failed: ") {
+        return Cow::Owned(tr_fmt("PDF export failed: {err}", &[("err", err)]));
+    }
+    Cow::Borrowed(note)
 }
 
 /// Formats a top-level menu bar title with TextCraft's uniform horizontal padding.

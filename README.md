@@ -81,7 +81,7 @@ Opens huge logs and legacy encodings without flinching, edits with multi-cursors
     <td width="50%" valign="top">
       <img src="docs/images/en/tour-markdown-live.png" alt="Single-canvas Markdown Live editing with collapsible margin table of contents" width="100%">
       <br>
-      <strong>Single-Canvas Live Markdown &amp; Margin TOC.</strong> Switch effortlessly between <code>Source</code>, <code>Split</code>, and <code>Live</code> with caret-aware inline token folding, <code>/</code> slash block commands, Focus mode, collapsible margin outline, and a hybrid right-click formatting toolbox.
+      <strong>Single-Canvas Live Markdown &amp; Margin TOC.</strong> Switch cleanly between <code>Source</code> (with toggleable side-by-side Preview) and <code>Live</code> mode, featuring caret-aware inline token folding, <code>/</code> slash block commands, Focus mode, collapsible margin outline, and a hybrid right-click formatting toolbox.
     </td>
   </tr>
 </table>

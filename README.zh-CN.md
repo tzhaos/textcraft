@@ -81,7 +81,7 @@
     <td width="50%" valign="top">
       <img src="docs/images/zh/tour-markdown-live.png" alt="单画布实时 Markdown 编辑与可收起线条目录" width="100%">
       <br>
-      <strong>单画布实时 Markdown &amp; 线条目录。</strong> 顶部 <code>源码 | 分屏 | 实时</code> 分段切换，支持光标感知语法折叠、<code>/</code> 斜杠块级命令菜单、专注模式、可收起边栏线条目录与混合右键快捷工具箱。
+      <strong>单画布实时 Markdown &amp; 线条目录。</strong> 顶部采用极简 <code>源码 | 实时</code> 二态切换（源码模式下可一键开关右侧分屏预览），支持光标感知语法折叠、<code>/</code> 斜杠块级命令菜单、专注模式、可收起边栏线条目录与混合右键快捷工具箱。
     </td>
   </tr>
 </table>

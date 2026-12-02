@@ -5274,7 +5274,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "craft-ui",
  "textcraft-ui-egui",
@@ -5282,7 +5282,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-buffer"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "proptest",
  "ropey",
@@ -5292,7 +5292,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde_json",
  "textcraft-buffer",
@@ -5304,7 +5304,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-encoding"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chardetng",
  "craft-atomic",
@@ -5318,7 +5318,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-engine"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "craft-atomic",
  "craft-pdf",
@@ -5341,7 +5341,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-mcp"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "craft-mcp-server",
  "serde",
@@ -5356,7 +5356,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-search"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "aho-corasick",
  "ignore",
@@ -5373,7 +5373,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-syntax"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "syntect",
@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-ui-egui"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "craft-atomic",
@@ -6690,7 +6690,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "png",
  "resvg",
