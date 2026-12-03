@@ -948,7 +948,7 @@ dependencies = [
 [[package]]
 name = "craft-encoding"
 version = "0.1.0"
-source = "git+https://github.com/tzhaos/craft-libs-ext?rev=7aa772b6720737e56257049f3e75cc41a857f09b#7aa772b6720737e56257049f3e75cc41a857f09b"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=c25f185ef7013a4fa8989fe43737d69d6adc8b22#c25f185ef7013a4fa8989fe43737d69d6adc8b22"
 dependencies = [
  "chardetng",
  "craft-atomic",
@@ -1135,7 +1135,7 @@ dependencies = [
 [[package]]
 name = "craft-syntax"
 version = "0.1.0"
-source = "git+https://github.com/tzhaos/craft-libs-ext?rev=7aa772b6720737e56257049f3e75cc41a857f09b#7aa772b6720737e56257049f3e75cc41a857f09b"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=c25f185ef7013a4fa8989fe43737d69d6adc8b22#c25f185ef7013a4fa8989fe43737d69d6adc8b22"
 dependencies = [
  "serde",
  "syntect",
@@ -1374,6 +1374,20 @@ dependencies = [
  "verifysign",
  "winreg",
  "winsafe",
+ "zip",
+]
+
+[[package]]
+name = "craft-updater"
+version = "0.1.0"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=c25f185ef7013a4fa8989fe43737d69d6adc8b22#c25f185ef7013a4fa8989fe43737d69d6adc8b22"
+dependencies = [
+ "craft-atomic",
+ "craft-update",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
  "zip",
 ]
 
@@ -5400,6 +5414,7 @@ dependencies = [
  "craft-theme-store",
  "craft-ui",
  "craft-update",
+ "craft-updater",
  "craft-window",
  "dirs",
  "eframe",
@@ -5415,17 +5430,14 @@ dependencies = [
  "ropey",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "textcraft-buffer",
  "textcraft-engine",
  "textcraft-search",
  "tiny-skia",
  "toml",
- "ureq",
  "web-time",
  "winit",
- "zip",
 ]
 
 [[package]]
