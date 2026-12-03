@@ -3,6 +3,16 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [2.0.3] - 2026-12-04
+
+### Changed & Improved — Shared `craft-updater` Integration, Compact Icon Diff/Toolbar & Default Live Markdown
+- **Shared Self-Updater Engine (`craft-updater` via `tzhaos/craft-libs-ext@c25f185`)**:
+  - Replaced local `downloader.rs`, `installer.rs`, and updater state machine (~2,800 lines) with the shared `craft-updater` crate while preserving 100% compatibility with TextCraft's NotificationCenter UX, `--finish-update-v2` detached helper, and `UpdatePrefs`.
+- **UI Refinements (`app_workspace.rs`, `markdown/mod.rs`, `diff_view.rs`, `status_bar.rs`, `toolbar.rs`, `icons.rs`)**:
+  - Switched default Markdown opening mode to seamless `Live` mode (`MarkdownViewMode::Live`).
+  - Upgraded the Diff Viewer toolbar to compact Lucide icon buttons (`Side-by-Side`, `Unified`, `Prev`/`Next Hunk`, `Copy Patch`, `Swap`, `Close`) with shortcut tooltips.
+  - Flattened right-side Status Bar readouts and refined top toolbar controls with `Markdown`, `Braces`, `ScrollText`, and `ChevronUp` icons.
+
 ## [2.0.2] - 2026-12-03
 
 ### Changed — Shared Craft Extension Library Extraction (`tzhaos/craft-libs-ext`)

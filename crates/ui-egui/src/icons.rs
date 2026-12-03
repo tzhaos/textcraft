@@ -69,6 +69,7 @@ pub enum LucideIcon {
     X,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
     ChevronDown,
     ArrowLeftRight,
     Palette,
@@ -76,6 +77,9 @@ pub enum LucideIcon {
     Lock,
     Minus,
     RotateCcw,
+    Markdown,
+    Braces,
+    ScrollText,
 }
 
 impl LucideIcon {
@@ -133,6 +137,7 @@ impl LucideIcon {
         Self::X,
         Self::ChevronLeft,
         Self::ChevronRight,
+        Self::ChevronUp,
         Self::ChevronDown,
         Self::ArrowLeftRight,
         Self::Palette,
@@ -140,6 +145,9 @@ impl LucideIcon {
         Self::Lock,
         Self::Minus,
         Self::RotateCcw,
+        Self::Markdown,
+        Self::Braces,
+        Self::ScrollText,
     ];
 
     /// Canonical Lucide 24×24 SVG inner markup (ISC Licence).
@@ -250,6 +258,7 @@ impl LucideIcon {
             Self::X => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
             Self::ChevronLeft => r#"<path d="m15 18-6-6 6-6"/>"#,
             Self::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
+            Self::ChevronUp => r#"<path d="m18 15-6-6-6 6"/>"#,
             Self::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
             Self::ArrowLeftRight => r#"<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>"#,
             Self::Palette => {
@@ -261,6 +270,15 @@ impl LucideIcon {
             Self::Lock => r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
             Self::Minus => r#"<path d="M5 12h14"/>"#,
             Self::RotateCcw => r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#,
+            Self::Markdown => {
+                r#"<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M5.5 15V9l3 3.5L11.5 9v6"/><path d="M16.75 9v6"/><path d="m14.5 12.75 2.25 2.25 2.25-2.25"/>"#
+            }
+            Self::Braces => {
+                r#"<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>"#
+            }
+            Self::ScrollText => {
+                r#"<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>"#
+            }
         }
     }
 }

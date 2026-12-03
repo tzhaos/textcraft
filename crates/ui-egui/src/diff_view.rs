@@ -8,11 +8,14 @@ use craft_ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Divider, Elide, Shade, Text};
 use craft_ui::layout_components::Row;
 use egui::text::LayoutJob;
-use egui::{Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
 use textcraft_search::{DiffLine, DiffTag, InlineSegment, SideBySideDiff, diff_texts, side_by_side_diff};
 
 use crate::i18n::{tr, tr_fmt};
+use crate::icons::{LucideIcon, paint_lucide_icon};
 use crate::palette::EditorPalette;
+use crate::tooltip::{TooltipPlacement, show_codex_tooltip_placed};
+use crate::ui_kit::{UiRadius, paint_smooth_rounded_rect};
 
 /// Presentation mode of the built-in diff viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -284,24 +287,20 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
         let _ = Text::new(del_label.clone()).shade(Shade::Muted).show(ui);
         let _ = Divider::vertical().show(ui);
 
-        let sbs_variant = if session.mode == DiffViewMode::SideBySide { Variant::PRIMARY } else { Variant::GHOST };
-        if Button::new(tr("Side-by-Side")).variant(sbs_variant).show(ui).clicked() {
+        if diff_icon_btn(ui, "diff_sbs", LucideIcon::Columns2, tr("Side-by-Side"), None, session.mode == DiffViewMode::SideBySide, palette) {
             next_mode = Some(DiffViewMode::SideBySide);
         }
-        let uni_variant = if session.mode == DiffViewMode::Unified { Variant::PRIMARY } else { Variant::GHOST };
-        if Button::new(tr("Unified")).variant(uni_variant).show(ui).clicked() {
+        if diff_icon_btn(ui, "diff_uni", LucideIcon::List, tr("Unified"), None, session.mode == DiffViewMode::Unified, palette) {
             next_mode = Some(DiffViewMode::Unified);
         }
 
         let _ = Divider::vertical().show(ui);
         let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            let prev_btn = Button::new(tr("Prev")).variant(Variant::GHOST).show(ui);
-            if prev_btn.clicked() {
+            if diff_icon_btn(ui, "diff_prev", LucideIcon::ChevronUp, tr("Previous Hunk"), Some("Shift+F7"), false, palette) {
                 jump_dir = Some(false);
             }
             let _ = Text::new(hunk_label.clone()).shade(Shade::Muted).show(ui);
-            let next_btn = Button::new(tr("Next")).variant(Variant::GHOST).show(ui);
-            if next_btn.clicked() {
+            if diff_icon_btn(ui, "diff_next", LucideIcon::ChevronDown, tr("Next Hunk"), Some("F7"), false, palette) {
                 jump_dir = Some(true);
             }
         });
@@ -318,15 +317,13 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
         if hunk_total > 0 && Button::new(tr("Use Left")).variant(Variant::GHOST).show(ui).clicked() {
             merge_dir = Some(true);
         }
-        if Button::new(tr("Copy Patch")).variant(Variant::GHOST).show(ui).clicked() {
+        if diff_icon_btn(ui, "diff_copy_patch", LucideIcon::Copy, tr("Copy Patch"), None, false, palette) {
             copy_patch_clicked = true;
         }
-        let swap_btn = Button::new(tr("Swap")).variant(Variant::GHOST).show(ui);
-        if swap_btn.clicked() {
+        if diff_icon_btn(ui, "diff_swap", LucideIcon::ArrowLeftRight, tr("Swap Left and Right"), None, false, palette) {
             swap_clicked = true;
         }
-        let close_btn = Button::new(tr("Close")).variant(Variant::GHOST).show(ui);
-        if close_btn.clicked() {
+        if diff_icon_btn(ui, "diff_close", LucideIcon::X, tr("Close Diff View"), Some("Esc"), false, palette) {
             close_clicked = true;
         }
     });
@@ -372,6 +369,30 @@ pub fn show_diff_viewer(ui: &mut Ui, session: &mut DiffSession, font_size: f32, 
     }
 
     None
+}
+
+fn diff_icon_btn(ui: &mut Ui, id_salt: &str, icon: LucideIcon, tooltip: &str, shortcut: Option<&str>, active: bool, palette: &EditorPalette) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
+    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tooltip));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if active {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.accent_soft, Stroke::NONE);
+    } else if resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.chrome_hover_bg, Stroke::NONE);
+    }
+    let ink = if active {
+        palette.accent_text
+    } else if resp.hovered() {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
+    paint_lucide_icon(ui.ctx(), ui.painter(), rect.center(), 14.0, icon, ink);
+    show_codex_tooltip_placed(ui, &resp, tooltip, shortcut, TooltipPlacement::Below, palette);
+    resp.clicked()
 }
 
 fn show_side_by_side_canvas(ui: &mut Ui, session: &mut DiffSession, font_size: f32, palette: &EditorPalette) {

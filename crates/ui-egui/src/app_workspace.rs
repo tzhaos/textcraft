@@ -66,7 +66,10 @@ fn slot_markdown_mode(app: &TextCraftApp, slot: WindowSlot) -> MarkdownViewMode 
     let Some(doc) = slot_active_doc(app, slot) else {
         return MarkdownViewMode::Source;
     };
-    app.markdown.as_deref().map_or(MarkdownViewMode::Source, |m| m.mode_for_pane(slot.pane_id().0, doc.id))
+    if !slot_has_markdown_controls(app, slot) {
+        return MarkdownViewMode::Source;
+    }
+    app.markdown.as_deref().map_or(MarkdownViewMode::Live, |m| m.mode_for_pane(slot.pane_id().0, doc.id))
 }
 
 fn build_menu_items(app: &TextCraftApp, slot: WindowSlot, menu_idx: usize) -> Vec<crate::menu_bar::MenuRow<MenuAction>> {
@@ -492,10 +495,10 @@ fn sync_markdown_cache_for_slot(app: &mut TextCraftApp, ctx: &egui::Context, slo
         if let Some(mut md) = app.markdown.take() {
             md.evict_caches();
         }
-    } else if active_has_md {
+    } else {
         let _ = app.ensure_markdown_workbench();
-        let active_id = slot_active_doc_id(app, slot);
-        if let Some(doc_id) = active_id
+        if active_has_md
+            && let Some(doc_id) = slot_active_doc_id(app, slot)
             && let Some(doc) = app.engine.documents().iter().find(|d| d.id == doc_id)
             && let Some(md) = app.markdown.as_mut()
         {

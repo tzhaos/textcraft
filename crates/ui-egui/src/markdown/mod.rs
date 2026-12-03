@@ -42,11 +42,11 @@ const MAX_MARKDOWN_PARSE_BYTES: usize = 384 * 1024;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MarkdownViewMode {
     /// Standard raw source editor (`EditorView`).
-    #[default]
     Source,
     /// Classic left source editor + right Antigravity/GitHub live preview.
     Split,
-    /// Typora-grade single-canvas Live WYSIWYG (seamless inline editing + continuous keyboard flow).
+    /// Typora-grade single-canvas Live editing (seamless inline editing + continuous keyboard flow).
+    #[default]
     Live,
 }
 
@@ -180,10 +180,10 @@ impl MarkdownWorkbench {
         lower_title.ends_with(".md") || lower_title.ends_with(".markdown") || lower_title.ends_with(".mdx")
     }
 
-    /// Returns the default [`MarkdownViewMode`] for `doc_id` (defaults to [`MarkdownViewMode::Source`]).
+    /// Returns the default [`MarkdownViewMode`] for `doc_id` (defaults to [`MarkdownViewMode::Live`]).
     #[must_use]
     pub fn mode_for(&self, doc_id: DocumentId) -> MarkdownViewMode {
-        self.doc_modes.get(&doc_id).copied().unwrap_or(MarkdownViewMode::Source)
+        self.doc_modes.get(&doc_id).copied().unwrap_or(MarkdownViewMode::Live)
     }
 
     /// Returns the active [`MarkdownViewMode`] for `(pane_id, doc_id)`, falling back to `doc_id`'s default mode.
@@ -1276,6 +1276,7 @@ mod tests {
     fn per_pane_markdown_modes_isolate_and_copy_cleanly_across_splits() {
         let mut wb = MarkdownWorkbench::default();
         let doc = textcraft_engine::DocumentId(7);
+        assert_eq!(wb.mode_for(doc), MarkdownViewMode::Live);
         wb.set_mode_for_pane(1, doc, MarkdownViewMode::Live);
         wb.copy_pane_mode(1, 2, doc);
         assert_eq!(wb.mode_for_pane(1, doc), MarkdownViewMode::Live);

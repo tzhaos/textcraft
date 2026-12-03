@@ -144,43 +144,46 @@ pub fn show_status_bar(ui: &mut Ui, snap: &StatusBarSnapshot<'_>, palette: &Edit
     let mut right_x = inner_rect.max.x.round();
     let mut event: Option<StatusBarEvent> = None;
 
-    // Right-aligned compact FigCraft controls: Bell, Zoom, EOL, Encoding, Wrap.
+    // Right-aligned flat controls: Bell, Zoom, EOL, Encoding, Language, Wrap.
     if show_notification_bell_button(ui, &mut right_x, center_y, snap, palette) {
         event = Some(StatusBarEvent::ToggleNotificationCenter);
     }
 
-    right_x -= 6.0;
+    right_x -= 4.0;
     let zoom_label = format!("{}%", snap.zoom_pct);
-    paint_right_pill_chip(ui, &mut right_x, center_y, &zoom_label, 42.0, palette);
+    paint_right_flat_readout(ui, &mut right_x, center_y, &zoom_label, 36.0, palette);
 
-    right_x -= 5.0;
+    right_x -= 2.0;
     if let Some(cmd) = show_eol_picker(ui, &mut right_x, center_y, snap.line_ending, palette) {
         event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    right_x -= 5.0;
+    right_x -= 2.0;
     if let Some(cmd) = show_encoding_picker(ui, &mut right_x, center_y, snap.encoding, snap.has_path, palette) {
         event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    right_x -= 5.0;
+    right_x -= 2.0;
     if let Some(cmd) = show_language_picker(ui, &mut right_x, center_y, snap.language, palette) {
         event = Some(StatusBarEvent::RunCommand(cmd));
     }
 
-    right_x -= 5.0;
+    right_x -= 2.0;
     let wrap_label = if snap.word_wrap { tr("Wrap: On") } else { tr("Wrap: Off") };
-    let wrap_min_w = ui.fonts_mut(|f| {
-        let font = UiType::proportional(UiType::STATUS);
-        let a = f.layout_no_wrap(tr("Wrap: On").to_owned(), font.clone(), palette.text_normal).size().x;
-        let b = f.layout_no_wrap(tr("Wrap: Off").to_owned(), font, palette.text_normal).size().x;
-        (a.max(b) + STATUS_PILL_PAD_X * 2.0).round()
-    });
-    let wrap_btn = show_pill_button(
+    let wrap_btn = show_icon_pill_button(
         ui,
         &mut right_x,
         center_y,
-        &PillBtnSpec { id_salt: "status_wrap_btn", text: wrap_label, min_w: wrap_min_w, active: snap.word_wrap },
+        &IconPillSpec {
+            id_salt: "status_wrap_btn",
+            icon: LucideIcon::WrapText,
+            icon_size: 13.5,
+            tooltip: wrap_label,
+            shortcut: Some("Alt+Z"),
+            active: snap.word_wrap,
+            fill_when_active: false,
+            suppress_tooltip: false,
+        },
         palette,
     );
     if wrap_btn.clicked() {
@@ -219,17 +222,67 @@ fn format_stats_label(snap: &StatusBarSnapshot<'_>) -> String {
     }
 }
 
-fn paint_right_pill_chip(ui: &Ui, right_x: &mut f32, center_y: f32, text: &str, min_w: f32, palette: &EditorPalette) {
+fn paint_right_flat_readout(ui: &Ui, right_x: &mut f32, center_y: f32, text: &str, min_w: f32, palette: &EditorPalette) {
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), UiType::proportional(UiType::CHIP), palette.text_muted));
-    let w = ((galley.size().x + STATUS_PILL_PAD_X * 2.0).round()).max(min_w.round());
+    let w = ((galley.size().x + STATUS_PILL_PAD_X * 1.5).round()).max(min_w.round());
     let rect = egui::Rect::from_min_size(
         egui::Pos2::new((*right_x - w).round(), (center_y - STATUS_PILL_HEIGHT * 0.5).round()),
         egui::Vec2::new(w, STATUS_PILL_HEIGHT),
     );
     *right_x = rect.min.x;
-    paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
     let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, palette.text_muted);
+}
+
+struct IconPillSpec<'a> {
+    id_salt: &'a str,
+    icon: LucideIcon,
+    icon_size: f32,
+    tooltip: &'a str,
+    shortcut: Option<&'a str>,
+    active: bool,
+    fill_when_active: bool,
+    suppress_tooltip: bool,
+}
+
+/// Flat 24×21 vector-icon button on the status bar (ghost at rest, soft hover/open fill).
+fn show_icon_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &IconPillSpec<'_>, palette: &EditorPalette) -> egui::Response {
+    let w = 24.0;
+    let h = STATUS_PILL_HEIGHT;
+    let rect = egui::Rect::from_min_size(egui::Pos2::new((*right_x - w).round(), (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
+    *right_x = rect.min.x;
+    let resp = ui.interact(rect, ui.make_persistent_id(spec.id_salt), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, spec.active, spec.tooltip));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if spec.active && (spec.fill_when_active || resp.hovered()) {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.accent_soft, egui::Stroke::NONE);
+    } else if resp.hovered() {
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.chrome_hover_bg, egui::Stroke::NONE);
+    }
+    let ink = if spec.active {
+        palette.accent_solid
+    } else if resp.hovered() {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
+    paint_lucide_icon(ui.ctx(), ui.painter(), rect.center(), spec.icon_size, spec.icon, ink);
+    if !spec.suppress_tooltip {
+        show_codex_tooltip_placed(ui, &resp, spec.tooltip, spec.shortcut, TooltipPlacement::Above, palette);
+    }
+    resp
+}
+
+fn language_icon(lang: &str) -> Option<(LucideIcon, f32)> {
+    match lang {
+        "Markdown" => Some((LucideIcon::Markdown, 15.5)),
+        "Plain Text" => Some((LucideIcon::FileText, 13.5)),
+        "JSON" => Some((LucideIcon::Braces, 13.5)),
+        "Log" => Some((LucideIcon::ScrollText, 13.5)),
+        _ => None,
+    }
 }
 
 struct PillBtnSpec<'a> {
@@ -239,10 +292,10 @@ struct PillBtnSpec<'a> {
     active: bool,
 }
 
-/// Crisp Search-Studio-matched floating micro-pill button on the stage bottom bar.
+/// Flat ghost text button on the status bar (zero box at rest, soft hover/open fill).
 fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &PillBtnSpec<'_>, palette: &EditorPalette) -> egui::Response {
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(spec.text.to_owned(), UiType::proportional(UiType::CHIP), palette.text_normal));
-    let w = ((galley.size().x + STATUS_PILL_PAD_X * 2.0).round()).max(spec.min_w.round());
+    let w = ((galley.size().x + STATUS_PILL_PAD_X * 1.5).round()).max(spec.min_w.round());
     let h = STATUS_PILL_HEIGHT;
     let rect = egui::Rect::from_min_size(egui::Pos2::new((*right_x - w).round(), (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
     *right_x = rect.min.x;
@@ -252,19 +305,17 @@ fn show_pill_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, spec: &PillBt
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if spec.active {
-        let border = egui::Color32::from_rgba_unmultiplied(
-            palette.accent_solid.r(),
-            palette.accent_solid.g(),
-            palette.accent_solid.b(),
-            if palette.is_dark { 96 } else { 72 },
-        );
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.accent_soft, egui::Stroke::NONE);
     } else if resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
-    } else {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.chrome_hover_bg, egui::Stroke::NONE);
     }
-    let ink = if spec.active { palette.accent_text } else { palette.text_normal };
+    let ink = if spec.active {
+        palette.accent_text
+    } else if resp.hovered() {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
     let text_pos = egui::Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, ink);
     resp
@@ -303,7 +354,7 @@ fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, 
     let pct_text = snap.active_task_progress.map(|p| if p >= 0.0 { format!("{}%", (p * 100.0).round() as u32) } else { String::from("…") });
     let pct_galley =
         pct_text.as_ref().map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.clone(), UiType::proportional(UiType::CHIP), palette.accent_text)));
-    let w = pct_galley.as_ref().map_or(26.0, |g| (26.0 + g.size().x + 4.0).round());
+    let w = pct_galley.as_ref().map_or(24.0, |g| (24.0 + g.size().x + 4.0).round());
     let h = STATUS_PILL_HEIGHT;
     let rect = egui::Rect::from_min_size(egui::Pos2::new((*right_x - w).round(), (center_y - h * 0.5).round()), egui::Vec2::new(w, h));
     *right_x = rect.min.x;
@@ -315,20 +366,12 @@ fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if snap.notification_drawer_open || snap.active_task_progress.is_some() {
-        let border = egui::Color32::from_rgba_unmultiplied(
-            palette.accent_solid.r(),
-            palette.accent_solid.g(),
-            palette.accent_solid.b(),
-            if palette.is_dark { 96 } else { 72 },
-        );
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.accent_soft, egui::Stroke::NONE);
     } else if resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
-    } else {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.chrome_hover_bg, egui::Stroke::NONE);
     }
 
-    let bell_center = egui::Pos2::new(rect.min.x + 13.0, rect.center().y);
+    let bell_center = egui::Pos2::new(rect.min.x + 12.0, rect.center().y);
     let bell_ink = if snap.notification_drawer_open || snap.active_task_progress.is_some() {
         palette.accent_solid
     } else if resp.hovered() {
@@ -354,7 +397,26 @@ fn show_notification_bell_button(ui: &mut Ui, right_x: &mut f32, center_y: f32, 
 
 fn show_language_picker(ui: &mut Ui, right_x: &mut f32, center_y: f32, lang: &str, palette: &EditorPalette) -> Option<Command> {
     let is_open = is_dropdown_open(ui.ctx(), "status_syntax_language");
-    let btn = show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_lang_btn", text: lang, min_w: 0.0, active: is_open }, palette);
+    let btn = if let Some((icon, icon_size)) = language_icon(lang) {
+        show_icon_pill_button(
+            ui,
+            right_x,
+            center_y,
+            &IconPillSpec {
+                id_salt: "status_lang_btn",
+                icon,
+                icon_size,
+                tooltip: lang,
+                shortcut: None,
+                active: is_open,
+                fill_when_active: true,
+                suppress_tooltip: is_open,
+            },
+            palette,
+        )
+    } else {
+        show_pill_button(ui, right_x, center_y, &PillBtnSpec { id_salt: "status_lang_btn", text: lang, min_w: 0.0, active: is_open }, palette)
+    };
     if btn.clicked() {
         toggle_dropdown(ui.ctx(), "status_syntax_language");
     }
@@ -509,19 +571,17 @@ fn show_bookmarks_status_pill(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if is_open {
-        let border = egui::Color32::from_rgba_unmultiplied(
-            palette.accent_solid.r(),
-            palette.accent_solid.g(),
-            palette.accent_solid.b(),
-            if palette.is_dark { 96 } else { 72 },
-        );
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.accent_soft, egui::Stroke::new(1.0, border));
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.accent_soft, egui::Stroke::NONE);
     } else if resp.hovered() {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_row_hover_bg, egui::Stroke::new(1.0, palette.control_border));
-    } else {
-        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::PILL, palette.card_bg, egui::Stroke::new(1.0, palette.card_border));
+        paint_smooth_rounded_rect(ui.painter(), rect, UiRadius::SM, palette.chrome_hover_bg, egui::Stroke::NONE);
     }
-    let ink = if is_open { palette.accent_text } else { palette.text_normal };
+    let ink = if is_open {
+        palette.accent_text
+    } else if resp.hovered() {
+        palette.text_normal
+    } else {
+        palette.text_muted
+    };
     paint_lucide_icon(ui.ctx(), ui.painter(), egui::Pos2::new(rect.min.x + 10.0, rect.center().y), 11.5, LucideIcon::Bookmark, ink);
     let text_pos = egui::Pos2::new(rect.min.x + 19.0, rect.center().y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, ink);
