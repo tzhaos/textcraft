@@ -948,7 +948,7 @@ dependencies = [
 [[package]]
 name = "craft-encoding"
 version = "0.1.0"
-source = "git+https://github.com/tzhaos/craft-libs-ext?rev=c25f185ef7013a4fa8989fe43737d69d6adc8b22#c25f185ef7013a4fa8989fe43737d69d6adc8b22"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=86598a2e8636a533fc1a534ee2bef03cc7541d95#86598a2e8636a533fc1a534ee2bef03cc7541d95"
 dependencies = [
  "chardetng",
  "craft-atomic",
@@ -1135,7 +1135,7 @@ dependencies = [
 [[package]]
 name = "craft-syntax"
 version = "0.1.0"
-source = "git+https://github.com/tzhaos/craft-libs-ext?rev=c25f185ef7013a4fa8989fe43737d69d6adc8b22#c25f185ef7013a4fa8989fe43737d69d6adc8b22"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=86598a2e8636a533fc1a534ee2bef03cc7541d95#86598a2e8636a533fc1a534ee2bef03cc7541d95"
 dependencies = [
  "serde",
  "syntect",
@@ -1380,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "craft-updater"
 version = "0.1.0"
-source = "git+https://github.com/tzhaos/craft-libs-ext?rev=c25f185ef7013a4fa8989fe43737d69d6adc8b22#c25f185ef7013a4fa8989fe43737d69d6adc8b22"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=86598a2e8636a533fc1a534ee2bef03cc7541d95#86598a2e8636a533fc1a534ee2bef03cc7541d95"
 dependencies = [
  "craft-atomic",
  "craft-update",
