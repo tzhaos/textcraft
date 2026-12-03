@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/textcraft", "apps/textcraft-cli", "xtask"]
 
 [workspace.package]
-version = "2.0.1"
+version = "2.0.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -23,12 +23,14 @@ todo = "warn"
 [workspace.dependencies]
 # Internal workspace crates
 textcraft-buffer = { path = "crates/buffer" }
-textcraft-encoding = { path = "crates/encoding" }
 textcraft-search = { path = "crates/search" }
-textcraft-syntax = { path = "crates/syntax" }
 textcraft-engine = { path = "crates/engine" }
 textcraft-mcp = { path = "crates/mcp" }
 textcraft-ui-egui = { path = "crates/ui-egui" }
+
+# Shared Craft extension crates — single pinned rev (tzhaos/craft-libs-ext)
+craft-encoding = { git = "https://github.com/tzhaos/craft-libs-ext", rev = "7aa772b6720737e56257049f3e75cc41a857f09b", version = "=0.1.0" }
+craft-syntax = { git = "https://github.com/tzhaos/craft-libs-ext", rev = "7aa772b6720737e56257049f3e75cc41a857f09b", version = "=0.1.0" }
 
 # ArtCraft shared libraries — single pinned main rev (storytold/craft-libs)
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }

@@ -3,10 +3,10 @@
 
 use std::collections::HashSet;
 
+use craft_encoding::read_file_auto;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeDef, builtins};
 use egui::Key;
 use textcraft_buffer::Selection;
-use textcraft_encoding::read_file_auto;
 use textcraft_engine::shell_integration::{
     DEFAULT_CONTEXT_MENU_LABEL, install_windows_context_menu, query_shell_integration_status, resolve_gui_executable, uninstall_windows_context_menu,
 };

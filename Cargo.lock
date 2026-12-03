@@ -946,6 +946,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-encoding"
+version = "0.1.0"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=7aa772b6720737e56257049f3e75cc41a857f09b#7aa772b6720737e56257049f3e75cc41a857f09b"
+dependencies = [
+ "chardetng",
+ "craft-atomic",
+ "craft-codepage",
+ "craft-sniff",
+ "encoding_rs",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-font-catalog"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b35f1f64f39dd05f98aba784dae7ea4dc79d9277#b35f1f64f39dd05f98aba784dae7ea4dc79d9277"
@@ -1097,6 +1111,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-sniff"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=b35f1f64f39dd05f98aba784dae7ea4dc79d9277#b35f1f64f39dd05f98aba784dae7ea4dc79d9277"
+
+[[package]]
 name = "craft-svg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b35f1f64f39dd05f98aba784dae7ea4dc79d9277#b35f1f64f39dd05f98aba784dae7ea4dc79d9277"
@@ -1111,6 +1130,15 @@ dependencies = [
  "usvg",
  "vectorcraft-geom",
  "vectorcraft-pathops",
+]
+
+[[package]]
+name = "craft-syntax"
+version = "0.1.0"
+source = "git+https://github.com/tzhaos/craft-libs-ext?rev=7aa772b6720737e56257049f3e75cc41a857f09b#7aa772b6720737e56257049f3e75cc41a857f09b"
+dependencies = [
+ "serde",
+ "syntect",
 ]
 
 [[package]]
@@ -5274,7 +5302,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "craft-ui",
  "textcraft-ui-egui",
@@ -5282,7 +5310,7 @@ dependencies = [
 
 [[package]]
 name = "textcraft-buffer"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "proptest",
  "ropey",
@@ -5292,36 +5320,24 @@ dependencies = [
 
 [[package]]
 name = "textcraft-cli"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
+ "craft-encoding",
  "serde_json",
  "textcraft-buffer",
- "textcraft-encoding",
  "textcraft-engine",
  "textcraft-mcp",
  "textcraft-search",
 ]
 
 [[package]]
-name = "textcraft-encoding"
-version = "2.0.1"
-dependencies = [
- "chardetng",
- "craft-atomic",
- "craft-codepage",
- "encoding_rs",
- "proptest",
- "serde",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "textcraft-engine"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "craft-atomic",
+ "craft-encoding",
  "craft-pdf",
+ "craft-syntax",
  "html-escape",
  "ignore",
  "pulldown-cmark",
@@ -5332,23 +5348,21 @@ dependencies = [
  "similar",
  "tempfile",
  "textcraft-buffer",
- "textcraft-encoding",
  "textcraft-search",
- "textcraft-syntax",
  "thiserror 2.0.21",
  "toml",
 ]
 
 [[package]]
 name = "textcraft-mcp"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
+ "craft-encoding",
  "craft-mcp-server",
  "serde",
  "serde_json",
  "tempfile",
  "textcraft-buffer",
- "textcraft-encoding",
  "textcraft-engine",
  "textcraft-search",
  "thiserror 2.0.21",
@@ -5356,9 +5370,10 @@ dependencies = [
 
 [[package]]
 name = "textcraft-search"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "aho-corasick",
+ "craft-encoding",
  "ignore",
  "memchr",
  "proptest",
@@ -5367,27 +5382,20 @@ dependencies = [
  "serde",
  "similar",
  "tempfile",
- "textcraft-encoding",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "textcraft-syntax"
-version = "2.0.1"
-dependencies = [
- "serde",
- "syntect",
-]
-
-[[package]]
 name = "textcraft-ui-egui"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "chrono",
  "craft-atomic",
  "craft-behavior",
+ "craft-encoding",
  "craft-host",
  "craft-i18n",
+ "craft-syntax",
  "craft-theme",
  "craft-theme-store",
  "craft-ui",
@@ -5410,10 +5418,8 @@ dependencies = [
  "sha2",
  "tempfile",
  "textcraft-buffer",
- "textcraft-encoding",
  "textcraft-engine",
  "textcraft-search",
- "textcraft-syntax",
  "tiny-skia",
  "toml",
  "ureq",
@@ -6690,7 +6696,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "png",
  "resvg",

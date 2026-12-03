@@ -6,10 +6,10 @@
 use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 
+use craft_encoding::{TextEncoding, read_file_auto};
 use craft_mcp_server::{Effect, Info, Server, Tools, object, string, text_result, tool};
 use serde_json::{Value, json};
 use textcraft_buffer::LineEnding;
-use textcraft_encoding::{TextEncoding, read_file_auto};
 use textcraft_engine::{Command, Engine};
 use textcraft_search::{DirectorySearchOptions, SearchMode, SearchOptions, find_all, search_directory, unified_diff};
 use thiserror::Error;

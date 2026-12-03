@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use craft_encoding::read_file_capped;
 use ignore::overrides::OverrideBuilder;
 use ignore::{WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
-use textcraft_encoding::read_file_capped;
 
 use crate::{SearchError, SearchOptions, compile_pattern};
 
@@ -169,11 +169,11 @@ pub fn search_directory_parallel(
             let path = entry.path();
             let decoded = match read_file_capped(path, max_file_bytes) {
                 Ok(decoded) => decoded,
-                Err(textcraft_encoding::EncodingIoError::FileTooLarge { .. }) => {
+                Err(craft_encoding::EncodingIoError::FileTooLarge { .. }) => {
                     files_skipped_large_ref.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 }
-                Err(textcraft_encoding::EncodingIoError::Io(_) | textcraft_encoding::EncodingIoError::Cancelled) => return WalkState::Continue,
+                Err(craft_encoding::EncodingIoError::Io(_) | craft_encoding::EncodingIoError::Cancelled) => return WalkState::Continue,
             };
             if decoded.is_binary {
                 files_skipped_binary_ref.fetch_add(1, Ordering::Relaxed);
@@ -239,11 +239,11 @@ pub fn search_directory(root: &Path, query: &str, options: &DirectorySearchOptio
         let path = entry.path();
         let decoded = match read_file_capped(path, options.max_file_bytes) {
             Ok(decoded) => decoded,
-            Err(textcraft_encoding::EncodingIoError::FileTooLarge { .. }) => {
+            Err(craft_encoding::EncodingIoError::FileTooLarge { .. }) => {
                 report.files_skipped_large += 1;
                 continue;
             }
-            Err(textcraft_encoding::EncodingIoError::Io(_) | textcraft_encoding::EncodingIoError::Cancelled) => continue,
+            Err(craft_encoding::EncodingIoError::Io(_) | craft_encoding::EncodingIoError::Cancelled) => continue,
         };
         if decoded.is_binary {
             report.files_skipped_binary += 1;

@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
+use craft_encoding::{EncodingIoError, TextEncoding};
 use egui::Context;
 use ropey::Rope;
 use textcraft_buffer::TextBuffer;
-use textcraft_encoding::{EncodingIoError, TextEncoding};
 use textcraft_engine::pdf_export::{PdfExportOptions, export_text_to_pdf_file};
 use textcraft_engine::{DocumentId, EngineError, load_buffer_streaming_with_progress};
 use textcraft_search::{MatchSpan, SearchOptions, find_all, find_streaming_lines, is_single_line_query};

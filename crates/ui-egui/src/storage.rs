@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
+use craft_encoding::TextEncoding;
 use craft_theme::{
     AppDefaults, AppSizes, ColorToken, ComponentSet, ContrastChoice, ModeChoice, ShapeSeed, Size, ThemeDef, ThemeId, ThemePair, builtins,
 };
@@ -12,7 +13,6 @@ use craft_theme_store::{SelectionChange, Store, StoreOptions, SuiteDir};
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::LineEnding;
-use textcraft_encoding::TextEncoding;
 use textcraft_engine::session::{FileStateStore, PreparedSessionWrite, atomic_write_with_backup, load_with_backup_recovery};
 
 use crate::display::{RefreshRateMode, UiScalePref};

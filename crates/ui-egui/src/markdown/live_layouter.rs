@@ -7,9 +7,9 @@
 //! `# `, `> `) collapse visually whenever the caret is outside that specific token and softly
 //! reveal in muted ghost ink the instant the caret touches or enters it.
 
+use craft_syntax::LineHighlighter;
 use egui::text::LayoutJob;
 use egui::{Color32, Context, FontId, Stroke, TextFormat};
-use textcraft_syntax::LineHighlighter;
 
 use crate::fonts::{md_bold_font, md_italic_font};
 use crate::palette::EditorPalette;

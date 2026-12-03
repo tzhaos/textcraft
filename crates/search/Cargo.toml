@@ -19,7 +19,7 @@ regex-syntax = { workspace = true }
 serde = { workspace = true }
 similar = { workspace = true }
 thiserror = { workspace = true }
-textcraft-encoding = { workspace = true }
+craft-encoding = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

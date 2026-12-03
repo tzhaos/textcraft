@@ -52,6 +52,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use craft_behavior::placement::Defaults;
+use craft_syntax::warm_up_background;
 use craft_theme::{ContrastChoice, ModeChoice, ThemeId};
 use craft_ui::buttons::PushButtonLook;
 use craft_ui::contract::MoveBandCursor;
@@ -68,7 +69,6 @@ use textcraft_engine::session::FileStateStore;
 use textcraft_engine::shell_integration::ShellIntegrationStatus;
 use textcraft_engine::{Command, DocumentId, Engine};
 use textcraft_search::DirectorySearchUpdate;
-use textcraft_syntax::warm_up_background;
 use web_time::Instant;
 
 use crate::app_workspace::{handle_find_replace_event, jump_to_line, show_title_bar_slot, workbench_body};
@@ -1317,7 +1317,7 @@ mod tests {
 
     #[test]
     fn syntax_cache_handles_large_buffers_incrementally() {
-        let _ = textcraft_syntax::syntax_set();
+        let _ = craft_syntax::syntax_set();
         let mut text = String::new();
         for i in 0..500 {
             text.push_str(&format!("fn line_{i}() -> usize {{ {i} }}\n"));
@@ -1341,7 +1341,7 @@ mod tests {
 
     #[test]
     fn multi_doc_syntax_cache_retains_tabs_across_rapid_switching() {
-        let _ = textcraft_syntax::syntax_set();
+        let _ = craft_syntax::syntax_set();
         let rust_a = TextBuffer::from_text("fn alpha() -> usize { 1 }\n");
         let rust_b = TextBuffer::from_text("fn beta() -> usize { 2 }\n");
         let mut cache = SyntaxCache::default();

@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 serde_json = { workspace = true }
 textcraft-buffer = { workspace = true }
-textcraft-encoding = { workspace = true }
+craft-encoding = { workspace = true }
 textcraft-engine = { workspace = true }
 textcraft-mcp = { workspace = true }
 textcraft-search = { workspace = true }

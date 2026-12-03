@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
+use craft_syntax::{HighlightRole, HighlightSpan, LOG_LANGUAGE_NAME, LineHighlighter, highlight_log_line, is_language_ready};
 use egui::text::LayoutJob;
 use egui::{Align2, Color32, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, Vec2};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,6 @@ use textcraft_buffer::{Position, Selection, SelectionSet, TextBuffer, find_match
 use textcraft_engine::DocumentId;
 use textcraft_engine::git::{GitFileDiff, GitLineBlame};
 use textcraft_search::MatchSpan;
-use textcraft_syntax::{HighlightRole, HighlightSpan, LOG_LANGUAGE_NAME, LineHighlighter, highlight_log_line, is_language_ready};
 
 use crate::context_menus::{EditorContextAction, EditorContextOpts, show_editor_context_menu};
 use crate::display::{RefreshRateMode, hairline_stroke_width, request_adaptive_repaint, smooth_damp_step, snap_to_pixel, snap_to_pixel_center};
@@ -2341,7 +2341,7 @@ mod tests {
 
     #[test]
     fn syntax_cache_checkpoints_converge_after_in_place_edit() {
-        let _ = textcraft_syntax::syntax_set();
+        let _ = craft_syntax::syntax_set();
         let mut text = String::new();
         for i in 0..600 {
             text.push_str(&format!("let var_{i}: usize = {i};\n"));

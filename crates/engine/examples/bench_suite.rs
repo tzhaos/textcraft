@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use craft_encoding::{TextEncoding, write_chunks_atomic};
 use tempfile::TempDir;
 use textcraft_buffer::TextBuffer;
-use textcraft_encoding::{TextEncoding, write_chunks_atomic};
 use textcraft_engine::{Command, Engine, load_buffer_streaming};
 use textcraft_search::{SearchMode, SearchOptions, find_streaming_lines};
 

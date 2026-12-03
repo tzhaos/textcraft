@@ -11,10 +11,10 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use craft_encoding::{DEFAULT_MAX_FILE_BYTES, STREAM_CHUNK_BYTES, TextEncoding, stream_decode_file};
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::{LineEnding, Selection, TextBuffer};
-use textcraft_encoding::{DEFAULT_MAX_FILE_BYTES, STREAM_CHUNK_BYTES, TextEncoding, stream_decode_file};
 use thiserror::Error;
 
 /// Current on-disk session snapshot schema version (v2 adds external streaming `.draft` files,

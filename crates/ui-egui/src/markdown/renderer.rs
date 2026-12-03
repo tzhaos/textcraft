@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use craft_syntax::LineHighlighter;
 use egui::text::LayoutJob;
 use egui::{
     Align, Color32, ColorImage, CornerRadius, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, TextureHandle,
@@ -14,7 +15,6 @@ use egui::{
 };
 use resvg::usvg;
 use textcraft_engine::DocumentId;
-use textcraft_syntax::LineHighlighter;
 use tiny_skia::{Pixmap, Transform};
 use web_time::Instant;
 
@@ -1058,7 +1058,7 @@ fn render_code_block(ui: &mut Ui, block_idx: usize, lang: &str, code: &str, rctx
             });
         });
 
-        // Syntax-highlighted code body powered by `textcraft-syntax` (`syntect`), served O(1) from `MarkdownRenderCache`.
+        // Syntax-highlighted code body powered by `craft-syntax` (`syntect`), served O(1) from `MarkdownRenderCache`.
         let body_margin = if is_github { Margin::symmetric(12, 10) } else { Margin::symmetric(14, 12) };
         Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
             ui.add(egui::Label::new(code_galley));

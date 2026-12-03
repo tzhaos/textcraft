@@ -1,6 +1,7 @@
 //! Top-level minimal workbench rendering (Top Tab Bar in TitleBar, pure-white integrated MenuBar,
 //! single full-width Editor / Markdown / Settings canvas, and minimal StatusBar).
 
+use craft_encoding::TextEncoding;
 use craft_theme::{ContrastChoice, Variant};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
@@ -9,7 +10,6 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::shell::TitleBar;
 use egui::Ui;
 use textcraft_buffer::{Position, Selection, SelectionSet};
-use textcraft_encoding::TextEncoding;
 use textcraft_engine::shell_integration::{ShellIntegrationStatus, query_shell_integration_status};
 use textcraft_engine::{Command, DocumentId};
 use textcraft_search::find_all;

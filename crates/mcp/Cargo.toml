@@ -16,7 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 textcraft-buffer = { workspace = true }
-textcraft-encoding = { workspace = true }
+craft-encoding = { workspace = true }
 textcraft-engine = { workspace = true }
 textcraft-search = { workspace = true }
 

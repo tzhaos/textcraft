@@ -4,11 +4,11 @@
 //! without mutating application state or smuggling `Rc<RefCell<_>>` through
 //! nested layout closures.
 
+use craft_encoding::TextEncoding;
+use craft_syntax::available_languages;
 use egui::Ui;
 use textcraft_buffer::{LineEnding, Position};
-use textcraft_encoding::TextEncoding;
 use textcraft_engine::Command;
-use textcraft_syntax::available_languages;
 
 use crate::dropdown::{DropdownConfig, DropdownEntry, PopupPlacement, RowHighlight, is_dropdown_open, show_dropdown_popup, toggle_dropdown};
 use crate::i18n::{tr, tr_fmt, translate_status_note};

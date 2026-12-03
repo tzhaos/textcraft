@@ -19,7 +19,7 @@ use textcraft_ui_egui::panels::SearchStudioTab;
 use textcraft_ui_egui::storage::MarkdownStylePreset;
 
 fn main() -> ExitCode {
-    let _ = textcraft_syntax::syntax_set();
+    let _ = craft_syntax::syntax_set();
     let out_dir = std::env::args().nth(1).map_or_else(|| PathBuf::from("target/screenshots/v0.2a"), PathBuf::from);
     if let Err(err) = std::fs::create_dir_all(&out_dir) {
         eprintln!("failed to create {}: {err}", out_dir.display());

@@ -16,11 +16,11 @@ pub mod shell_integration;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use craft_encoding::{DEFAULT_MAX_FILE_BYTES, EncodingIoError, TextEncoding, stream_decode_file, write_chunks_atomic};
+use craft_syntax::fast_syntax_name_for_extension;
 use serde::{Deserialize, Serialize};
 use textcraft_buffer::{BufferError, LineEnding, Position, Selection, SelectionSet, TextBuffer, fold_range_at};
-use textcraft_encoding::{DEFAULT_MAX_FILE_BYTES, EncodingIoError, TextEncoding, stream_decode_file, write_chunks_atomic};
 use textcraft_search::{SearchError, SearchOptions, compile_pattern, replace_all};
-use textcraft_syntax::fast_syntax_name_for_extension;
 use thiserror::Error;
 
 use crate::session::{
@@ -1533,7 +1533,7 @@ fn selected_lines_or_whole(doc: &Document) -> Result<(usize, usize, String), Buf
 pub fn load_buffer_streaming(
     path: &Path,
     forced_encoding: Option<TextEncoding>,
-) -> Result<(TextBuffer, textcraft_encoding::DecodedStreamMeta), EngineError> {
+) -> Result<(TextBuffer, craft_encoding::DecodedStreamMeta), EngineError> {
     load_buffer_streaming_with_progress(path, forced_encoding, &mut |_, _| true)
 }
 
@@ -1542,7 +1542,7 @@ pub fn load_buffer_streaming_with_progress(
     path: &Path,
     forced_encoding: Option<TextEncoding>,
     on_progress: &mut dyn FnMut(u64, u64) -> bool,
-) -> Result<(TextBuffer, textcraft_encoding::DecodedStreamMeta), EngineError> {
+) -> Result<(TextBuffer, craft_encoding::DecodedStreamMeta), EngineError> {
     let mut meta_out = None;
     let mut buffer = TextBuffer::build_streaming(|push_chunk| {
         let meta = stream_decode_file(path, forced_encoding, DEFAULT_MAX_FILE_BYTES, on_progress, push_chunk)?;
@@ -1550,7 +1550,7 @@ pub fn load_buffer_streaming_with_progress(
         Ok::<(), EncodingIoError>(())
     })?;
     buffer.mark_saved();
-    let meta = meta_out.unwrap_or(textcraft_encoding::DecodedStreamMeta {
+    let meta = meta_out.unwrap_or(craft_encoding::DecodedStreamMeta {
         encoding: forced_encoding.unwrap_or(TextEncoding::Utf8),
         had_errors: false,
         is_binary: false,
@@ -1592,9 +1592,9 @@ fn comment_prefix_for_language(language: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use craft_encoding::TextEncoding;
     use tempfile::tempdir;
     use textcraft_buffer::LineEnding;
-    use textcraft_encoding::TextEncoding;
     use textcraft_search::{SearchMode, SearchOptions};
 
     use super::{Command, Engine, EngineError};

@@ -7,8 +7,8 @@ use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use craft_encoding::{TextEncoding, read_file_auto, write_file_atomic};
 use textcraft_buffer::{LineEnding, TextBuffer, normalize_line_endings};
-use textcraft_encoding::{TextEncoding, read_file_auto, write_file_atomic};
 use textcraft_engine::shell_integration::{
     COMMON_TEXT_EXTENSIONS, DEFAULT_CONTEXT_MENU_LABEL, ShellIntegrationStatus, generate_install_reg, generate_uninstall_reg,
     install_windows_context_menu, query_shell_integration_status, resolve_gui_executable, uninstall_windows_context_menu,

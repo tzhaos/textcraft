@@ -3,6 +3,13 @@
 All notable changes to **TextCraft** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [2.0.2] - 2026-12-03
+
+### Changed — Shared Craft Extension Library Extraction (`tzhaos/craft-libs-ext`)
+- **Deduplicated Encoding & Syntax Engines (`Cargo.toml`, `crates/*`, `apps/*`)**:
+  - Extracted TextCraft's 17-encoding detection/streaming codec (`craft-encoding`, backed by `craft-atomic`, `craft-codepage`, `craft-sniff`, `chardetng`, and `encoding_rs`) and 40+ language syntax/log highlighter (`craft-syntax`, backed by `syntect`) into the shared [`tzhaos/craft-libs-ext`](https://github.com/tzhaos/craft-libs-ext) workspace aligned with `storytold/craft-libs` conventions.
+  - Replaced local `crates/encoding` and `crates/syntax` with pinned `tzhaos/craft-libs-ext` dependencies so TextCraft and LoreCraft share one battle-tested foundation with zero duplicated parser or codec logic.
+
 ## [2.0.1] - 2026-12-02
 
 ### Changed & Fixed — Cleaner Markdown Mode Model, Full Status Localization & Visual Polish

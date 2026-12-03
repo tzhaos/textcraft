@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
+use craft_encoding::TextEncoding;
 use textcraft_buffer::Selection;
-use textcraft_encoding::TextEncoding;
 use textcraft_engine::{Command, DocumentId};
 use textcraft_search::{
     DirectorySearchOptions, DirectorySearchUpdate, find_all, find_streaming_lines, is_single_line_query, parse_glob_patterns,

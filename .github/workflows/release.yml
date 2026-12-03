@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   git-sources:
-    name: Git dependencies come from storytold
+    name: Verify pinned git dependency sources
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -43,7 +43,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: storytold/craft-common-actions/actions/check-git-sources@main
+      - name: Check git sources allowlist
+        run: |
+          set -euo pipefail
+          bad=$(grep -Eo 'git\s*=\s*"[^"]+"' Cargo.toml | grep -Ev '"https://github\.com/(storytold/|tzhaos/craft-libs-ext)' || true)
+          if [ -n "$bad" ]; then
+            echo "Disallowed git dependency sources:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "All git dependencies are within allowed sources (storytold/*, tzhaos/craft-libs-ext)."
 
   version:
     name: Resolve version

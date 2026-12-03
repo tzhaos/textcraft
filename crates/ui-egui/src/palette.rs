@@ -1,9 +1,9 @@
 //! Semantic color resolution from `craft-theme` tokens into `egui::Color32` and `egui::Visuals`.
 
+use craft_syntax::HighlightRole;
 use craft_theme::{Appearance, Mode, Rgba, ThemeDef, ThemeId, Tokens, builtins, ensure_contrast, resolve};
 use craft_ui::runtime::env::{Env, RootEnv};
 use egui::{Color32, Stroke, Visuals};
-use textcraft_syntax::HighlightRole;
 
 /// Converts a `craft-theme` sRGB [`Rgba`] value into [`egui::Color32`].
 #[must_use]
